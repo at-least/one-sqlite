@@ -2536,18 +2536,41 @@ row after the last one that you have can be missing.
        KEY, and the column of that key is NULL among the others: take it from `id`, as SQLite would make up another.
      - **Where `id` is NULL, it is a row of a table WITHOUT ROWID, or an entry of an index.** An entry repeats columns of a
        row of a table, and has the rowid of that row last, or the key of a table WITHOUT ROWID. Write no entry into a table.
-       Where the row that it repeats is nowhere, that row is lost: tell the owner what the entry has of it. SQLite makes an
+       Where the row that it repeats is nowhere, the entry is what is left of it, and the point on indexes after these says
+       what becomes of it. SQLite makes an
        index also for each UNIQUE, and for a PRIMARY KEY that is no INTEGER one.
      - `c0`, `c1` and so on are the columns in the order in which the row has them, which is that of the definition, but
        WITHOUT ROWID the columns of the key come first. `nfield` says how many the row has. A generated column that is
        VIRTUAL, as one is that is not called STORED, is not among them, and each column after it stands one place earlier
        than in the definition. Write no generated column: SQLite works it out. One that was added to the table after the row
        was written is not among them either: it has its default value.
+   - **An index can have rows still that its table has lost**, as the two are on pages of their own, and `.recover` says no word
+     of them where it could read the definitions. Look for them where the check said anything but `ok`, a table has an index, a
+     UNIQUE or a PRIMARY KEY that is no INTEGER one, and a row is missing. In a new copy, of the file alone and without its log,
+     write zeros over the whole first page, so that no definition is read and every page comes out as rows of `lost_and_found`:
+
+     ```sh
+     dd if=/dev/zero of=copy/app.db bs=4096 count=1 conv=notrunc
+     sqlite3 copy/app.db .recover > pages.sql
+     sqlite3 -cmd "PRAGMA foreign_keys = OFF" pages.db < pages.sql
+     sqlite3 pages.db "SELECT * FROM lost_and_found WHERE id IS NULL"
+     ```
+
+     - 4096 is the usual size of a page. That of the file is in the file from which you made the copy, unless its first 100
+       bytes were lost: `od -An -tu1 -j16 -N2 app.db` prints it as two numbers, of which it is the first times 256, as 4096 is of
+       `16 0`, or 65536 of `0 1`. For a database in UTF-16 the line on the encoding above goes after the first one here.
+     - The last command prints the entries. The columns of an entry are those of its index, in the order of its definition, and
+       after them the rowid of the row in the table, or the key of a table WITHOUT ROWID. Compare that with the keys in
+       `rows.db`: one that is not there is of a row that is lost, or of one that was deleted, and the owner says which.
+     - Where the entries of one row, those of several indexes together, have every column of the table, write the row into
+       `rows.db` by them. Otherwise tell the owner what they have of it, and write it only with what the owner gives for the
+       rest.
    - Where there is a backup, `rows.db` is the database of the rows alone of "Write copied rows into a backup" below: take
      the steps 2 and 3 there. Where there is none, take step 3 there with a copy of `rows.db`. What you have then is what you
      end with: come back with it to step 3 here.
 3. **Tell the owner of the data what is missing.** A page that is damaged, or that a shorter text cut off the file, is in no
-   place where the log does not have it, and nothing gives its rows. A row that the backup has and `rows.db` has not was in
+   place where the log does not have it, and only an index can have something of its rows, as the point on indexes in step 2
+   says. A row that the backup has and `rows.db` has not was in
    such a page, or was deleted since the backup: name these too. Look for gaps in the keys of each table, also between two
    rows: a gap is a page that is lost, or rows that were deleted, and the owner says which. The last keys show no gap: say
    which they are. Name each row that is in `rows.sql` alone, by the lines of step 2, too. `PRAGMA foreign_key_check` in
