@@ -1458,6 +1458,12 @@ private let refusedForTheLog = everyKind.flatMap { file in
         $0.split(separator: "|", omittingEmptySubsequences: false).suffix(2).joined(separator: "|")
       }
       #expect(ofTheIndex == ["10|1", "20|2"])
+      let ofLostRows = try commandOfREADME(
+        "SELECT * FROM lost_and_found WHERE id IS NULL AND rootpgno = 3 AND c1 NOT IN (SELECT \"id\" FROM \"read\".\"t\");"
+      )
+      let lost = try await shell(
+        "sqlite3 pages.db \"ATTACH 'rows.db' AS \\\"read\\\"\" '\(ofLostRows)'", in: folder)
+      #expect(lost == "3|3|2||20|2\n")
     }
   }
 

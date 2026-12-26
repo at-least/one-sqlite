@@ -1749,6 +1749,10 @@ mounted, the database is whole on it, and these steps would make another one in 
 5. **With any other file, or with none, move the log away first.** Such a file is a backup, any copy that does not count in
    step 4, or the very file where its own log is gone. The log would damage it.
    - Move what is at `F` and what is at `L` to a new folder, and never put the log of step 1 back.
+   - **Where somebody deleted the file's log, and no program has it open**, no step here gets it back. A snapshot of the disk can
+     have it, or a program that looks for deleted files, but each byte written to that disk can take the place of the log's. So
+     before you copy anything more to it, ask who runs the machine, and the owner of the data, whether that is to be tried, and
+     make the copies of the steps on another disk where you can.
    - Where you have a file in which you joined two databases, to which you added the rows of a log that does not fit it, or
      into which its own log was written and that says `ok` by `PRAGMA integrity_check`, copy it to `F` as it is, without a
      log, and add no backup to it. Of the next five points take none. **But where a program gave rows by reads that this file
@@ -1771,9 +1775,6 @@ mounted, the database is whole on it, and these steps would make another one in 
        is known that something cut it or wrote over it.
      - *It answers an error, or anything else* but the lines that step 5 of "A file that was replaced during the open" below
        excuses. The file is damaged. Do not copy it to `F`, and take the next point with it.
-     - *Rows are missing, by either answer, and somebody deleted the log.* No step here gets it back. A snapshot of the disk
-       can have it, or a program that looks for deleted files, but each byte written to that disk can take the place of the
-       log's: before you write more there, ask who runs the machine, and the owner of the data, whether it is to be tried.
    - Where no program gave a copy or rows, and the file was emptied, cut, written over or damaged, take "Read the rows out
      of a damaged file" below before you take a backup, with that file and its log, or with the file alone where no log is its
      own. Take it with the log alone where the file is nowhere to be found and a log with bytes was at `L`. Copy the file that
@@ -2322,11 +2323,12 @@ without one. Then ask it for its rows as any other.
    another value for one, show the owner both. Where it has no way to, or that fails, or gives without an error no more than
    the backup has, the rows that you read are all that it gives.
 
-   **Then end the program**, unless the step that sent you here says only to go this far: go back to that one then, which says when
-   it is ended. What it writes after your reads is lost. Where you took a deleted log out of it before, do not
-   end it yet: take that log out once more, in the same way and to another new folder, as the program may have written since,
-   and then run `sudo kill -KILL <pid>`. Otherwise end it by its own way or by `sudo kill <pid>`. Then write the rows that the
-   owner chose into the database of the rows alone, and go on after step 1 of "Write copied rows into a backup" with it.
+   **Then end the program**, unless the step that sent you here says only to go this far: go back to that one then, which says
+   when it is ended. What it writes after your reads is lost. Where you took a deleted log out of it before, do not end it
+   yet: take that log out once more, in the same way and to another new folder, as the program may have written since, and
+   then run `sudo kill -KILL <pid>`, but leave it stopped where that step says only to go this far. Otherwise end it by its
+   own way or by `sudo kill <pid>`. Then write the rows that the owner chose into the database of the rows alone, and go on
+   after step 1 of "Write copied rows into a backup" with it.
 
 ## See whose a log is
 
@@ -2564,9 +2566,10 @@ row after the last one that you have can be missing.
        than in the definition. Write no generated column: SQLite works it out. One that was added to the table after the row
        was written is not among them either: it has its default value.
    - **An index can have rows still that its table has lost**, as the two are on pages of their own, and `.recover` says no word
-     of them where it could read the definitions. Look for them where the check said anything but `ok`, a table has an index, a
-     UNIQUE or a PRIMARY KEY that is no INTEGER one, and a row is missing. In a new copy, of the file alone and without its log,
-     write zeros over the whole first page, so that no definition is read and every page comes out as rows of `lost_and_found`:
+     of them where it could read the definitions. Look for them wherever a table has an index, a UNIQUE or a PRIMARY KEY that is
+     no INTEGER one, also where no row seems to be missing: rows that are lost at the end leave no gap in the keys. In a new copy,
+     of the file alone and without its log, write zeros over the whole first page, so that no definition is read and every page
+     comes out as rows of `lost_and_found`:
 
      ```sh
      dd if=/dev/zero of=copy/app.db bs=4096 count=1 conv=notrunc
@@ -2580,7 +2583,10 @@ row after the last one that you have can be missing.
        `16 0`, or 65536 of `0 1`. For a database in UTF-16 the line on the encoding above goes after the first one here.
      - The last command prints the entries. The columns of an entry are those of its index, in the order of its definition, and
        after them the rowid of the row in the table, or the key of a table WITHOUT ROWID. Compare that with the keys in
-       `rows.db`: one that is not there is of a row that is lost, or of one that was deleted, and the owner says which.
+       `rows.db`: one that is not there is of a row that is lost, or of one that was deleted, and the owner says which. For the
+       index of one column, whose number in `rootpgno` is 3 here, and a table `"t"` with the key `"id"`, this gives those alone,
+       after `ATTACH 'rows.db' AS "read";` in `sqlite3 pages.db`:
+       `SELECT * FROM lost_and_found WHERE id IS NULL AND rootpgno = 3 AND c1 NOT IN (SELECT "id" FROM "read"."t");`
      - Where the entries of one row, those of several indexes together, have every column of the table, write the row into
        `rows.db` by them. Otherwise tell the owner what they have of it, and write it only with what the owner gives for the
        rest.
