@@ -405,14 +405,13 @@ enum Trouble {
 /// The first kind that is so, in this order: an open whose files changed can have the code of another kind beside that.
 func trouble(of error: SQLiteError) -> Trouble {
   switch error {
-  case .noFile, .emptyFile, .logWithoutDatabase: return .lost
+  case .noFile, .emptyFile, .logWithoutDatabase, .filesAreLost: return .lost
   case .busy: return .heldByAnother
   case .cannotOpen(_, _, let failure), .failed(let failure), .cannotWriteCopy(_, let failure):
     if failure.filesChangedDuringTheOpen { return .filesChangedDuringTheOpen }
     if failure.isNotADatabase { return .noDatabase }
     if failure.extendedCode == 267 { return .indexDoesNotFit }
-    // 522: the log or the file is shorter than it has to be, as where something deleted, moved or cut it
-    if failure.isCorrupt || failure.extendedCode == 522 { return .damaged }
+    if failure.isOfDamagedFiles { return .damaged }
     switch failure.code {
     case 5, 15: return .heldByAnother
     // may not be written, failed as it was read or written, and full
@@ -615,8 +614,8 @@ func saveIfAFileIsLost(from db: SQLiteDatabase, into folder: String) async throw
   by `cp`, where the log was cut or emptied, and where a file that was emptied or cut has bytes again, as an ordinary write
   can copy the log into it within a tenth of a second. So never copy a backup over the file of a database that a program has
   open, but end every program that has it open first. And where a read, a write or `writeCopy(to:)` fails with "malformed",
-  with "not a database" or with a disk I/O error of the code 522 (the error's `isCorrupt`, its `isNotADatabase` or its
-  `extendedCode`), let the program stop its work, tell a person, and not end, as for a lost file, but write no copy: that can
+  with "not a database" or with a disk I/O error of the code 522 (`isOfDamagedFiles` of the error's `SQLiteFailure` is true for
+  each of the three), let the program stop its work, tell a person, and not end, as for a lost file, but write no copy: that can
   cost rows which its memory alone has. Nor does it name a loss from before the program opened the database. The open
   itself is refused there, with the code 522, where another program has pages in a log that is not the one at the path. Where
   that log had just been emptied, by `db.emptyWriteAheadLog()` or by SQLite, there is no page to tell it by, and the open
@@ -679,7 +678,7 @@ func saveIfAFileIsLost(from db: SQLiteDatabase, into folder: String) async throw
               // by the pages that a reader has it cannot begin, now and at each later call. All others were held by then, so it
               // was the one left. Any other error says nothing of that reader: a lock passes, and a call that is cancelled met none
               if isLast, case SQLiteError.failed(let failure) = error,
-                failure.isNotADatabase || failure.isCorrupt || failure.extendedCode == 522
+                failure.isOfDamagedFiles
               {
                 return unsettled.leave()
               }
@@ -720,7 +719,7 @@ of a machine that shuts down. It gives what it still has first, as all of that i
   has in its memory, and the end costs those of every connection. So the program writes a copy now also where it wrote none
   before, but reads the rows first where the copy can cost some or lack some. The reads have a set time, so that the copy has
   its turn before the SIGKILL. `end` below does so in each of these cases:
-  - *A read, a write or a copy failed as by a damaged file* ("malformed", "not a database", the code 522), or an answer of
+  - *A read, a write or a copy failed as by a damaged file* (`isOfDamagedFiles`), or an answer of
     `db.lostFiles()` said of the database's own file that it is `.emptied`: first the rows, then the copy. Of a file that was
     written over the copy can be written with no error and lack rows that the reads gave, so both are kept.
   - *It lost a file and has written its copy.* It keeps that one, and writes another to a new path, as another program can

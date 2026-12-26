@@ -97,7 +97,7 @@ import Testing
                 // by the pages that a reader has it cannot begin, now and at each later call. All others were held by then, so it
                 // was the one left. Any other error says nothing of that reader: a lock passes, and a call that is cancelled met none
                 if isLast, case SQLiteError.failed(let failure) = error,
-                  failure.isNotADatabase || failure.isCorrupt || failure.extendedCode == 522
+                  failure.isOfDamagedFiles
                 {
                   return unsettled.leave()
                 }

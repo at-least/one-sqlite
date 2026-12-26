@@ -10,14 +10,13 @@ public enum Trouble {
 /// The first kind that is so, in this order: an open whose files changed can have the code of another kind beside that.
 public func trouble(of error: SQLiteError) -> Trouble {
   switch error {
-  case .noFile, .emptyFile, .logWithoutDatabase: return .lost
+  case .noFile, .emptyFile, .logWithoutDatabase, .filesAreLost: return .lost
   case .busy: return .heldByAnother
   case .cannotOpen(_, _, let failure), .failed(let failure), .cannotWriteCopy(_, let failure):
     if failure.filesChangedDuringTheOpen { return .filesChangedDuringTheOpen }
     if failure.isNotADatabase { return .noDatabase }
     if failure.extendedCode == 267 { return .indexDoesNotFit }
-    // 522: the log or the file is shorter than it has to be, as where something deleted, moved or cut it
-    if failure.isCorrupt || failure.extendedCode == 522 { return .damaged }
+    if failure.isOfDamagedFiles { return .damaged }
     switch failure.code {
     case 5, 15: return .heldByAnother
     // may not be written, failed as it was read or written, and full

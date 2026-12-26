@@ -257,6 +257,16 @@ public struct SQLiteFailure: Hashable, Sendable {
   /// where a full-text index does not fit the table that has its texts, with the `extendedCode` 267: the file may be whole then,
   /// and the error's words say how to find out.
   public var isCorrupt: Bool { code == SQLITE_CORRUPT }
+  /// The database's file or its log is damaged, no database, or shorter than it has to be: `isCorrupt`, `isNotADatabase`, or a disk
+  /// I/O error with the `extendedCode` 522, which SQLite gives where a page that has to be there is gone. A program that meets it on a
+  /// database that it has open, by a read, a write or `db.writeCopy(to:)`, does what it does for a lost file, but writes no copy at
+  /// first: README's "Watch the files of an open database". `db.lostFiles()` can be empty then, as something can have written over
+  /// the file in its place.
+  ///
+  /// True also of a full-text index that does not fit its table, by the `extendedCode` 267, where the file may be whole: see `isCorrupt`.
+  public var isOfDamagedFiles: Bool {
+    isCorrupt || isNotADatabase || extendedCode == SQLITE_IOERR | (2 << 8)
+  }
   /// A foreign key refused a statement, or a commit: that of a key that is deferred, whose failure has the step `commit`. It
   /// is inside `SQLiteError.constraint`. The code does not say so in every case: where a key with RESTRICT refuses the change
   /// of the row referred to, SQLite gives 1811, a trigger's. To every other refusal by a key it gives 787, also to that of a row

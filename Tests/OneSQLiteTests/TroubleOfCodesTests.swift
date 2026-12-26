@@ -13,6 +13,10 @@ import Testing
       busyTimeout: .seconds(1), log: nil, filesChangedDuringTheOpen: filesChanged)
   }
 
+  @Test func aCallThatFoundTheFilesLostIsOfALostDatabase() {
+    #expect(trouble(of: .filesAreLost([], log: "l")) == .lost)
+  }
+
   @Test(
     arguments: [
       (5, .heldByAnother), (15, .heldByAnother), (8, .disk), (10, .disk), (13, .disk),
@@ -22,6 +26,7 @@ import Testing
     ] as [(Int32, Trouble?)])
   func eachCodeHasItsKindInACallAndInAnOpen(_ code: Int32, _ kind: Trouble?) {
     #expect(trouble(of: .failed(failure(code))) == kind ?? .other)
+    #expect(failure(code).isOfDamagedFiles == [11, 26, 267, 522].contains(code))
     #expect(trouble(of: .cannotWriteCopy(path: "p", failure(code))) == kind ?? .other)
     #expect(trouble(of: .cannotOpen(path: "p", log: nil, failure(code))) == kind ?? .notOpened)
     #expect(
