@@ -594,6 +594,34 @@ extension SQLiteDatabase {
     return given
   }
 
+  /// OneSQLiteTesting's `refusingTheLookForLostFiles(on:_:)`, called by nothing else, with one `endRefusingTheLookForLostFiles()` after
+  /// each that returned true. False, and nothing is begun, where another has begun and not ended. In a task of its own, as the next.
+  package func beginRefusingTheLookForLostFiles() async throws -> Bool {
+    try await Task {
+      let isFirst = try await writer.perform { connection in
+        defer { connection.isTheLookForLostFilesRefused = true }
+        return !connection.isTheLookForLostFilesRefused
+      }
+      guard isFirst else { return false }
+      _ = try await onEachConnection(of: readers) { Self.refusingTheLook(true, on: $0) }
+      return true
+    }.value
+  }
+
+  package func endRefusingTheLookForLostFiles() async throws {
+    try await Task {
+      _ = try await onEachConnection(of: readers) { Self.refusingTheLook(false, on: $0) }
+      try await writer.perform { $0.isTheLookForLostFilesRefused = false }
+    }.value
+  }
+
+  /// Nil where it was so already.
+  private static func refusingTheLook(_ isRefused: Bool, on connection: Connection) -> Void? {
+    guard connection.isTheLookForLostFilesRefused != isRefused else { return nil }
+    connection.isTheLookForLostFilesRefused = isRefused
+    return ()
+  }
+
   /// OneSQLiteTesting's `statementsThatRan(on:_:)`, called by nothing else, with one `endNotingStatements()` after each that
   /// returned true. False, and nothing is begun, where another has begun and not ended.
   ///

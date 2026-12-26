@@ -1093,8 +1093,14 @@ struct ReadLimit: Sendable {
   /// which it is.
   enum LostBeside { case log, sharedMemory }
 
+  /// Of a test alone, as `statementNotes` is: whether `lostFiles()` throws as where the system does not answer.
+  var isTheLookForLostFilesRefused = false
+
   /// Asks the system alone, and takes no lock.
   func lostFiles() throws(SQLiteError) -> [SQLiteLostFile] {
+    if isTheLookForLostFilesRefused {
+      throw refusalOfTheFile(SQLITE_IOERR | (7 << 8), during: .lostFiles)
+    }
     var lost: [SQLiteLostFile] = []
     let its = itsFile
     if !its.isStillThere {
@@ -1180,7 +1186,7 @@ struct ReadLimit: Sendable {
       if isALinkChanged {
         "a link in the path was pointed to \(there ?? "a path where none is")"
       } else if there == nil {
-        "the file was moved or deleted, and none is at the path"
+        Self.itsFileIsGone
         // SQLite can have opened what is no file itself, as a device that came after the look before the open
       } else if let there, !its.isStillThere || noFile != nil {
         "\(there) was put at the path"
@@ -1208,10 +1214,18 @@ struct ReadLimit: Sendable {
       return .cannotOpen(
         path: path, log: log, other.ofAnOpenWhoseFilesChanged(saying: words, lostLog: lostLog))
     }
-    return Self.refusedToOpen(
+    return Self.refusedAsItsFilesChanged(
+      path, log: log, saying: words, busyTimeout: busyTimeout, lostLog: lostLog)
+  }
+
+  static let itsFileIsGone = "the file was moved or deleted, and none is at the path"
+
+  static func refusedAsItsFilesChanged(
+    _ path: String, log: String, saying words: Words, busyTimeout: Duration, lostLog: SQLiteLostLog?
+  ) -> SQLiteError {
+    refusedToOpen(
       path, log: log, saying: words, openAgain: .notBeforeTheSteps, busyTimeout: busyTimeout,
-      lostLog: lostLog,
-      filesChangedDuringTheOpen: true)
+      lostLog: lostLog, filesChangedDuringTheOpen: true)
   }
 
   /// The refusal of an open that `error` ended, for its writer: `error` itself, but where the open saw its files change. The words
@@ -2354,7 +2368,6 @@ struct ReadLimit: Sendable {
         code: code & 0xff, extendedCode: code, message: message, sql: "", step: .emptyWriteAheadLog,
         busyTimeout: busyWait.timeout, log: ownLog)
     }
-    let wait = "for the whole wait of \(busyWait.timeout)"
     var frames: Int32 = 0
     let code = unsafe sqlite3_wal_checkpoint_v2(
       handle, "main", SQLITE_CHECKPOINT_TRUNCATE, &frames, nil)
@@ -2363,7 +2376,7 @@ struct ReadLimit: Sendable {
       let holder =
         frames < 0
         ? "another connection was copying the log into the file, or recovering the log after a crash, which SQLite does not wait for"
-        : "a read under way, of this database or of another connection, or another connection's write held the log \(wait)"
+        : Self.whatHeldTheLog(through: busyWait.timeout)
       throw .busy(notEmptied(code, holder))
     }
     guard code == SQLITE_OK else {
@@ -2379,6 +2392,10 @@ struct ReadLimit: Sendable {
     guard synced == SQLITE_OK else {
       throw .failed(notEmptied(synced, unsafe String(cString: sqlite3_errstr(synced))))
     }
+  }
+
+  static func whatHeldTheLog(through wait: Duration) -> String {
+    "a read under way, of this database or of another connection, or another connection's write held the log for the whole wait of \(wait)"
   }
 
   /// SQLite leaves the cut of the log to the sync of a later write: a power cut before that would bring the old log back.

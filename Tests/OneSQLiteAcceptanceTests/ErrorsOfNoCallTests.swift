@@ -1,0 +1,182 @@
+import Foundation
+import OneSQLite
+import OneSQLiteTesting
+import TestSupport
+import Testing
+
+/// Each error that is made is the very one that a call or an open throws, by all its values and its words.
+@Suite(.timeLimit(.minutes(testLimitInMinutes))) struct ErrorsOfNoCallTests {
+  @Test func aStatementOnADamagedFileThrowsTheErrorMadeForIt() async throws {
+    try await withScratch { folder in
+      let path = try realPath(folder) + "/test.db"
+      try await freshDatabase(folder).closeWithEveryFileThere()
+      let file = try FileHandle(forUpdating: URL(filePath: path))
+      let pages = try file.seekToEnd() / 4096
+      try #require(pages == 2)
+      try file.seek(toOffset: 4096)
+      try file.write(contentsOf: Data(repeating: 0xff, count: 4096))
+      try file.close()
+      let db = try SQLiteDatabase(path: path, file: .mustExist)
+      let thrown = await #expect(throws: SQLiteError.self) {
+        try await db.read { tx in try tx.rows("SELECT \"x\" FROM \"t\"") }
+      }
+      let made = try errorOfACall(
+        .statement("SELECT \"x\" FROM \"t\""), extendedCode: 11, onDatabaseAt: path)
+      #expect(thrown == made)
+      #expect(thrown?.description == made.description)
+      #expect(made.openAgain == .notBeforeTheSteps)
+      try await db.closeWithEveryFileThere()
+    }
+  }
+
+  @Test func aCallThatMeetsALockThrowsTheErrorMadeForIt() async throws {
+    try await withScratch { folder in
+      let wait = Duration.milliseconds(20)
+      let db = try await freshDatabase(folder, busyTimeout: wait)
+      let other = try await freshReaderAndWriter(of: folder)
+      let path = try realPath(folder) + "/test.db"
+      let holding = Latch()
+      async let held: Void = other.write { _ in try holding.hold() }
+      try await holding.waitEntered()
+      let write = await #expect(throws: SQLiteError.self) { try await db.write { _ in } }
+      #expect(
+        try write
+          == errorOfACall(.beginWrite, extendedCode: 5, busyTimeout: wait, onDatabaseAt: path))
+      let emptied = await #expect(throws: SQLiteError.self) { try await db.emptyWriteAheadLog() }
+      #expect(
+        try emptied
+          == errorOfACall(
+            .emptyWriteAheadLog, extendedCode: 5, busyTimeout: wait, onDatabaseAt: path))
+      holding.release()
+      try await held
+      try await other.closeWithEveryFileThere()
+      try await db.closeWithEveryFileThere()
+    }
+  }
+
+  private func freshReaderAndWriter(of folder: URL) async throws -> SQLiteDatabase {
+    try SQLiteDatabase(path: folder.appending(path: "test.db").path, file: .mustExist)
+  }
+
+  @Test func aCommitThatAForeignKeyRefusesThrowsTheErrorMadeForIt() async throws {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      let path = try realPath(folder) + "/test.db"
+      let refused = await #expect(throws: SQLiteError.self) {
+        try await db.write { tx in
+          try tx.execute("CREATE TABLE \"p\" (\"id\" INTEGER PRIMARY KEY) STRICT")
+          try tx.execute(
+            "CREATE TABLE \"c\" (\"p\" INTEGER REFERENCES \"p\" DEFERRABLE INITIALLY DEFERRED) STRICT"
+          )
+          try tx.execute("INSERT INTO \"c\" VALUES (1)")
+        }
+      }
+      let made = try errorOfACall(.commit, extendedCode: 787, onDatabaseAt: path)
+      #expect(refused == made)
+      guard case .constraint(let failure) = made else {
+        Issue.record("errorOfACall gave \(made), want SQLiteError.constraint")
+        return
+      }
+      #expect(failure.isForeignKeyRefusal)
+      try await db.closeWithEveryFileThere()
+    }
+  }
+
+  @Test func anOpenThatIsRefusedThrowsTheErrorMadeForIt() async throws {
+    try await withScratch { folder in
+      let path = try realPath(folder) + "/none/app.db"
+      let thrown = #expect(throws: SQLiteError.self) {
+        _ = try SQLiteDatabase(path: path, file: .madeIfMissing)
+      }
+      #expect(try thrown == errorOfAnOpen(extendedCode: 14, ofDatabaseAt: path))
+      let answers = try [522, 14, 5].map {
+        try errorOfAnOpen(extendedCode: $0, ofDatabaseAt: path).openAgain
+      }
+      #expect(answers == [.notBeforeTheSteps, .notBeforeSomethingIsMended, .canGoThroughByItself])
+    }
+  }
+
+  @Test func anOpenThatLosesItsLogThrowsTheErrorMadeForIt() async throws {
+    try await withScratch { folder in
+      try await freshDatabase(folder).closeWithEveryFileThere()
+      let path = try realPath(folder) + "/test.db"
+      let thrown = await #expect(throws: SQLiteError.self) {
+        try await losing(.log, duringTheOpenOf: path) {
+          _ = try SQLiteDatabase(path: path, file: .mustExist)
+        }
+      }
+      let made = try errorOfAnOpen(whoseFilesChanged: .logIsLost(.copied), ofDatabaseAt: path)
+      #expect(thrown == made)
+      #expect(thrown?.description == made.description)
+    }
+  }
+
+  @Test func anOpenWhoseFileIsGoneBesideALockHasTheCodeOfTheLock() throws {
+    let made = try errorOfAnOpen(
+      whoseFilesChanged: .fileIsGone, besides: 5, ofDatabaseAt: "/none/app.db")
+    guard case .cannotOpen("/none/app.db", "/none/app.db-wal", let failure) = made else {
+      Issue.record("errorOfAnOpen gave \(made), want SQLiteError.cannotOpen with the two paths")
+      return
+    }
+    #expect(failure.filesChangedDuringTheOpen)
+    #expect(failure.lostLog == nil)
+    #expect(failure.code == 5)
+    #expect(made.openAgain == .notBeforeTheSteps)
+  }
+
+  @Test(arguments: [0, 4, 9, 12, 21, 27, 100, 101, 1 << 8, 10 | 99 << 8, 26 | 1 << 8, -1])
+  func aCodeThatNoCallThrowsIsRefused(_ code: Int32) {
+    #expect(throws: SQLiteTestingError.self) {
+      try errorOfACall(.statement("SELECT 1"), extendedCode: code, onDatabaseAt: "/app.db")
+    }
+    #expect(throws: SQLiteTestingError.self) {
+      try errorOfAnOpen(extendedCode: code, ofDatabaseAt: "/app.db")
+    }
+  }
+
+  @Test func anErrorThatNoCallThrowsIsRefusedWithWhatToGive() {
+    let lock = #expect(throws: SQLiteTestingError.self) {
+      try errorOfACall(.lostFiles, extendedCode: 5, onDatabaseAt: "/app.db")
+    }
+    #expect(
+      lock?.description
+        == "errorOfACall(_:extendedCode:message:busyTimeout:onDatabaseAt:) was asked for a call of `lostFiles` with the code 5, which none throws: give a code of https://sqlite.org/rescode.html whose last 8 bits are one of 10, as SQLiteFailure.extendedCode reads it"
+    )
+    #expect(throws: SQLiteTestingError.self) {
+      try errorOfACall(.commit, extendedCode: 2067, onDatabaseAt: "/app.db")
+    }
+    #expect(throws: SQLiteTestingError.self) {
+      try errorOfACall(.beginRead, extendedCode: 11, onDatabaseAt: ":memory:\0")
+    }
+    #expect(throws: SQLiteTestingError.self) {
+      try errorOfAnOpen(
+        whoseFilesChanged: .logIsLost(.copied), besides: 26, ofDatabaseAt: "/app.db")
+    }
+  }
+
+  @Test func theLookForLostFilesIsRefusedInTheBodyAloneOnEveryConnection() async throws {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      let path = try realPath(folder) + "/test.db"
+      let refusal = try errorOfACall(.lostFiles, extendedCode: 1802, onDatabaseAt: path)
+      try await refusingTheLookForLostFiles(on: db) {
+        for _ in 0..<20 {
+          await #expect(throws: refusal) { try await db.lostFiles() }
+          await #expect(throws: refusal) { try await db.read { tx in try tx.lostFiles() } }
+        }
+        await #expect(throws: refusal) { try await db.write { tx in try tx.lostFiles() } }
+        await #expect(throws: refusal) { try await db.emptyWriteAheadLog() }
+        #expect(await db.close() == .stillOpenAsTheLookFailed(refusal))
+        let count = try await rowCountOfT(in: db)
+        #expect(count == 0, "a read goes on")
+        await #expect(throws: SQLiteTestingError.self) {
+          try await refusingTheLookForLostFiles(on: db) {}
+        }
+      }
+      for _ in 0..<20 { #expect(try await db.lostFiles() == []) }
+      #expect(try await db.write { tx in try tx.lostFiles() } == [])
+      try await refusingTheLookForLostFiles(on: db) { await db.closeGivingUpLostFiles() }
+      #expect(await db.close() == .closed)
+    }
+  }
+}

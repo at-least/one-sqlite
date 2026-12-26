@@ -254,6 +254,11 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   person takes "A file that was replaced during the open" below. False says that the open saw no such change, and not that
   there was none: the property's documentation says what an open does not look for. A test has an open that loses its log or
   its `-shm` file by OneSQLiteTesting's `losing(_:duringTheOpenOf:)`.
+- What a program does by an error's values is tested without the failure itself, which often is hard to bring about: OneSQLiteTesting's
+  `errorOfACall(.statement("SELECT …"), extendedCode: 11, onDatabaseAt: path)` gives the `SQLiteError` that a statement throws on a damaged
+  file, with every value and the words that it has then, and `errorOfAnOpen(extendedCode: 14, ofDatabaseAt: path)` that of an open. An
+  open whose files changed is `errorOfAnOpen(whoseFilesChanged:besides:ofDatabaseAt:)`. A code that no such call can throw is refused.
+  `refusingTheLookForLostFiles(on: db) { … }` has `db.lostFiles()` and `tx.lostFiles()` fail in its body, as where the system refuses the look.
 - That a foreign key refused a statement or a commit is told by `SQLiteFailure.isForeignKeyRefusal`, and not by a code:
   it is 1811, a trigger's, where a key with RESTRICT refuses the change of the row referred to, and 787 everywhere else, also
   where a row under the same key refers to nothing.

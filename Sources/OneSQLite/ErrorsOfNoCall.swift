@@ -1,0 +1,74 @@
+import CSQLite
+import Foundation
+
+/// What OneSQLiteTesting makes an error of that no call threw. It alone calls these, and refuses first what no call can throw: the words
+/// are made here by the same texts as those of a real one.
+extension SQLiteError {
+  /// `message` is SQLite's own where it is nil, or the package's where it says something else there. `copy`: the path given to
+  /// `db.writeCopy(to:)`.
+  package static func ofNoCall(
+    _ extendedCode: Int32, message: String?, at step: SQLiteStep, sql: String, copy: String?,
+    busyTimeout: Duration, log: String
+  ) -> SQLiteError {
+    let code = extendedCode & 0xff
+    let own: String? =
+      switch step {
+      case .emptyWriteAheadLog where code == SQLITE_BUSY:
+        Connection.whatHeldTheLog(through: busyTimeout)
+      case .writeCopy where extendedCode == SQLiteFailure.folderNotSynced:
+        NewCopy.Refusal(folderNotSynced: EIO).words
+      default: nil
+      }
+    let failure = SQLiteFailure(
+      code: code, extendedCode: extendedCode,
+      message: message ?? own ?? SQLiteFailure.wordsOfSQLite(for: extendedCode), sql: sql,
+      step: step, busyTimeout: busyTimeout, log: log)
+    if let copy { return .cannotWriteCopy(path: copy, failure) }
+    return switch code {
+    case SQLITE_BUSY: .busy(failure)
+    case SQLITE_CONSTRAINT: .constraint(failure)
+    default: .failed(failure)
+    }
+  }
+
+  /// Of an open that SQLite refused by this code.
+  package static func ofNoOpen(
+    _ path: String, _ extendedCode: Int32, message: String?, busyTimeout: Duration, log: String
+  ) -> SQLiteError {
+    .cannotOpen(
+      path: path, log: log,
+      SQLiteFailure(
+        code: extendedCode & 0xff, extendedCode: extendedCode,
+        message: message ?? SQLiteFailure.wordsOfSQLite(for: extendedCode), sql: "", step: .open,
+        busyTimeout: busyTimeout, log: log))
+  }
+
+  /// Of an open that saw the database's own file go, or, where `lostLog` is given, its log alone. `code` is of what else refused it.
+  package static func ofNoOpenWhoseFilesChanged(
+    _ path: String, lostLog writes: SQLiteLostLog.Writes?, besides code: Int32?,
+    busyTimeout: Duration, log: String
+  ) -> SQLiteError {
+    let lostLog = writes.map { SQLiteLostLog(path: log, writes: $0) }
+    let words = SQLiteLostLog.words(
+      ofWhatWasMet: lostLog == nil
+        ? Connection.itsFileIsGone : SQLiteLostLog.met(beside: "the file"), log: log,
+      then: lostLog.map { [$0.whatBecameOfTheWrites(of: "the file")] } ?? [])
+    guard let code else {
+      return Connection.refusedAsItsFilesChanged(
+        path, log: log, saying: words, busyTimeout: busyTimeout, lostLog: lostLog)
+    }
+    let other = SQLiteFailure(
+      code: code & 0xff, extendedCode: code, message: SQLiteFailure.wordsOfSQLite(for: code),
+      sql: "", step: .open, busyTimeout: busyTimeout, log: log)
+    return .cannotOpen(
+      path: path, log: log, other.ofAnOpenWhoseFilesChanged(saying: words, lostLog: lostLog))
+  }
+}
+
+extension SQLiteFailure {
+  /// `sqlite3_errstr` has one text for all kinds of a constraint, and a call has another for this one.
+  fileprivate static func wordsOfSQLite(for extendedCode: Int32) -> String {
+    extendedCode == SQLITE_CONSTRAINT | 3 << 8
+      ? "FOREIGN KEY constraint failed" : unsafe String(cString: sqlite3_errstr(extendedCode))
+  }
+}

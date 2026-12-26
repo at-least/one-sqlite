@@ -1,0 +1,198 @@
+public import OneSQLite
+
+/// The call of the program, or the part of one, that an error of `errorOfACall(_:extendedCode:message:busyTimeout:onDatabaseAt:)` is of.
+public enum SQLiteFailingCall: Hashable, Sendable {
+  /// A statement inside a body, with its text.
+  case statement(String)
+  /// The start of a `read`, before its body.
+  case beginRead
+  /// The start of a `write`, before its body.
+  case beginWrite
+  /// The end of a `write`, after its body.
+  case commit
+  /// The check of every foreign key at the end of a `writeWithoutForeignKeys`.
+  case foreignKeyCheck
+  case vacuum
+  /// The second part of `vacuum()`, after the rebuild was committed.
+  case vacuumCheckpoint
+  case emptyWriteAheadLog
+  case lostFiles
+  case writeCopy(to: String)
+}
+
+/// The codes of SQLite, each with the number of its extended ones: 10 has 266, which is 10 | 1 << 8, and so on. `ErrorsOfNoCallTests` holds
+/// the numbers against SQLite's own list.
+package let extendedCodesOfSQLite: [Int32: Int32] = [
+  1: 6, 5: 3, 6: 2, 7: 0, 8: 6, 10: 36, 11: 3, 13: 0, 14: 6, 15: 0, 18: 0, 19: 12, 20: 0, 26: 0,
+]
+
+/// What a file, its disk, its locks and the memory give, at whichever statement.
+private let codesOfTheFile: Set<Int32> = [7, 8, 10, 11, 13, 14, 26]
+
+extension SQLiteFailingCall {
+  fileprivate var step: SQLiteStep {
+    switch self {
+    case .statement: .statement
+    case .beginRead: .beginRead
+    case .beginWrite: .beginWrite
+    case .commit: .commit
+    case .foreignKeyCheck: .foreignKeyCheck
+    case .vacuum: .vacuum
+    case .vacuumCheckpoint: .vacuumCheckpoint
+    case .emptyWriteAheadLog: .emptyWriteAheadLog
+    case .lostFiles: .lostFiles
+    case .writeCopy: .writeCopy
+    }
+  }
+
+  /// Those that such a call can throw. Left out are those by which the package or SQLite throws no error there: a code that this
+  /// table lacks and a call threw all the same is a fault of the table.
+  fileprivate var codes: Set<Int32> {
+    switch self {
+    case .statement: codesOfTheFile.union([1, 5, 6, 15, 18, 19, 20])
+    case .beginRead, .beginWrite, .emptyWriteAheadLog: codesOfTheFile.union([5, 15])
+    case .commit: codesOfTheFile.union([19])
+    case .vacuum: codesOfTheFile.union([1, 5, 15])
+    case .foreignKeyCheck: codesOfTheFile.union([1])
+    case .vacuumCheckpoint: codesOfTheFile
+    case .lostFiles: [10]
+    case .writeCopy: codesOfTheFile.union([1, 5, 15])
+    }
+  }
+}
+
+/// For a test of what a program does by an error of a call on an open database: the error that such a call throws with this code of SQLite's,
+/// in the case, with the values and with the words that it has then. No call failed, and `path` is that of a database which need not be there.
+///
+/// `extendedCode` is the whole code, as `SQLiteFailure.extendedCode` reads it: 11 for a damaged file, 26 for one that is no database, 522 for a
+/// page that is gone, 13 for a full disk, 5 for the lock of another connection, 787 for a foreign key. `message` is the words that SQLite has for
+/// the code where it is left out, which for a statement often are others, as those that name the constraint. `busyTimeout` is the wait of the
+/// database's open, which the error has with the code 5.
+///
+/// Throws `SQLiteTestingError` where no such call throws the code. Every other case of `SQLiteError` a test makes by itself, as each value in it is
+/// public. The error of `db.emptyWriteAheadLog()` for a lost file is one of these, `SQLiteError.filesAreLost`.
+public func errorOfACall(
+  _ call: SQLiteFailingCall, extendedCode: Int32, message: String? = nil,
+  busyTimeout: Duration = .seconds(10), onDatabaseAt path: String
+) throws(SQLiteTestingError) -> SQLiteError {
+  let name = "errorOfACall(_:extendedCode:message:busyTimeout:onDatabaseAt:)"
+  try refuse(extendedCode, byWhich: "a call of `\(call.step)`", among: call.codes, in: name)
+  // of a key that is deferred, which alone waits for the commit
+  if call == .commit, extendedCode & 0xff == 19, extendedCode != 787 {
+    throw SQLiteTestingError(
+      description:
+        "\(name) was asked for a commit that is refused with the code \(extendedCode), and SQLite refuses one for a foreign key alone: give 787, or give the statement that met the other constraint as .statement(sql)"
+    )
+  }
+  let (sql, copy): (String, String?) =
+    switch call {
+    case .statement(let sql): (sql, nil)
+    case .writeCopy(let copy): ("", copy)
+    default: ("", nil)
+    }
+  return .ofNoCall(
+    extendedCode, message: message, at: call.step, sql: sql, copy: copy, busyTimeout: busyTimeout,
+    log: try log(ofDatabaseAt: path, for: name))
+}
+
+/// For a test of what a program does by an open that SQLite refused: the `SQLiteError.cannotOpen` with this code, with the values and the words that
+/// it has then. No open failed, and nothing is looked for at `path`.
+///
+/// `extendedCode` and `message` are as those of `errorOfACall`: 5 for a lock, 11 for a damaged file, 522 where the log of a running program is
+/// lost, 14 where the file or its folder may not be opened. `SQLiteError.openAgain` has each of its three answers among these.
+///
+/// Throws `SQLiteTestingError` where no open is refused with the code. 21 is that of the package's own refusals, which a test brings about by a
+/// path: `:memory:` or a folder for one that is merely wrong.
+public func errorOfAnOpen(
+  extendedCode: Int32, message: String? = nil, busyTimeout: Duration = .seconds(10),
+  ofDatabaseAt path: String
+) throws(SQLiteTestingError) -> SQLiteError {
+  let name = "errorOfAnOpen(extendedCode:message:busyTimeout:ofDatabaseAt:)"
+  try refuse(extendedCode, byWhich: "an open", among: codesOfAnOpen, in: name)
+  return .ofNoOpen(
+    path, extendedCode, message: message, busyTimeout: busyTimeout,
+    log: try log(ofDatabaseAt: path, for: name))
+}
+
+private let codesOfAnOpen = codesOfTheFile.union([1, 5, 15])
+
+/// What an open saw happen to the files of the database, for `errorOfAnOpen(whoseFilesChanged:besides:busyTimeout:ofDatabaseAt:)`.
+public enum SQLiteChangeDuringAnOpen: Hashable, Sendable {
+  /// The database's own file was moved or deleted. The error's `lostLog` is nil.
+  case fileIsGone
+  /// The log beside it was deleted or replaced, and this became of the writes in it, which `lostLog` says.
+  case logIsLost(SQLiteLostLog.Writes)
+}
+
+/// The same of an open that saw the files change under it, whose `SQLiteFailure.filesChangedDuringTheOpen` is true. `besides` is the code of
+/// what else refused it, as 5 for a lock, and nil where the change alone did. `losing(_:duringTheOpenOf:)` has a real open lose its log.
+///
+/// Throws `SQLiteTestingError` where no open is refused with the code, and for a lost log beside the codes 11 and 26: such an open is refused
+/// for the log alone, and what it read in the file is in `SQLiteLostLog.Writes.notCopied`.
+public func errorOfAnOpen(
+  whoseFilesChanged change: SQLiteChangeDuringAnOpen, besides extendedCode: Int32? = nil,
+  busyTimeout: Duration = .seconds(10), ofDatabaseAt path: String
+) throws(SQLiteTestingError) -> SQLiteError {
+  let name = "errorOfAnOpen(whoseFilesChanged:besides:busyTimeout:ofDatabaseAt:)"
+  let writes: SQLiteLostLog.Writes? =
+    if case .logIsLost(let writes) = change { writes } else { nil }
+  if let extendedCode {
+    try refuse(extendedCode, byWhich: "an open", among: codesOfAnOpen, in: name)
+    if writes != nil, [11, 26].contains(extendedCode & 0xff) {
+      throw SQLiteTestingError(
+        description:
+          "\(name) was asked for a lost log beside the code \(extendedCode), and an open that lost its log is refused for that alone: leave besides out, and give .logIsLost(.notCopied(code: \(extendedCode), message: …))"
+      )
+    }
+  }
+  return .ofNoOpenWhoseFilesChanged(
+    path, lostLog: writes, besides: extendedCode, busyTimeout: busyTimeout,
+    log: try log(ofDatabaseAt: path, for: name))
+}
+
+private func refuse(
+  _ extendedCode: Int32, byWhich call: String, among codes: Set<Int32>, in name: String
+) throws(SQLiteTestingError) {
+  let (code, kind) = (extendedCode & 0xff, extendedCode >> 8)
+  guard let kinds = extendedCodesOfSQLite[code], (0...kinds).contains(kind), codes.contains(code)
+  else {
+    throw SQLiteTestingError(
+      description:
+        "\(name) was asked for \(call) with the code \(extendedCode), which none throws: give a code of https://sqlite.org/rescode.html whose last 8 bits are one of \(codes.sorted().map(String.init).joined(separator: ", ")), as SQLiteFailure.extendedCode reads it"
+    )
+  }
+}
+
+private func log(ofDatabaseAt path: String, for name: String) throws(SQLiteTestingError) -> String {
+  guard !path.isEmpty, !path.utf8.contains(0), let file = FileLayer.resolved(path) else {
+    throw SQLiteTestingError(
+      description:
+        "\(name) was given the path \(path.debugDescription), of which SQLite makes the name of no file: give the path of a file on disk, which need not be there"
+    )
+  }
+  return FileLayer.text(of: FileLayer.path("-wal", beside: file))
+}
+
+/// For a test of what a program does where it cannot learn whether a file is lost: in `body`, each `db.lostFiles()` and `tx.lostFiles()` on `db`
+/// throws the `SQLiteError.failed` that it throws where the system does not say how large the database's file is, with the extended code
+/// 1802. So `db.emptyWriteAheadLog()` throws it too, and `db.close()` returns `SQLiteClose.stillOpenAsTheLookFailed`. Reads and writes go on. After
+/// the body they look again.
+///
+/// It has each connection of `db` by itself before the body and after it, so it waits for the calls of `db` under way: a test that holds a read
+/// or a write open meanwhile waits here for good. Throws what `body` does, and `SQLiteTestingError` before the body runs where another call of this
+/// for `db` is under way.
+nonisolated(nonsending) public func refusingTheLookForLostFiles<T>(
+  on db: SQLiteDatabase, _ body: nonisolated(nonsending) () async throws -> T
+) async throws -> T {
+  guard try await db.beginRefusingTheLookForLostFiles() else {
+    throw SQLiteTestingError(
+      description:
+        "refusingTheLookForLostFiles(on:_:) was called for a database while another call of it for that one was under way, whose end would end both: call it once around all that is to meet the refusal"
+    )
+  }
+  let ended: Result<T, any Error>
+  do { ended = .success(try await body()) } catch { ended = .failure(error) }
+  // a body that closed the database leaves no connection to give the look back to
+  do { try await db.endRefusingTheLookForLostFiles() } catch SQLiteError.closed {}
+  return try ended.get()
+}
