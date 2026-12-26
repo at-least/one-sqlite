@@ -197,6 +197,27 @@ enum VFSByFileName {
   static let actedOnBeforeItsSecondOpenAndRefusesTheCopyOfItsLog =
     "acted-on-before-its-second-open-and-" + refusesTheCopyOfItsLog
 
+  /// What a file of its own gives back that SQLite writes and reads again, as of a disk that fails without a word.
+  enum GivesBack: Sendable { case otherBytes, lessThanWasWritten }
+
+  /// A database that is made by this name gives back other bytes than were written, but for its first page.
+  static let givesBackOtherBytes = "gives-back-other-bytes.db"
+
+  private static let temporaryFiles = Mutex<[Int: GivesBack]>([:])
+  private static var thisThread: Int { pthread_self().hashValue }
+
+  /// Until it is called with nil: each temporary file that SQLite opens on this thread gives back that. A temporary file has no name.
+  static func temporaryFilesOfThisThread(give what: GivesBack?) {
+    let thread = thisThread
+    temporaryFiles.withLock { $0[thread] = what }
+  }
+
+  fileprivate static func whatIsGivenBack(by path: String) -> GivesBack? {
+    if path.hasSuffix(givesBackOtherBytes) { return .otherBytes }
+    let thread = thisThread
+    return path.isEmpty ? temporaryFiles.withLock { $0[thread] } : nil
+  }
+
   /// The sizes of the file and of its log after each call that changed one of the two or its journal, for one test alone.
   static let watchedStart = "watched-start.db"
   private static let moments = Mutex<[Moment]>([])
@@ -406,6 +427,14 @@ enum VFSByFileName {
           $0[UInt(bitPattern: file)] = unsafe WatchedFile(path: path, methods: methods)
         }
         unsafe file.pointee.pMethods = unsafe methodsActingBeforeAPartIsRead(as: methods)
+      }
+      if code == SQLITE_OK, let what = VFSByFileName.whatIsGivenBack(by: path),
+        let file = unsafe file, let methods = unsafe file.pointee.pMethods
+      {
+        VFSByFileName.watchedOpenFiles.withLock {
+          $0[UInt(bitPattern: file)] = unsafe WatchedFile(path: path, methods: methods)
+        }
+        unsafe file.pointee.pMethods = unsafe methodsThatGiveBack(what, as: methods)
       }
       let isActedOnAtAWrite = path.hasSuffix(VFSByFileName.actedOnBeforeItsFirstWrite)
       if code == SQLITE_OK,
@@ -648,6 +677,32 @@ private func methodsActingBeforeAPartIsRead(as methods: UnsafePointer<sqlite3_io
     return unsafe watched.methods.pointee.xRead(file, bytes, count, offset)
   }
   return unsafe UnsafePointer(acting)
+}
+
+/// `methods`, but for each read behind the first page.
+private func methodsThatGiveBack(
+  _ what: VFSByFileName.GivesBack, as methods: UnsafePointer<sqlite3_io_methods>
+) -> UnsafePointer<sqlite3_io_methods> {
+  let giving = UnsafeMutablePointer<sqlite3_io_methods>.allocate(capacity: 1)
+  unsafe giving.initialize(to: methods.pointee)
+  switch what {
+  case .otherBytes:
+    unsafe giving.pointee.xRead = { file, bytes, count, offset in
+      guard let bytes = unsafe bytes, let watched = unsafe watched(file) else {
+        return SQLITE_IOERR
+      }
+      let code = unsafe watched.methods.pointee.xRead(file, bytes, count, offset)
+      if code == SQLITE_OK, offset >= 4096 { unsafe memset(bytes, 0x41, Int(count)) }
+      return code
+    }
+  case .lessThanWasWritten:
+    unsafe giving.pointee.xRead = { _, bytes, count, _ in
+      guard let bytes = unsafe bytes else { return SQLITE_IOERR }
+      unsafe memset(bytes, 0, Int(count))
+      return SQLITE_IOERR | (2 << 8)
+    }
+  }
+  return unsafe UnsafePointer(giving)
 }
 
 /// `methods`, but for the lock before which an act of `VFSByFileName.once(in:_:)` is run.

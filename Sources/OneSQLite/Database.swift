@@ -481,6 +481,11 @@ public final class SQLiteDatabase: Sendable {
   /// The code 267, of a full-text index that does not fit its table, does not count, though `isOfDamagedFiles` is true of it: the file may be
   /// whole, and a write mends the index. Where a page of the file is damaged under it, SQLite comes upon that by itself. A line of `PRAGMA
   /// integrity_check` that says the file is damaged is an answer and no error, and may not count either.
+  ///
+  /// Two others count, though the database's own file is whole, as SQLite does not say which file it found malformed: a temporary file, into
+  /// which it writes what a large sort or `vacuum()` has no room for in memory, and the copy that `writeCopy(to:)` writes. Each needs a disk
+  /// that gives back other bytes than were written, with no error. No row is lost by it, as the log and the file keep all that was committed:
+  /// `closeGivingUpLostFiles()` closes the database, and the next open reads both.
   public func emptyWriteAheadLog() async throws {
     try await writer.perform { [readers] connection in
       try connection.emptyWriteAheadLog(after: readers)

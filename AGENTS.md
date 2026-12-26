@@ -88,6 +88,11 @@ Each with what would change it. None is raised again without that.
   included, and often the same length. By its time it cannot either, as a copy of the log into the file by another program's SQLite changes it,
   and by the state of that copy in the `-shm` file beside the time a `touch` would hold up a close, and each copy of the log since
   would hide the loss. What tells it is a read that fails. A mark in the file that each SQLite writes at each such copy would change this.
+- That a temporary file, or the copy that `writeCopy(to:)` writes, marks no database where it gives back other bytes than were
+  written (11). SQLite's log of errors names no file for that code. To check the database's own file at such an error, and to
+  take the mark away where it is whole, can take away one that was true, and rows with it, while a wrong one costs none: the
+  documentation of `emptyWriteAheadLog()` says how the database is closed then. SQLite's naming the file there would change
+  this, or a user who meets it.
 
 ## On macOS
 

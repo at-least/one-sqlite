@@ -80,6 +80,82 @@ import Testing
     }
   }
 
+  /// 6 MB of rows, for a sort and a copy of which SQLite writes files and reads them again.
+  private static func databaseOfManyRows(_ folder: URL) async throws -> SQLiteDatabase {
+    try requireVFSByFileName()
+    let db = try await freshDatabase(folder, readers: 1)
+    try await db.write { tx in
+      try tx.execute(
+        "CREATE TABLE \"n\" (\"id\" INTEGER PRIMARY KEY, \"body\" TEXT NOT NULL) STRICT")
+      try tx.execute("CREATE INDEX \"i\" ON \"n\" (\"body\")")
+      try tx.execute(
+        """
+        WITH RECURSIVE "c" ("i") AS (SELECT 1 UNION ALL SELECT "i" + 1 FROM "c" WHERE "i" < 10000)
+        INSERT INTO "n" ("body") SELECT hex(randomblob(300)) FROM "c"
+        """)
+    }
+    return db
+  }
+
+  private static func sort(
+    _ db: SQLiteDatabase, whereTemporaryFilesGive what: VFSByFileName.GivesBack
+  ) async throws -> Int64 {
+    try await db.read { tx in
+      VFSByFileName.temporaryFilesOfThisThread(give: what)
+      defer { VFSByFileName.temporaryFilesOfThisThread(give: nil) }
+      return try tx.oneValue(
+        "SELECT sum(\"r\") FROM (SELECT row_number() OVER (ORDER BY \"body\" || 'x') AS \"r\" FROM \"n\")"
+      )
+    }
+  }
+
+  /// The same code as of a page that is gone from the log.
+  @Test func aTemporaryFileThatIsShorterThanItWasWrittenDoesNotMarkTheDatabase() async throws {
+    try await withScratch { folder in
+      let db = try await Self.databaseOfManyRows(folder)
+      let met = await #expect(throws: SQLiteError.self) {
+        try await Self.sort(db, whereTemporaryFilesGive: .lessThanWasWritten)
+      }
+      guard case .failed(let failure) = met else {
+        Issue.record("the sort threw \(String(describing: met)), want SQLiteError.failed")
+        return
+      }
+      #expect(failure.extendedCode == 522)
+      #expect(try await Self.closeOnceEmptied(db) == .closed)
+    }
+  }
+
+  enum NotItsOwn: CaseIterable { case temporaryFile, copy }
+
+  /// SQLite does not say of which file it is, so it counts: what a program does then loses no row.
+  @Test(arguments: NotItsOwn.allCases)
+  func anotherFileOfSQLitesThatIsMalformedMarksTheDatabaseAndNoRowIsLost(_ malformed: NotItsOwn)
+    async throws
+  {
+    try await withScratch { folder in
+      let db = try await Self.databaseOfManyRows(folder)
+      await #expect(throws: SQLiteError.self) {
+        switch malformed {
+        case .temporaryFile: _ = try await Self.sort(db, whereTemporaryFilesGive: .otherBytes)
+        case .copy:
+          try await db.writeCopy(
+            to: folder.appending(path: VFSByFileName.givesBackOtherBytes).path)
+        }
+      }
+      guard case .stillOpenAsAFileIsDamaged = await db.close() else {
+        Issue.record(
+          "db.close() did not answer .stillOpenAsAFileIsDamaged: where SQLite says by now which file is malformed, mend what emptyWriteAheadLog() says of this too"
+        )
+        return
+      }
+      await db.closeGivingUpLostFiles()
+      let anew = try SQLiteDatabase(
+        path: folder.appending(path: "test.db").path, file: .mustExist)
+      #expect(try await anew.read { try $0.oneValue("SELECT count(*) FROM \"n\"") as Int } == 10000)
+      #expect(try await Self.closeOnceEmptied(anew) == .closed)
+    }
+  }
+
   enum OtherFile: CaseIterable {
     /// Its first bytes are none of a database: the package itself refuses it, before SQLite reads it.
     case noDatabase

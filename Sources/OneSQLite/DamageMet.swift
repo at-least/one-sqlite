@@ -6,7 +6,8 @@ import Synchronization
 /// long as the database is open. A database whose file was mended is opened anew.
 ///
 /// SQLite itself tells of the damage, through the `csqlite_watch` of each connection, before the read that met it lets go of the log. So whoever has
-/// waited for that read finds it here.
+/// waited for that read finds it here. SQLite does not say which file it found malformed, and what is not known to be of another file counts: a
+/// mark too many leaves the log where it is, and one that is missing can cost its rows.
 package final class DamageMet: Sendable {
   // one-owner: synchronous-caller: SQLite tells of damage from inside its calls, on the thread of whichever connection met it, and asks on the writer's whether it may copy the log: neither can await an owner
   private let firstCode = Atomic<Int32>(SQLITE_OK)

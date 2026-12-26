@@ -15,7 +15,9 @@ typedef enum csqlite_lock_of_the_log {
 // the thread that makes them, and may ask SQLite of the open files alone.
 typedef struct csqlite_watch {
   void *context;
-  // Each code that SQLite finds, whether or not a call answers it: before the transaction in which it was found lets go of its locks.
+  // Each code that SQLite finds, whether or not a call answers it: before the transaction in which it was found lets go of its locks. SQLite
+  // says of no code which file it is of. So those of a malformed file and of one that is no database can be of a temporary file too, or of
+  // the copy that VACUUM INTO writes. SQLITE_IOERR_SHORT_READ is told of the log alone.
   void (*told)(void *context, int extended_code);
   // Once SQLite has the lock, and each time it finds it taken. SQLITE_OK for going on. Any other code is what SQLite is answered in place of the
   // lock, which it then does not have.

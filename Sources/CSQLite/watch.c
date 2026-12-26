@@ -10,7 +10,10 @@ static void log_of_errors(void *unused, int code, const char *words) {
   (void)unused;
   (void)words;
   csqlite_watch *watch = watch_of_this_thread;
-  if (watch != 0) watch->told(watch->context, code);
+  if (watch == 0) return;
+  // of the log read_of_the_log tells it, and SQLite makes no error of it for the database's file. Here it is of a temporary file
+  if (code == SQLITE_IOERR_SHORT_READ) return;
+  watch->told(watch->context, code);
 }
 
 // A page that is gone from the log is an error of the read alone, by which SQLite can end the transaction before anything is logged.
