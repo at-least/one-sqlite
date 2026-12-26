@@ -605,7 +605,7 @@ func saveIfAFileIsLost(from db: SQLiteDatabase, into folder: String) async throw
   do {
     try await db.writeCopy(to: copy)
     await tellAPerson(
-      "\(lost). A copy is at \(copy). It can lack rows, and another program can write after it, so do not end this one: "
+      "\(lost). A copy is at \(copy). It can lack rows, and another program can write after it, so do not end this one before a step says so: "
         + "take the steps of \(lost[0].addressOfTheSteps)"
     )
   } catch {
@@ -1154,7 +1154,8 @@ none has the database open:
   program told of. The folder is shut to you too, so each copy is made with `sudo`, and then given to you by `sudo chown`.
 - Open the second copy with `sqlite3`, and compare it with that of the program, by both statements of step 2 of "See whose a
   log is" below, with the program's in the place of `"alone"`. Where a statement gives a row, or the program told of no copy,
-  this is not so: go by the points after these.
+  this is not so, and the file at `F` can be another one: go by the points after these. Before the database is opened again by
+  them, give a folder that is shut back what it had all the same, as step 1 says.
 - Where neither gives a row, nothing was lost. Ask who runs the machine what the folder had, what changed it, and as whom the
   program runs, and see that it does not come again. Give the folder back what it had, as step 1 says. Move each file
   `do-not-open…` to a new folder, tell the owner of the data, keep the copies, and start the program. You are done.
@@ -1209,16 +1210,17 @@ In every other case:
        for the folder of `F` and for each one above it, prints `yes` for those that the user may search.
        `sudo ls -ld '<folder>'` shows the owner and the permissions of the one for which it prints nothing. Where it prints
        `yes` for each, ask who runs the machine what else can shut a folder to this program alone.
-     - Have who runs the machine say what the folder had, and what changed it, and give it that back, with `sudo chown` or
-       `sudo chmod`. Once the line prints `yes` for each folder, give the three `sudo lsof` once more, and go on only where
-       they name the same programs still.
+     - Have who runs the machine say what the folder had, and what changed it, and see that it does not come again. Give the
+       folder that back, with `sudo chown` or `sudo chmod`. Once the line prints `yes` for each folder, give the three
+       `sudo lsof` once more, and go on only where they name the same programs still.
      - Let the programs work again: by `sudo kill -CONT <pid>` one that you held, and one that stopped its work by the way in
        which it is told to begin it, where it has one. One that has no such way you end by its own way, or by
        `sudo kill <pid>`, and through the supervisor where it has one, and start it again. It can end as one that lost its
        files, with a copy and a file `do-not-open…`: move each such file to a new folder before the start. The file and the
-       log at the path have every row.
-     - Tell the owner of the data that no row was lost, and why the program said so. Keep the copies that it wrote. You are
-       done, and take no further step here.
+       log at the path have every row, and the file alone where the log and the `-shm` file are gone after that end: a close
+       that finds its files writes the log into the file, and deletes the two.
+     - See that a program that runs on says nothing of a lost file any more. Tell the owner of the data that no row was lost,
+       and why the program said so. Keep the copies that it wrote. You are done, and take no further step here.
    - Then keep every other program out, and copy the log: take step 1 of "A log without its database". Where no log is at `L`,
      leave out what it says of one.
    - Meanwhile find out what took the file or the log, such as a script, a deploy, a restore or a job that cleans up, and see
@@ -1248,9 +1250,10 @@ In every other case:
      database that looks sound.
 
    Then take the first of these that is so:
-   - *No program has the database open, as the one that said so has ended, and a file with bytes is at `F` that was damaged,
-     cut or written over.* The rows are in the files alone. Take "Read the rows out of a damaged file" below, in place of
-     steps 3 to 5 here, as one whom the words of an error sent there.
+   - *No program has the database open, as the one that said so has ended, none told of a copy or gave rows, and a file with
+     bytes is at `F` that was damaged, cut or written over.* A program that told of a copy can have given rows which the file
+     at `F` lacks: the case *Anything else* is for that. Otherwise the rows are in the files alone. Take "Read the rows out of
+     a damaged file" below, in place of steps 3 to 5 here, as one whom the words of an error sent there.
    - *The file that the program has open is at `F`, and it or its log was emptied, cut or written over*: "A log without its
      database" below says before its steps how to tell. What a program with another `-shm` file wrote into the log is not
      meant, but the case of two such files below. Its numbers are those at the path, and yet it alone has the rows. End
@@ -2509,7 +2512,8 @@ two open together, take "See whose a log is" above before these steps, and then 
 
 - *The log is the file's own*, or it has no bytes: with copies of the two.
 - *Another one that it found is*: with copies of the file and that log.
-- *None is*: with copies of the file alone. Where it has you add the rows of the log, do so with the file that you end with.
+- *None is*: with copies of the file alone, or, where it had you add the rows of the log, with copies of the file that you
+  came back with, which has them. They are not added once more.
 - *The file is empty or lost*, so that there is nothing to compare: with the log alone, by the first point of step 2. Show
   the owner the rows before you use one, beside those of a backup: they say whether these are of this database.
 

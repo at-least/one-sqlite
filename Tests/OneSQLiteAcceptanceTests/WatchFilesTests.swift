@@ -39,7 +39,7 @@ import Testing
       do {
         try await db.writeCopy(to: copy)
         await tellAPerson(
-          "\(lost). A copy is at \(copy). It can lack rows, and another program can write after it, so do not end this one: "
+          "\(lost). A copy is at \(copy). It can lack rows, and another program can write after it, so do not end this one before a step says so: "
             + "take the steps of \(lost[0].addressOfTheSteps)"
         )
       } catch {
