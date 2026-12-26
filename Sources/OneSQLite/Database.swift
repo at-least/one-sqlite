@@ -66,8 +66,8 @@ public final class SQLiteDatabase: Sendable {
   /// `busyTimeout` is how long this open, and each later call, waits for a lock that another connection holds:
   /// the package's own `busyTimeoutLeftOut` where it is left out, which `busyTimeout` of the open database then reads, and
   /// zero or less waits for none. Past it the open throws `SQLiteError.cannotOpen` with a failure of the code SQLITE_BUSY
-  /// (5), and a call `SQLiteError.busy`; the words of both name the wait. For `emptyWriteAheadLog()` a read of this database
-  /// holds a lock too. SQLite's own tries for the log's index, some ten seconds, heed no `busyTimeout` (README, "Use").
+  /// (5), and a call `SQLiteError.busy`; the words of both name the wait. For `emptyWriteAheadLog()` each read of this
+  /// database that has begun counts as such a lock, also one that takes its rows from the file alone. SQLite's own tries for the log's index, some ten seconds, heed no `busyTimeout` (README, "Use").
   public convenience init(
     path: String, file: SQLiteFile, busyTimeout: Duration = SQLiteDatabase.busyTimeoutLeftOut
   ) throws(SQLiteError) {
@@ -454,8 +454,9 @@ public final class SQLiteDatabase: Sendable {
   /// that is done and synced, and throws where it is not.
   ///
   /// It waits among the ordinary writes, so a `write` with the turn `.beforeOrdinaryWritesThatWait` goes before it until its
-  /// turn comes. Then it waits for the calls that the readers of this database have begun, a `writeCopy(to:)` too, and copies nothing before. After
-  /// them it waits for the reads and the writes of other connections, and for reads that began meanwhile out of the log. Every write waits behind
+  /// turn comes. Then it waits for the calls that the readers of this database have begun, a `writeCopy(to:)` too, and copies nothing before.
+  /// Each `read` that has begun counts, also one that takes its rows from the file alone, as where the log had been emptied before: it can
+  /// still meet damage. After them it waits for the reads and the writes of other connections, and for reads that began meanwhile out of the log. Every write waits behind
   /// it, once it copies those of other connections too; reads go on. A read, or another connection's write, that lasts past the
   /// `busyTimeout` of the open in either of the two waits ends it with `SQLiteError.busy`: call again. Cancelled until its turn comes, it throws `CancellationError` and empties
   /// nothing. After that it goes on to its end, its waits included, and its caller waits for that: SQLite waits and copies in

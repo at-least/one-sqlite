@@ -181,7 +181,8 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   program that looks before it confirms a write ("Watch the files of an open database" below).
 - `db.emptyWriteAheadLog()` copies the log into the file and cuts the log to no bytes, with the database open: what a program
   calls after a write that removed a text nobody is to read any more ("Remove a text from the file and its log" below). It
-  waits for the reads that have begun, and does neither where a file is lost or a call has met a damaged one.
+  waits for the reads that have begun, those that take their rows from the file alone too, and does neither where a file is
+  lost or a call has met a damaged one.
 - What a write cost, for a test that bounds it, is the difference of two counts taken before and after it:
   `db.pagesWritten()`, the pages written to the log since the file was opened, each `page_size` + 24 bytes there; and,
   inside a `write`, `SELECT total_changes()`, the rows changed, those of triggers and of a full-text index's own tables
@@ -543,9 +544,10 @@ try await db.emptyWriteAheadLog()
   its size and its bytes, and `close()` does not say whether it could remove the log, which it cannot while another
   program has the file open.
 - It waits for the reads under way, of every program that has the file open, and for another program's write, as long as
-  any call waits for a lock (the `busyTimeout` of the open). Every write waits behind it meanwhile, those of other programs
-  too; reads go on, and one that starts once the log is copied is not waited for. A read that may last as long as that
-  wait is given a shorter limit with `read(within:)`. Another program that is copying the log itself is not waited for:
+  any call waits for a lock (the `busyTimeout` of the open). Of this database it waits for each read that has begun, also for
+  one that takes all of its rows from the file and none from the log. Every write waits behind it meanwhile, those of other
+  programs too; reads go on, and one that starts once the log is copied is not waited for. A read that may last as long as
+  that wait is given a shorter limit with `read(within:)`. Another program that is copying the log itself is not waited for:
   `SQLiteError.busy` comes at once.
 - Call it after each open too: a program that ended between the write and the call left the text in the log.
 - A full-text index keeps a removed word until it is told not to, as said above. Told only later, it still keeps the

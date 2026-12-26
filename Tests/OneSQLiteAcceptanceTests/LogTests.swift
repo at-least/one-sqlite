@@ -200,6 +200,29 @@ extension FileTests {
 
   /// The read has the newest rows, by which SQLite alone would copy the log at once and wait with the cut. What the read meets decides whether
   /// the log may be copied at all.
+  /// Such a read holds no lock that SQLite would wait for, as nothing is left to copy.
+  @Test(.timeLimit(.minutes(testLimitInMinutes)))
+  func emptyingTheLogWaitsForAReadThatTakesItsRowsFromTheFileAlone() async throws {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder, busyTimeout: longerThanPatience)
+      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)") }
+      try await db.emptyWriteAheadLog()
+      let reading = Latch()
+      let read = Task {
+        try await db.read { tx in
+          try reading.hold()
+          return try tx.oneValue("SELECT \"x\" FROM \"t\"") as Int
+        }
+      }
+      try await reading.waitEntered()
+      let emptying = try await callWaitingForALock { try await db.emptyWriteAheadLog() }
+      reading.release()
+      #expect(try await read.value == 1)
+      try await emptying.value
+      try await db.closeWithEveryFileThere()
+    }
+  }
+
   @Test(.timeLimit(.minutes(testLimitInMinutes)))
   func emptyingTheLogWaitsForAReadUnderWayAndTheNextWriteWaitsForItWhileReadsGoOn() async throws {
     try await withScratch { folder in
