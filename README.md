@@ -1800,14 +1800,16 @@ mounted, the database is whole on it, and these steps would make another one in 
      that is damaged without its log. Copy the file to a new folder, under the name of `F`, with the log and the journal that
      were kept together with it as a backup, where there are any, and with no other. Open that copy with `sqlite3`, and give
      it `PRAGMA integrity_check`:
-     - *It answers `ok` and nothing else.* That says that no page is damaged, and not that no row is missing: where the log
-       was lost, nothing in the file tells of the writes that were in it. So show the owner of the data how many rows each
-       table has and which is the last, and, where there is a backup, how the two differ, by the `EXCEPT` of "Write copied rows
-       into a backup" below in both directions. The keys show no gap where the last rows are missing: ask what the last key was,
-       and name every key after the last one that the file has. The file is whole, and the next point is not for it, but where it
-       is known that something cut it or wrote over it.
-     - *It answers an error, or anything else* but the lines that step 5 of "A file that was replaced during the open" below
-       excuses. The file is damaged. Do not copy it to `F`, and take the next point with it.
+     - *It answers `ok`, or nothing but lines that step 5 of "A file that was replaced during the open" below excuses.* Of
+       each such line tell the owner what that step says of it: it is no reason not to take the file. The answer says that no
+       page is damaged, and not that no row is missing: where the log was lost, nothing in the file tells of the writes that
+       were in it. So show the owner of the data how many rows each table has and which is the last, and, where there is a
+       backup, how the two differ, by the `EXCEPT` of "Write copied rows into a backup" below in both directions. The keys
+       show no gap where the last rows are missing: ask what the last key was, and name every key after the last one that the
+       file has. The file is whole, and the next point is not for it, but where it is known that something cut it or wrote
+       over it.
+     - *It answers an error, or any line that is not excused there*, alone or beside others that are. The file is damaged. Do
+       not copy it to `F`, and take the next point with it.
    - Where no program gave a copy or rows, and the file was emptied, cut, written over or damaged, take "Read the rows out
      of a damaged file" below before you take a backup, with that file and its log, or with the file alone where no log is its
      own. Take it with the log alone where the file is nowhere to be found and a log with bytes was at `L`. Copy the file that
@@ -1975,9 +1977,17 @@ the steps here. Otherwise look with `ls -l 'F'` what is there now:
      file with `sqlite3` in these folders alone.
    - A copy that a program wrote by `db.writeCopy(to:)` is one file more to look at, alone.
    - Show the owner the rows of each. An `ok` of `PRAGMA integrity_check` proves nothing: a mix gives it too, and a file that
-     a journal has cut to no bytes. Any other answer says that the copy is wrong, but for lines that begin with
-     `malformed inverted index for FTS5 table` or `fts5: `, which speak of a full-text index alone, and with
-     `CHECK constraint failed in` or `NULL value in`, which a right copy gives too for a row that broke the rule before.
+     a journal has cut to no bytes. Any other answer says that the copy is wrong, but for the lines of two kinds, which a
+     right copy gives too. Tell the owner of each such line all the same, and what is to be done about it once the database is
+     open again:
+     - One that begins with `malformed inverted index for FTS5 table` or `fts5: ` speaks of a full-text index alone, which is
+       out of step with its table: a search can fail, or miss a row that the table has. Who wrote the program has it write the
+       index anew, by `INSERT INTO "index" ("index") VALUES ('rebuild')` with the name of that index in both places. One that
+       keeps no texts, as it was made with `content=''`, refuses that: the program empties it, and gives it every text again.
+     - One that begins with `CHECK constraint failed in` or `NULL value in` names a table that has a row which breaks a rule
+       of that table. The row is there, with the value that it has, and a later change of it can be refused.
+       `SELECT * FROM "t" WHERE NOT (<the rule>)`, with the rule as `.schema t` shows it after `CHECK`, or `WHERE "x" IS NULL`
+       for the column that the line names, gives such rows. The owner says what is to stand there.
    - *Two are right, each with rows that the other lacks*, as where two programs each had a database at this path, or a file
      was put there in place of another, and the owner wants the rows of both: take "Join two databases that each have rows"
      below with the two, each with its own log. The file that it ends with is the right one.

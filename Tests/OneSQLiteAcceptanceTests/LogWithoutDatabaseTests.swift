@@ -1445,6 +1445,55 @@ private let refusedForTheLog = everyKind.flatMap { file in
     }
   }
 
+  /// Why step 5 of README's "A log without its database" takes a file whose check gives lines of the two kinds alone, as step 5 of "A file
+  /// that was replaced during the open" excuses them: no page is damaged, and it says of each kind what is wrong.
+  @Test func aFileWhoseCheckGivesExcusedLinesAloneHasEveryRowAndIsMendedOnceItIsOpen() async throws
+  {
+    try await withScratch { folder in
+      let copy = folder.appending(path: "copy")
+      try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: false)
+      _ = try await shell(
+        """
+        sqlite3 -cmd '.dbconfig defensive off' copy/app.db "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT CHECK (title <> 'bad'));
+        CREATE VIRTUAL TABLE notes_fts USING fts5(title);
+        PRAGMA ignore_check_constraints = ON; INSERT INTO notes VALUES (1, 'whale'), (2, 'bad'), (3, 'boat');
+        INSERT INTO notes_fts (rowid, title) SELECT id, title FROM notes WHERE id < 3;
+        INSERT INTO notes_fts_content VALUES (3, 'boat')"
+        """, in: folder)
+      let check = "sqlite3 copy/app.db 'PRAGMA integrity_check'"
+      let ofTheIndex = try ["malformed inverted index for FTS5 table", "fts5: "].map(
+        commandOfREADME)
+      let ofARule = try ["CHECK constraint failed in", "NULL value in"].map(commandOfREADME)
+      let lines = try await shell(check, in: folder).split(separator: "\n")
+      func count(_ beginnings: [String]) -> Int {
+        lines.count { line in beginnings.contains { line.hasPrefix($0) } }
+      }
+      #expect(lines.count == 2, "\(lines)")
+      #expect(count(ofTheIndex) == 1, "\(lines)")
+      #expect(count(ofARule) == 1, "\(lines)")
+
+      let path = copy.appending(path: "app.db").path
+      let db = try SQLiteDatabase(path: path, file: .mustExist)
+      let titles: [String] = try await db.read { tx in
+        try tx.values("SELECT \"title\" FROM \"notes\" ORDER BY \"id\"")
+      }
+      #expect(titles == ["whale", "bad", "boat"])
+      try await db.closeWithEveryFileThere()
+      let ofTheRule = try commandOfREADME("SELECT * FROM \"t\" WHERE NOT (<the rule>)")
+        .replacingOccurrences(of: "\"t\"", with: "\"notes\"")
+        .replacingOccurrences(
+          of: "<the rule>", with: "title <> \u{27}\\\u{27}\u{27}bad\u{27}\\\u{27}\u{27}")
+      #expect(try await shell("sqlite3 copy/app.db '\(ofTheRule)'", in: folder) == "2|bad\n")
+      let rebuild = try commandOfREADME(
+        "INSERT INTO \"index\" (\"index\") VALUES ('rebuild')"
+      ).replacingOccurrences(of: "\"index\"", with: "notes_fts")
+      let mended = try await shell(
+        "sqlite3 copy/app.db \"\(rebuild); UPDATE notes SET title = 'good' WHERE id = 2\" && \(check) && sqlite3 copy/app.db \"SELECT rowid FROM notes_fts('boat')\"",
+        in: folder)
+      #expect(mended == "ok\n3\n")
+    }
+  }
+
   /// The file and its log, in the folder `kept`, of a database whose table is damaged in the file: the row 1 is in the
   /// index there, and the row 2 in the index in the log alone.
   private func leaveAnIndexOfALostTable(_ folder: URL, pageSize: Int, _ encoding: TextEncoding)
