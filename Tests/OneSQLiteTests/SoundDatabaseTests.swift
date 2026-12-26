@@ -1,5 +1,6 @@
 import CSQLite
 import Foundation
+import OneSQLiteTesting
 import TestSupport
 import Testing
 
@@ -76,6 +77,90 @@ import Testing
       #expect(isIts == true)
       #expect(done.list == ["the log was emptied"])
       #expect(try await Self.closeOnceEmptied(db) == .closed)
+    }
+  }
+
+  enum OtherFile: CaseIterable {
+    /// Its first bytes are none of a database: the package itself refuses it, before SQLite reads it.
+    case noDatabase
+    /// Its first 16 are, and SQLite refuses it.
+    case noDatabaseBehindItsName
+    case damaged, damagedWithoutSecureDelete
+  }
+
+  /// A body is synchronous, and so is an open: it runs on the thread of the connection that the body has.
+  @Test(arguments: OtherFile.allCases, [false, true])
+  func anotherDatabaseThatIsOpenedInABodyDoesNotMarkThisOne(_ other: OtherFile, inAWrite: Bool)
+    async throws
+  {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder, readers: 1)
+      let path = folder.appending(path: "other.db").path
+      switch other {
+      case .noDatabase:
+        try Data(repeating: 0x41, count: 8192).write(to: URL(filePath: path))
+      case .noDatabaseBehindItsName, .damaged, .damagedWithoutSecureDelete:
+        let made = try SQLiteDatabase(path: path, file: .mustBeNew)
+        try await made.write { tx in
+          try tx.execute("CREATE TABLE \"n\" (\"body\" TEXT) STRICT")
+          try tx.execute("INSERT INTO \"n\" (\"body\") VALUES ('n')")
+        }
+        try await made.closeWithEveryFileThere()
+        var bytes = try Data(contentsOf: URL(filePath: path))
+        let damaged =
+          switch other {
+          case .noDatabase, .noDatabaseBehindItsName: 16..<bytes.count
+          // of the first page what the open reads by itself is whole
+          case .damaged: 100..<bytes.count
+          // the page of the table
+          case .damagedWithoutSecureDelete: 4096..<bytes.count
+          }
+        bytes.replaceSubrange(damaged, with: Data(repeating: 0x41, count: damaged.count))
+        try bytes.write(to: URL(filePath: path))
+      }
+      @Sendable func openIt() {
+        #expect(throws: SQLiteError.self) {
+          if other == .damagedWithoutSecureDelete {
+            try executeWithoutSecureDelete("DELETE FROM \"n\"", onDatabaseAt: path)
+          } else {
+            _ = try SQLiteDatabase(path: path, file: .mustExist)
+          }
+        }
+      }
+      if inAWrite {
+        try await db.write { tx in
+          openIt()
+          try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)")
+        }
+      } else {
+        try await db.read { _ in openIt() }
+      }
+      #expect(try await Self.closeOnceEmptied(db) == .closed)
+    }
+  }
+
+  /// What the thread's own connection meets after the open in the same body counts as before it.
+  @Test func damageOfThisDatabaseIsMetStillAfterAnotherWasOpenedInTheBody() async throws {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder, readers: 1)
+      try await db.emptyWriteAheadLog()
+      let path = folder.appending(path: "test.db").path
+      let other = folder.appending(path: "other.db").path
+      try Data(repeating: 0x41, count: 8192).write(to: URL(filePath: other))
+      let file = unsafe open(path, O_WRONLY)
+      try #require(unsafe pwrite(file, [UInt8](repeating: 0x41, count: 4096), 4096, 4096) == 4096)
+      await #expect(throws: SQLiteError.self) {
+        try await db.read { tx in
+          #expect(throws: SQLiteError.self) { try SQLiteDatabase(path: other, file: .mustExist) }
+          _ = try tx.rows("SELECT \"x\" FROM \"t\"")
+        }
+      }
+      guard case .stillOpenAsAFileIsDamaged = await db.close() else {
+        Issue.record("db.close() closed a database whose file was damaged")
+        return
+      }
+      await db.closeGivingUpLostFiles()
+      close(file)
     }
   }
 }

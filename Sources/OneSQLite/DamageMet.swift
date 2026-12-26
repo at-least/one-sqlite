@@ -40,3 +40,20 @@ package final class DamageMet: Sendable {
     "the log may have been copied into the file before that, in whole or in part, and was not cut"
   static let nothingClosed = "nothing was closed, copied or deleted"
 }
+
+/// The `csqlite_watch` of the connection that this thread alone uses, taken off it while SQLite works there for another connection: an open is no
+/// async call, so one in the body of a read or a write runs on the thread of the connection that the body has. SQLite's error log names no
+/// connection, and what it says of another file would mark that connection's database for good.
+///
+/// Whatever makes a `Connection` and does not give it a lane's thread takes the watch off first, and puts it back once that connection is closed
+/// or given away: `SQLiteDatabase.init`, and what OneSQLiteTesting runs on a connection of its own.
+@safe struct WatchOfThisThread {
+  private let watch: UnsafeMutablePointer<csqlite_watch>?
+
+  /// Nothing is told to anybody from here on, on this thread.
+  static func takenOff() -> WatchOfThisThread {
+    unsafe WatchOfThisThread(watch: csqlite_watch_on_this_thread(nil))
+  }
+
+  func isPutBack() { _ = unsafe csqlite_watch_on_this_thread(watch) }
+}

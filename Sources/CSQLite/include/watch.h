@@ -35,5 +35,6 @@ typedef struct csqlite_watch {
 // is for as long. Returns SQLite's code. Where it is not SQLITE_OK nothing is watched.
 int csqlite_begin_watching(sqlite3 *db, csqlite_watch *watch);
 
-// Names the connection that the calling thread alone uses from here on, by its watch. SQLite says what it finds without the connection.
-void csqlite_watch_on_this_thread(csqlite_watch *watch);
+// Names the connection that the calling thread uses from here on, by its watch, and returns the one that was named before. SQLite says what it
+// finds without the connection. NULL for one that has no watch, as while it is opened: what SQLite says then is told to nobody.
+csqlite_watch *csqlite_watch_on_this_thread(csqlite_watch *watch);

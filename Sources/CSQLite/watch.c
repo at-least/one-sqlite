@@ -102,4 +102,8 @@ int csqlite_begin_watching(sqlite3 *db, csqlite_watch *watch) {
   return SQLITE_OK;
 }
 
-void csqlite_watch_on_this_thread(csqlite_watch *watch) { watch_of_this_thread = watch; }
+csqlite_watch *csqlite_watch_on_this_thread(csqlite_watch *watch) {
+  csqlite_watch *before = watch_of_this_thread;
+  watch_of_this_thread = watch;
+  return before;
+}

@@ -1903,7 +1903,8 @@ struct ReadLimit: Sendable {
   }
 
   /// Said once by the thread of its lane: SQLite's error log names no connection, so what it says on a thread is told to that thread's.
-  func isUsedByThisThreadAlone() { unsafe csqlite_watch_on_this_thread(watch) }
+  /// `WatchOfThisThread` is for whatever has SQLite do something else there.
+  func isUsedByThisThreadAlone() { _ = unsafe csqlite_watch_on_this_thread(watch) }
 
   fileprivate func meets(_ code: Int32) { damage?.note(code) }
 

@@ -83,6 +83,8 @@ public final class SQLiteDatabase: Sendable {
   init(path: String, file: SQLiteFile, readers readerCount: Int, busyTimeout: Duration)
     throws(SQLiteError)
   {
+    let watch = WatchOfThisThread.takenOff()
+    defer { watch.isPutBack() }
     let writing = try Connection(writing: path, file: file, busyTimeout: busyTimeout)
     // as the connection has it, not as it was given here, so that what is read is what is waited
     self.busyTimeout = writing.busyTimeout
@@ -573,6 +575,8 @@ extension SQLiteDatabase {
   package static func execute(_ sql: SQL, withoutSecureDeleteOnDatabaseAt path: String)
     throws(SQLiteError) -> Int
   {
+    let watch = WatchOfThisThread.takenOff()
+    defer { watch.isPutBack() }
     let connection = try Connection(
       writing: path, file: .mustExist, busyTimeout: SQLiteDatabase.busyTimeoutLeftOut)
     defer { connection.close() }
