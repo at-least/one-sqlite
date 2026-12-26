@@ -120,4 +120,73 @@ import Testing
       await db.closeGivingUpLostFiles()
     }
   }
+
+  // iOS starts no other program.
+  #if !os(iOS)
+    /// In a process of its own, for its standard error.
+    @Test func aFileThatIsLostAfterTheLookOfACloseStaysOpen() async throws {
+      let ended = try await #require(
+        processExitsWith: .success, observing: [\.standardErrorContent]
+      ) {
+        try await withScratch { folder in
+          let (db, log) = try await Self.database(folder)
+          let file = String(log.dropLast(4))
+          let writing = Latch()
+          async let written: Void = db.write { _ in try writing.hold() }
+          try await writing.waitEntered()
+          async let first = db.close()
+          try await Self.untilTheLookOfACloseWaits(for: db)
+          async let second = db.close()
+          async let taken = db.writer.afterTheCalls { _ in
+            Result { try FileManager.default.removeItem(atPath: log) }
+          }
+          try await until(
+            { db.writer.stateNow.callsThatWait == 2 }, awaiting: "the loss to wait behind the look")
+          let there = FileManager.default.contents(atPath: file)
+          writing.release()
+          try await written
+          try await taken?.get()
+          let met = await [first, second]
+          try #require(met == [.closed, .closed])
+          await #expect(throws: SQLiteError.closed) { try await db.write { _ in } }
+          try #require(FileManager.default.contents(atPath: file) == there)
+          try #require(!FileManager.default.fileExists(atPath: log))
+          try #require(try Self.openFiles(in: folder, of: "-wal") == 1, "the writer has it open")
+        }
+      }
+      let line = String(decoding: ended.standardErrorContent, as: UTF8.self)
+      #expect(
+        line.contains(
+          "OneSQLite: a SQLiteDatabase was let go, or closed, while a file of it is lost."),
+        "\(line)")
+      #expect(line.contains("test.db-wal` any more"), "\(line)")
+    }
+
+    /// Of a `SQLiteDatabase` that nobody closed, where the system does not answer. In a process of its own, as the one above.
+    @Test func aWriterThatCannotLearnWhetherAFileIsLostStaysOpenAndSaysSo() async throws {
+      let ended = try await #require(
+        processExitsWith: .success, observing: [\.standardErrorContent]
+      ) {
+        try await withScratch { folder in
+          let (db, log) = try await Self.database(folder)
+          let file = String(log.dropLast(4))
+          let paths = [file, log]
+          let there = paths.map { FileManager.default.contents(atPath: $0) }
+          _ = await db.writer.afterTheCalls { $0.isTheLookForLostFilesRefused = true }
+          // as the end of a SQLiteDatabase closes the two, and waited for
+          await db.readers.closeAndWait()
+          await db.writer.closeAndWait()
+          try #require(paths.map { FileManager.default.contents(atPath: $0) } == there)
+          try #require(try Self.openFiles(in: folder, of: "-wal") == 1, "the writer has it open")
+        }
+      }
+      let line = String(decoding: ended.standardErrorContent, as: UTF8.self)
+      #expect(
+        line.contains("OneSQLite: a SQLiteDatabase was let go, or closed, while a file of it"),
+        "\(line)")
+      #expect(
+        line.contains("Whether a file is lost the system did not say: SQLite failed (1802)"),
+        "\(line)")
+    }
+  #endif
 }

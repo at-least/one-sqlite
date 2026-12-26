@@ -64,4 +64,29 @@ import Testing
     // 11 with its three kinds, 26, and 522
     #expect(damaged == (call == .lostFiles ? 1 : 6))
   }
+
+  /// Every error that OneSQLiteTesting makes of an open that SQLite refused.
+  @Test func anOpenThatWasRefusedSaysForEachCodeWhenItCanGoThrough() throws {
+    let wanted: [Int32: SQLiteOpenAgain] = [
+      1: .notBeforeSomethingIsMended, 5: .canGoThroughByItself, 7: .canGoThroughByItself,
+      8: .notBeforeSomethingIsMended, 10: .notBeforeSomethingIsMended, 11: .notBeforeTheSteps,
+      13: .notBeforeSomethingIsMended, 14: .notBeforeSomethingIsMended, 15: .canGoThroughByItself,
+      26: .notBeforeTheSteps,
+    ]
+    var made: Set<Int32> = []
+    for (code, kinds) in extendedCodesOfSQLite {
+      for kind in 0...kinds {
+        let extended = code | kind << 8
+        // refused where no open is refused with the code
+        guard let error = try? errorOfAnOpen(extendedCode: extended, ofDatabaseAt: "/app.db")
+        else { continue }
+        made.insert(code)
+        // a page that is gone from the file or its log
+        let answer = extended == 522 ? .notBeforeTheSteps : wanted[code]
+        #expect(error.openAgain == answer, "\(extended): \(error)")
+        #expect((error.addressOfTheSteps != nil) == (answer == .notBeforeTheSteps), "\(error)")
+      }
+    }
+    #expect(made == Set(wanted.keys))
+  }
 }
