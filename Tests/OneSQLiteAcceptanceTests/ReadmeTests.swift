@@ -85,7 +85,7 @@ import Testing
     private static let asking = """
       import OneSQLite
 
-      func askEachReader(of db: SQLiteDatabase, _ statement: String) async -> Set<String> { [] }
+      func askEachReader(of db: SQLiteDatabase, _ statement: String) async -> [String] { [] }
       """
 
     private struct Toolchain: Decodable {

@@ -97,6 +97,81 @@ import Testing
     #expect(lines.allSatisfy { Array($0.utf8).starts(with: Array("`\(reads[1])` ran".utf8)) })
   }
 
+  /// By README's `askEachReader(of:_:)`. One reader has the row as it was in its memory, and an older copy, in which its text has the
+  /// other spelling, was written over the file.
+  @Test func ofTwoRowsThatDifferByTheSpellingOfAnAccentEachReaderIsHeardWithItsOwn() async throws {
+    try await withScratch { folder in
+      let (path, backup) = (folder.appending(path: "test.db").path, folder.appending(path: "old"))
+      let db = try await freshDatabase(folder)
+      try await db.write { tx in
+        try tx.execute("CREATE TABLE \"n\" (\"name\" TEXT NOT NULL) STRICT")
+        try tx.execute("INSERT INTO \"n\" (\"name\") VALUES (\(Self.names[0]))")
+      }
+      try await db.writeCopy(to: backup.path)
+      try await db.write { tx in try tx.execute("UPDATE \"n\" SET \"name\" = \(Self.names[1])") }
+      try await db.emptyWriteAheadLog()
+      let read = "SELECT \"name\" FROM \"n\""
+      try await withReadersHeld(db.readerCount - 1, of: db) {
+        let has: String = try await db.read { tx in try tx.oneValue(SQL(trusted: read)) }
+        try #require(Array(has.utf8) == Array(Self.names[1].utf8))
+      }
+      let file = try FileHandle(forWritingTo: URL(filePath: path))
+      try file.write(contentsOf: Data(contentsOf: backup))
+      try file.close()
+      let program = WatchFilesTests.Program()
+      var answer = ["-- not all readers were asked yet"]
+      try await until(
+        { !answer.contains { $0.hasPrefix("-- not all readers ") } },
+        after: { answer = await program.askEachReader(of: db, read) },
+        awaiting: "an answer of askEachReader without a line \"-- not all readers\"")
+      #expect(
+        Set(answer.map { Array($0.utf8) }) == Set(Self.names.map { Array($0.utf8) }), "\(answer)")
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  // iOS starts no other program, and so has no exit test.
+  #if !os(iOS)
+    /// The two places in which `end` keeps a statement, by their names there.
+    enum KeptIn: String, CaseIterable, Codable {
+      case isNoRowToTheWriter, isGivenByAReader
+    }
+
+    /// By README's `end(_:whoseCopyCanLackRows:rows:within:into:)`, whose last read asks first for what nobody gave whole: here the
+    /// second statement. The first differs from it by the spelling of an accent alone, and is no row, or one that the readers give
+    /// whole and the writer does not. Each knows by `query_only` which it is.
+    @Test(arguments: KeptIn.allCases)
+    func aStatementThatNobodyGaveIsAskedForBeforeOneInAnotherSpelling(_ first: KeptIn)
+      async throws
+    {
+      try await withScratch { folder in
+        let rows = Self.names.map {
+          "SELECT 'INSERT INTO \"n\" VALUES (''' || iif(\"query_only\" AND \"isShort\", 'short', printf('%.9000c', 'x')) || ''', 1);' FROM \"n\", pragma_query_only WHERE \"name\" = '\($0)'"
+        }
+        await #expect(processExitsWith: .exitCode(75)) {
+          [folder = folder as URL, first = first as KeptIn, rows = rows as [String]] in
+          let db = try await freshDatabase(folder)
+          try await db.write { tx in
+            try tx.execute(
+              "CREATE TABLE \"n\" (\"name\" TEXT NOT NULL, \"isShort\" INTEGER NOT NULL) STRICT")
+            if first == .isGivenByAReader {
+              try tx.execute("INSERT INTO \"n\" VALUES (\(Self.names[0]), 1)")
+            }
+            try tx.execute("INSERT INTO \"n\" VALUES (\(Self.names[1]), 0)")
+          }
+          await WatchFilesTests.Program().end(
+            db, whoseCopyCanLackRows: true, rows: rows, within: .seconds(patienceInSeconds),
+            into: [folder.path])
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        let last = try #require(names.first { $0.hasSuffix("-last.sql") }, "it wrote \(names)")
+        let asked = try String(contentsOf: folder.appending(path: last), encoding: .utf8)
+          .split(separator: "\n").filter { $0.hasPrefix("-- SELECT") }
+        #expect(asked.map { Array($0.utf8) } == rows.reversed().map { Array("-- \($0)".utf8) })
+      }
+    }
+  #endif
+
   @Test func aTextWrittenIntoTheStatementIsReadInItsOwnSpelling() async throws {
     try await withScratch { folder in
       let db = try await freshDatabase(folder)

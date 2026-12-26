@@ -6,12 +6,12 @@ import Testing
 
 /// README's "Watch the files of an open database": its program, and then its person's steps where the copy has everything.
 @Suite struct WatchFilesTests {
-  private actor Seen {
+  actor Seen {
     private(set) var did: [String] = []
     func add(_ deed: String) { did.append(deed) }
   }
 
-  private struct Program {
+  struct Program {
     let seen = Seen()
     /// Where given, each message is a line of this file too, for a test of a program that ends.
     var told: URL?
@@ -53,9 +53,11 @@ import Testing
     /// What the readers of `db` give for one statement, and a line that begins with `--` for each failure, and where a reader may
     /// not have been asked. A row that one of them alone has in its memory is among it where no line begins with `-- not all
     /// readers`. A reader that cannot begin a read, as one that lacks the first page of the file, has its `-- a reader failed`.
-    func askEachReader(of db: SQLiteDatabase, _ statement: String) async -> Set<String> {
+    /// Each line is there once, by its bytes: two rows are equal as Strings where they differ by the spelling of an accent alone.
+    func askEachReader(of db: SQLiteDatabase, _ statement: String) async -> [String] {
       struct Asked {
-        var said: Set<String> = []
+        var said: Set<[UInt8]> = []
+        mutating func note(_ line: String) { said.insert(Array(line.utf8)) }
         /// The tasks whose read has begun. Each holds its reader until all are settled, so each has another one.
         var begun: Set<Int> = []
         var gaveUp = false
@@ -78,19 +80,19 @@ import Testing
                   // a second is for a task whose call still waits, as another read holds a reader
                   if unsettled.wait(timeout: .now() + 1) == .timedOut {
                     asked.withLock {
-                      _ = $0.said.insert(
+                      $0.note(
                         "-- not all readers were asked at once: end the other reads, and ask ten times in all, one call after the other"
                       )
                     }
                   }
                   return try tx.values(SQL(trusted: statement)) as [String]
                 }
-                return asked.withLock { $0.said.formUnion(answer) }
+                return asked.withLock { for line in answer { $0.note(line) } }
               } catch {
                 // on one line, as the error can name a statement of several, of which `--` makes only the first a comment
                 let words = "\(error)".split(whereSeparator: \.isNewline).joined(separator: " ")
                 let hasBegun = asked.withLock {
-                  $0.said.insert("-- a reader failed: \(words)")
+                  $0.note("-- a reader failed: \(words)")
                   return $0.begun.contains(task)
                 }
                 if hasBegun { return }
@@ -112,11 +114,12 @@ import Testing
         }
       }
       return asked.withLock {
-        $0.gaveUp
-          ? $0.said.union([
+        if $0.gaveUp {
+          $0.note(
             "-- not all readers are known to be asked: \($0.begun.count) of \(count) began a read, and a call that fails before that does not say which reader it met: end the other reads, and ask ten times in all, as another call can meet another reader"
-          ])
-          : $0.said
+          )
+        }
+        return $0.said.map { String(decoding: $0, as: UTF8.self) }.sorted()
       }
     }
 
@@ -246,37 +249,41 @@ import Testing
             pageSize = Int(words.dropFirst("PRAGMA page_size = ".count).dropLast()) ?? pageSize
           }
         }
-        var (missing, given): ([String], [String]) = ([], [])
-        var isNoRowToTheWriter: Set<String> = []
-        for (asked, row) in rows.enumerated() {
+        // each statement by its place in `rows`: two of them are equal as Strings where they differ by the spelling of an accent alone
+        var (missing, given): ([Int], [Int]) = ([], [])
+        var isNoRowToTheWriter: Set<Int> = []
+        for (place, row) in rows.enumerated() {
           // a quarter is then left for the readers, and one for the last reads
           if .now >= start + time / 2 {
-            try add(notAsked(rows.count - asked), of: row, to: "-writer.sql")
-            missing += rows[asked...]
+            try add(notAsked(rows.count - place), of: row, to: "-writer.sql")
+            missing += place..<rows.count
             break
           }
           let answer = await givenByTheWriter(row)
           try add(answer, of: row, to: "-writer.sql")
           if isSurelyWhole(answer, inPagesOf: pageSize) {
-            given.append(row)
+            given.append(place)
           } else {
-            missing.append(row)
-            if answer.isEmpty { isNoRowToTheWriter.insert(row) }
+            missing.append(place)
+            if answer.isEmpty { isNoRowToTheWriter.insert(place) }
           }
         }
         // those that the writer lacks first: what a reader reads takes the place of other rows in its memory
-        var (toAsk, isGivenByAReader) = (missing + given, Set<String>())
+        var (toAsk, isGivenByAReader) = (missing + given, Set<Int>())
         rounds: for _ in 1...10 where !toAsk.isEmpty {
-          var again: [String] = []
-          for (asked, row) in toAsk.enumerated() {
+          var again: [Int] = []
+          for (asked, place) in toAsk.enumerated() {
+            let row = rows[place]
             if .now >= start + time * 3 / 4 {
               try add(notAsked(toAsk.count - asked), of: row, to: "-readers.sql")
               break rounds
             }
-            let answer = await askEachReader(of: db, row).sorted()
+            let answer = await askEachReader(of: db, row)
             try add(answer, of: row, to: "-readers.sql")
-            if isSurelyWhole(answer, inPagesOf: pageSize) { isGivenByAReader.insert(row) }
-            if answer.contains(where: { $0.hasPrefix("-- not all readers") }) { again.append(row) }
+            if isSurelyWhole(answer, inPagesOf: pageSize) { isGivenByAReader.insert(place) }
+            if answer.contains(where: { $0.hasPrefix("-- not all readers") }) {
+              again.append(place)
+            }
           }
           toAsk = again
         }
@@ -292,12 +299,13 @@ import Testing
         if last.isEmpty { return }
         // not begun then, as its begin can wait for a lock
         if .now >= start + time {
-          return try add(notAsked(last.count), of: last[0], to: "-last.sql")
+          return try add(notAsked(last.count), of: rows[last[0]], to: "-last.sql")
         }
         do {
           try await db.write { tx in
             try tx.execute("PRAGMA user_version = 0")
-            for (asked, row) in last.enumerated() {
+            for (asked, place) in last.enumerated() {
+              let row = rows[place]
               if .now >= start + time {
                 try add(notAsked(last.count - asked), of: row, to: "-last.sql")
                 break
@@ -364,8 +372,8 @@ import Testing
   /// before the others began.
   private func answerOfAllReaders(
     of db: SQLiteDatabase, to statement: String, file: String = #fileID, line: Int = #line
-  ) async throws -> Set<String> {
-    var answer: Set<String> = []
+  ) async throws -> [String] {
+    var answer: [String] = []
     try await until(
       { !answer.contains { $0.hasPrefix("-- not all readers ") } },
       after: { answer = await Program().askEachReader(of: db, statement) },
@@ -535,7 +543,7 @@ import Testing
       try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)") }
       let statement = "SELECT CAST(\"x\" AS TEXT) FROM \"t\""
       try await withReadersHeld(1, of: db) {
-        #expect(await Program().askEachReader(of: db, statement) == ["1", Self.notAll])
+        #expect(await Program().askEachReader(of: db, statement) == [Self.notAll, "1"])
       }
       #expect(try await answerOfAllReaders(of: db, to: statement) == ["1"])
     }
@@ -590,7 +598,7 @@ import Testing
       latch.release()
       try await holding.value
 
-      var answer: Set<String> = []
+      var answer: [String] = []
       try await until(
         { answer.contains("7") },
         after: { answer = await Program().askEachReader(of: db, Self.row) },
