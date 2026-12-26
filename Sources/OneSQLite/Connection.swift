@@ -1804,7 +1804,7 @@ struct ReadLimit: Sendable {
   /// What is safe comes before the paths, whose length nothing bounds, as a log can cut the words.
   static func wordsOfADatabaseLetGo(as lost: String, log: String, process: pid_t) -> String {
     let words: Words =
-      "OneSQLite: a SQLiteDatabase was let go, or closed, while a file of it is lost. Nothing was copied or deleted. This program, the process \(process), may be the last to have the rows, and keeps the lost files open until it ends, though no call reaches them any more: do not end it, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase) in their order\(pathsOfTheSteps(log: log)). \(lost)"
+      "OneSQLite: a SQLiteDatabase was let go, or closed, while a file of it is lost. Nothing was copied or deleted. This program, the process \(process), may be the last to have the rows, and keeps the lost files open until it ends, though no call reaches them any more: do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase) in their order\(pathsOfTheSteps(log: log)). \(lost)"
     return words.text
   }
 

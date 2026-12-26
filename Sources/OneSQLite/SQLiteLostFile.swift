@@ -32,7 +32,7 @@ public struct SQLiteLostFile: Hashable, Sendable, CustomStringConvertible {
   public var description: String { words.text }
 
   private var words: Words {
-    "\(whatWasFound), which this program has open as a part of its database. It may be the last to have the rows, as long as it runs: while it does, do not end it, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(Self.steps) in their order. What it writes can be gone, with its end or before"
+    "\(whatWasFound), which this program has open as a part of its database. It may be the last to have the rows, as long as it runs: while it does, do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(Self.steps) in their order. What it writes can be gone, with its end or before"
   }
 
   /// For words that say the rest once for several files.
