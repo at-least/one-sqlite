@@ -191,9 +191,13 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   counted then. `execute` returns 0 for each of these. These two tell what was written. That the work, a read's too, follows
   what it changes or gives, and not what is there, a test holds by the steps of OneSQLiteTesting's `statementsThatRan(on:_:)`:
   see "Ask a statement's plan" below.
-- `close()` returns once the file is no longer open here: the calls already made run first, a call after it throws
-  `SQLiteError.closed`. A database never closed closes some time after its last reference goes. It is awaited, so a
-  `deinit` cannot call it, and there is none that blocks: inside a body it would wait for its own thread for ever. A
+- `close()` returns `.closed` once the file is no longer open here: the calls already made run first, a call after it throws
+  `SQLiteError.closed`. **Where a file of the database is lost it closes nothing and returns `.stillOpen(lostFiles:)`**, with
+  the files that `db.lostFiles()` would name: the program may be the last to have the rows, and does not end ("Watch the files of
+  an open database" below). The compiler warns of a call that drops the answer. `db.closeGivingUpLostFiles()` closes in every
+  case, for a program that has saved its rows, and for a test that has lost a file; neither writes into what is at the path of a
+  lost file, or deletes it. A database never closed closes some time after its last reference goes. `close()` is awaited, so
+  a `deinit` cannot call it, and there is none that blocks: inside a body it would wait for its own thread for ever. A
   test opens, runs, closes and deletes the file in one async function that takes the test as a closure.
 - Until `close()` a committed write may be in the log file (`-wal`) alone, so the database is the file and its log
   together: a copy of the file without its log lacks those writes, a new table included. `close()` can leave the log
@@ -344,7 +348,8 @@ func openStore(at path: String, notedAt note: URL) async throws -> SQLiteDatabas
     // once the write has returned, and not before: a note of a database that was never made tells a loss at each start
     try Data().write(to: note)
   } catch {
-    await db.close()
+    // the error is what the caller has to be told, also where a file is lost and this leaves the database open
+    _ = await db.close()
     throw error
   }
   return db
@@ -590,9 +595,10 @@ func saveIfAFileIsLost(from db: SQLiteDatabase, into folder: String) async throw
 
 - The copy lacks what is written after the call, so the work stops first.
 - `folder` is another one than the database's, best on another disk: what took the files can take the copy too.
-- The program runs on after that, and calls neither `db.close()` nor `db.vacuum()` nor `db.emptyWriteAheadLog()`: each can
-  write the log into a file that was emptied, and the close can delete a log at the path, also one of another program. It does
-  not end itself: a supervisor would start it again, and it would open what is at the path now. What it does where it is told
+- The program runs on after that, and does not call `db.vacuum()`, which can write the log into a file that was emptied, nor
+  `db.closeGivingUpLostFiles()`, by which what it alone has is gone. `db.close()` and `db.emptyWriteAheadLog()` look for a lost
+  file first, and do nothing where one is: the first returns `.stillOpen(lostFiles:)`, and the second throws
+  `SQLiteError.filesAreLost`. A program that meets either by its own call does what the code above does. It does not end itself: a supervisor would start it again, and it would open what is at the path now. What it does where it is told
   to end all the same stands below.
 - **`db.lostFiles()` does not see everything.** It stays empty where the file or its log was written over in its place, as
   by `cp`, where the log was cut or emptied, and where a file that was emptied or cut has bytes again, as an ordinary write
@@ -692,10 +698,10 @@ of a machine that shuts down. It gives what it still has first, as all of that i
 - Have it catch SIGTERM from its start on, with `signal(SIGTERM, SIG_IGN)` and a `DispatchSource.makeSignalSource`, whose handler
   in a `main.swift` is written `{ @Sendable in … }`: without that word it belongs to the main actor, and ends the program by a
   trap. A program that does not catch it is ended by the signal at once, and gives nothing.
-- Where it has met no loss and no damage, it stops its work, asks `db.lostFiles()` once more, as a file can be lost since the last
-  look, and ends by `db.close()` only where that is empty. **An empty answer does not show a file that was written over by
-  `cp`**: the close then writes the log into it, and rows that the memory alone had are gone. Nothing here tells the program
-  so, but a read or a write that failed before.
+- Where it has met no loss and no damage, it stops its work and calls `db.close()`, and ends where that returns `.closed`. Where it
+  returns `.stillOpen(lostFiles:)` a file was lost since the last look, and it ends by `end` below, as is said here of a program
+  that lost a file. **`.closed` does not show that no file was written over by `cp`**: the close then writes the log into it, and
+  rows that the memory alone had are gone. Nothing here tells the program so, but a read or a write that failed before.
 - A SIGKILL follows, which no program can catch: systemd sends it after the unit's `TimeoutStopSec=`, by the manual
   systemd.service(5), and `systemctl show -p TimeoutStopUSec <unit>` prints how long that is. Set that time before it is
   needed. How long the reads and a copy of your database last nobody can say but by trying it there.
@@ -719,9 +725,9 @@ of a machine that shuts down. It gives what it still has first, as all of that i
     - The `-shm` file is lost and the log is not, also where the file is gone from its path: by another `-shm` file a program
       can have written over rows in the log.
   - *It lost a file, and its copy failed.* The same: a disk that was full then can have room now, or the next folder has.
-- It ends by `exit` while it still holds its database, and calls neither `db.close()` nor `db.vacuum()` nor
-  `db.emptyWriteAheadLog()`. **A return from the function that holds the database is no way out**: a `SQLiteDatabase` that is
-  let go closes itself, and of an emptied file a close can write the log into the file and delete the log. By `exit` the file
+- It ends by `exit` while it still holds its database, and does not call `db.vacuum()`. **A return from the function that holds
+  the database is no way out**: a `SQLiteDatabase` that is let go closes itself, and what its memory alone has is gone before
+  it was given. By `exit` the file
   and the log at the path stay byte for byte as they were. A file or a log that was deleted is gone with the end of the last
   program that has it open, and what the program gave is then all there is of it. `exit` waits for a thread that is inside
   `readLine()`, on Linux for as long as no line comes, and the program then neither ends nor gives up its database. A program

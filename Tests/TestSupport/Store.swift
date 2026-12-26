@@ -24,7 +24,8 @@ public func openStore(at path: String, notedAt note: URL) async throws -> SQLite
     // once the write has returned, and not before: a note of a database that was never made tells a loss at each start
     try Data().write(to: note)
   } catch {
-    await db.close()
+    // the error is what the caller has to be told, also where a file is lost and this leaves the database open
+    _ = await db.close()
     throw error
   }
   return db

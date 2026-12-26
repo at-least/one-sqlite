@@ -1,0 +1,123 @@
+import Foundation
+import OneSQLite
+import TestSupport
+import Testing
+
+/// SQLite copies the log into the file as the last connection closes, and deletes the log by its path. Where a file is lost that
+/// is the log or the file of another, or the last place where the rows are.
+@Suite(.timeLimit(.minutes(testLimitInMinutes))) struct CloseOfLostFilesTests {
+  /// The first row in the file, the second in the log alone.
+  private func database(_ folder: URL) async throws -> (SQLiteDatabase, path: String) {
+    let db = try await freshDatabase(folder)
+    try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)") }
+    try await db.emptyWriteAheadLog()
+    try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)") }
+    return (db, try realPath(folder) + "/test.db")
+  }
+
+  private func atThePath(_ path: String) -> [Data?] {
+    ["", "-wal"].map { FileManager.default.contents(atPath: path + $0) }
+  }
+
+  @Test(arguments: FateOfTheFiles.allCases)
+  func aCloseWithALostFileNamesItAndLeavesTheDatabaseOpenAndThePathAsItWas(_ fate: FateOfTheFiles)
+    async throws
+  {
+    try await withScratch { folder in
+      let (db, path) = try await database(folder)
+      let lost = try fate.befall(path)
+      let there = atThePath(path)
+      #expect(await db.close() == .stillOpen(lostFiles: lost))
+      #expect(atThePath(path) == there)
+      #expect(try await db.lostFiles() == lost, "the readers and the writer take calls again")
+      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)") }
+      let after = atThePath(path)
+      await db.closeGivingUpLostFiles()
+      #expect(atThePath(path) == after)
+      await #expect(throws: SQLiteError.closed) { try await db.lostFiles() }
+      #expect(await db.close() == .closed, "it was closed before")
+    }
+  }
+
+  @Test(arguments: FateOfTheFiles.allCases)
+  func theLogIsNotEmptiedWhereAFileIsLost(_ fate: FateOfTheFiles) async throws {
+    try await withScratch { folder in
+      let (db, path) = try await database(folder)
+      let lost = try fate.befall(path)
+      let there = atThePath(path)
+      let refused = await #expect(throws: SQLiteError.filesAreLost(lost, log: path + "-wal")) {
+        try await db.emptyWriteAheadLog()
+      }
+      #expect(atThePath(path) == there)
+      #expect(
+        refused?.description.hasPrefix(
+          "the write-ahead log was not emptied, and nothing was copied, as a file of this open database is lost. This program may be the last to have the rows: do not end it, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database in their order; the path they call F is `\(path)`, and the path they call L is `\(path)-wal`. What is lost: "
+        ) == true, "\(refused.map { "\($0)" } ?? "nothing")")
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  /// A program that opened the path after both files were deleted has made a database there, and may have ended by now without a close:
+  /// its log is the only place where its rows are.
+  @Test func aCloseLeavesTheLogOfAnotherDatabaseThatCameToThePath() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await database(folder)
+      let place = folder.appending(path: "other")
+      try FileManager.default.createDirectory(at: place, withIntermediateDirectories: false)
+      let (other, itsPath) = try await database(place)
+      for end in ["", "-wal"] {
+        try FileManager.default.copyItem(atPath: itsPath + end, toPath: path + end + ".new")
+        try #require(unsafe rename(path + end + ".new", path + end) == 0)
+      }
+      try await other.closeWithEveryFileThere()
+      let there = atThePath(path)
+      await db.closeGivingUpLostFiles()
+      #expect(atThePath(path) == there)
+      try FileManager.default.removeItem(atPath: path + "-shm")
+      #expect(try await rows(ofDatabaseAt: path) == [1, 2])
+    }
+  }
+
+  @Test func aCloseRunsTheCallsMadeBeforeItAndThenLooks() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await database(folder)
+      let (reading, writing) = (Latch(), Latch())
+      async let read: Void = db.read { _ in try reading.hold() }
+      async let written: Void = db.write { tx in
+        try writing.hold()
+        try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)")
+      }
+      try await reading.waitEntered()
+      try await writing.waitEntered()
+      async let met = db.close()
+      try await untilCloseBegan(refusing: { _ = try await db.lostFiles() })
+      await #expect(throws: SQLiteError.closed) { try await db.lostFiles() }
+      // lost only now, so that a look before the calls had run would find none
+      try FileManager.default.removeItem(atPath: path + "-wal")
+      reading.release()
+      writing.release()
+      try await read
+      try await written
+      #expect(
+        await met == .stillOpen(lostFiles: [SQLiteLostFile(path: path + "-wal", loss: .missing)]))
+      #expect(try await rowCountOfT(in: db) == 3)
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  @Test func eachOfSeveralClosesAtOnceIsToldWhatBecameOfTheDatabase() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await database(folder)
+      let log = path + "-wal"
+      try FileManager.default.moveItem(atPath: log, toPath: log + ".away")
+      async let withALoss = [db.close(), db.close(), db.close()]
+      let stillOpen = SQLiteClose.stillOpen(lostFiles: [SQLiteLostFile(path: log, loss: .missing)])
+      #expect(await withALoss == [stillOpen, stillOpen, stillOpen])
+      try FileManager.default.moveItem(atPath: log + ".away", toPath: log)
+      async let withNone = [db.close(), db.close(), db.close()]
+      #expect(await withNone == [.closed, .closed, .closed])
+      #expect(atThePath(path)[1] == nil)
+      #expect(try await rows(ofDatabaseAt: path) == [1, 2])
+    }
+  }
+}

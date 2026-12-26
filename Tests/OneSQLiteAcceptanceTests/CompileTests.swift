@@ -338,6 +338,26 @@ private final class Anchor {}
       }
     }
 
+    @Test func theCompilerTellsACloseWhoseAnswerIsDropped() async throws {
+      try await withScratch { folder in
+        func compiled(_ body: String) async throws -> Compiled {
+          try await compile(
+            files: [
+              "plant.swift":
+                "import OneSQLite\nfunc plant(_ db: SQLiteDatabase) async { \(body) }"
+            ], flags: ["-warnings-as-errors"], in: folder)
+        }
+        let planted = try await compiled("await db.close()")
+        #expect(planted.exit != 0)
+        #expect(
+          planted.diagnostics.contains("result of call to 'close()' is unused"),
+          "swiftc said: \(planted.diagnostics)")
+        let control = try await compiled(
+          "if await db.close() != .closed { await db.closeGivingUpLostFiles() }")
+        #expect(control.exit == 0, "the control did not build: \(control.diagnostics)")
+      }
+    }
+
     @Test(arguments: plants.map(\.name)) func aPlantedMistakeDoesNotBuild(_ name: String)
       async throws
     {

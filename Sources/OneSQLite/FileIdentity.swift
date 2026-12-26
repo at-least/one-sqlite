@@ -18,4 +18,19 @@ struct FileIdentity: Hashable, Sendable {
     guard unsafe stat(path, &found) == 0 else { return nil }
     self.init(found)
   }
+
+  /// Whether the volume at `path` gives a file another number with its first byte than it had with none: a FAT or exFAT one on an
+  /// Apple system, which counts by the place of the file's first block.
+  static func changesWithTheFirstByte(at path: [CChar]) -> Bool {
+    #if canImport(Darwin)
+      var volume = statfs()
+      guard unsafe statfs(path, &volume) == 0 else { return false }
+      let kind = withUnsafeBytes(of: volume.f_fstypename) { name in
+        unsafe String(decoding: name.prefix { $0 != 0 }, as: UTF8.self)
+      }
+      return kind == "msdos" || kind == "exfat"
+    #else
+      return false
+    #endif
+  }
 }
