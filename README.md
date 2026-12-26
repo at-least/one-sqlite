@@ -858,23 +858,28 @@ called before it has ended, one that threw or was cancelled too. It waits for no
   statement that was not asked, and the number of all that were not. The readers are asked in another order: the keys that are
   missing in the end are those of `rows` that no file has an `INSERT` for. Those that `-readers.sql` alone has an `INSERT` for
   are in doubt too: it can be an older row.
-- `within` is the time for the reads: that until the SIGKILL, less what a copy lasts, less twice the `busyTimeout` that the
-  database was opened with, which `db.busyTimeout` reads, and less ten seconds more. Twice, as a write that `stopWork()`
-  cancelled goes on waiting for its lock inside the database, and the first read here waits behind it. The time is looked at
-  before each read, and one that has begun can go past it: a write waits up to the `busyTimeout` for a lock of another
-  program, and `askEachReader` asks for ten seconds where a reader cannot begin. **With nothing left, or less, no row is
-  read**, and only a copy is written. The connection that writes has the first half, the readers a quarter, and a last read by
-  the connection that writes has the rest. That one asks again for every row that this connection was not asked for, did not
-  give, or gave with so many bytes that a part of it can stand in another page. **It does so also where a reader gave the
-  row**: that can be the older, shorter one of a file that was copied over yours, while the newer one is in the memory of the
-  connection that writes, and is read from there only then. First come the rows that no reader gave whole, and at the end
-  those of which this connection had said, without an error, that there is none. Where another program holds its lock all the
-  while, what the connection that writes alone has in its memory is not read, and the readers have a turn for sure only where
-  `within` is more than four times the `busyTimeout`. That turn, and the last read's too, can be as short as a quarter of
-  `within` less one `busyTimeout`, so add four times the seconds that reading all of `rows` takes. The last read has less only
-  where the last question to the readers went past their turn; `-last.sql` then says how many statements were not asked. The
-  unit then has a stop time of more than six times the `busyTimeout`, and those seconds, the copy and the ten seconds beside
-  that. A database that was opened with a shorter `busyTimeout` needs less.
+- `within` is the time for the reads: that which is left until the SIGKILL as `end` is called, less what a copy lasts, less
+  once the `busyTimeout` that the database was opened with, which `db.busyTimeout` reads, and less ten seconds more. So the
+  program notes the moment of the SIGTERM, and takes off the stop time what has passed since then. With a stop time of 120
+  seconds, of which `stopWork()` took 8, a copy that lasts 5 and a `busyTimeout` of 10, `within` is 120 - 8 - 5 - 10 - 10,
+  which is 87 seconds. The `busyTimeout` comes off once, as the time is looked at before each read, and the last one by the
+  connection that writes can begin right before it is over and wait that long for a lock of another program. No other wait
+  for a lock goes past `within`. The write that `stopWork()` cancelled has let go of its wait by then, and what it waited is
+  in the time that has passed. The ten seconds are for the messages, and for `askEachReader`, which asks for so long where a
+  reader cannot begin. **With nothing left, or less, no row is read**, and only a copy is written. The connection that
+  writes has the first half, the readers a quarter, and a last read by the connection that writes has the rest. That one
+  asks again for every row that this connection was not asked for, did not give, or gave with so many bytes that a part of
+  it can stand in another page. **It does so also where a reader gave the row**: that can be the older, shorter one of a
+  file that was copied over yours, while the newer one is in the memory of the connection that writes, and is read from
+  there only then. First come the rows that no reader gave whole, and at the end those of which this connection had said,
+  without an error, that there is none. Where another program holds its lock all the while, what the connection that writes
+  alone has in its memory is not read, and the readers have a turn for sure only where `within` is more than four times the
+  `busyTimeout`. That turn, and the last read's too, can be as short as a quarter of `within` less one `busyTimeout`, so add
+  four times the seconds that reading all of `rows` takes. The last read has less only where the last question to the
+  readers went past their turn; `-last.sql` then says how many statements were not asked. The unit then has a stop time of
+  more than six times the `busyTimeout`: more than four are in `within`, one is what `stopWork()` can last for the write
+  that it cancelled, and one is that of the last read, past `within`. Beside these six it has the four times the seconds of
+  the reading, the copy's and the ten. A database that was opened with a shorter `busyTimeout` needs less.
 - `into` has two folders at least, on two disks, each there and writable: where the first cannot be written, as nobody may
   have seen before, or its disk is full, the next one is taken. Give a folder that was made inside the disk, and never the one
   that the disk is mounted at: that one is there, and empty, also while the disk is not mounted, and a start would then find
