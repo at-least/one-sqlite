@@ -203,8 +203,8 @@ enum VFSByFileName {
   /// A database that is made by this name gives back other bytes than were written, but for its first page.
   static let givesBackOtherBytes = "gives-back-other-bytes.db"
 
-  private static let temporaryFiles = Mutex<[Int: GivesBack]>([:])
-  private static var thisThread: Int { pthread_self().hashValue }
+  private static let temporaryFiles = Mutex<[ObjectIdentifier: GivesBack]>([:])
+  private static var thisThread: ObjectIdentifier { ObjectIdentifier(Thread.current) }
 
   /// Until it is called with nil: each temporary file that SQLite opens on this thread gives back that. A temporary file has no name.
   static func temporaryFilesOfThisThread(give what: GivesBack?) {
