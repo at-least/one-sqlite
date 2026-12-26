@@ -14,12 +14,11 @@ final class Lane: Sendable {
     /// The writes called with `SQLiteWriteTurn.beforeOrdinaryWritesThatWait`, in the order called: none of `ordinaryJobs` is
     /// taken while one waits here, however long that is.
     var jobsBeforeOrdinary = FirstInFirstOut<@Sendable (Connection) -> Void>()
-    /// The closes under way that wait here for the calls made before them: no call is taken meanwhile.
-    var closesUnderWay = 0
+    /// False while a close waits here for the calls made before it, and once the lane is closed.
+    var takesCalls = true
     var isClosed = false
-    /// Set by the one close whose caller said so: every other leaves the connection that writes open where a file is lost.
+    /// Set where a caller said so, and never taken back: otherwise the connection that writes stays open where a file is lost.
     var givesUpLostFiles = false
-    var takesCalls: Bool { closesUnderWay == 0 && !isClosed }
     var callsUnderWay = 0
     var hasNoCall: Bool {
       callsUnderWay == 0 && ordinaryJobs.isEmpty && jobsBeforeOrdinary.isEmpty
@@ -79,17 +78,17 @@ final class Lane: Sendable {
     return connections
   }
 
-  /// Once for each close that begins, which either closes the lane or calls `takeCallsAgain()`.
-  func stopTakingCalls() {
-    queue.withLock { $0.closesUnderWay += 1 }
-  }
+  func stopTakingCalls() { queue.withLock { $0.takesCalls = false } }
 
-  /// False where another close has closed the lane meanwhile, which takes none then.
-  func takeCallsAgain() -> Bool {
-    queue.withLock { state in
-      state.closesUnderWay -= 1
-      return !state.isClosed
-    }
+  /// Of a lane that is not closed: after a close that left the database open.
+  func takeCallsAgain() { queue.withLock { $0.takesCalls = true } }
+
+  /// Heeded by each connection that has not begun to close.
+  func giveUpLostFiles() { queue.withLock { $0.givesUpLostFiles = true } }
+
+  /// For a test that makes an order happen: how many calls wait for a thread now, and whether what is lost is given up.
+  var stateNow: (callsThatWait: Int, givesUpLostFiles: Bool) {
+    queue.withLock { ($0.ordinaryJobs.count + $0.jobsBeforeOrdinary.count, $0.givesUpLostFiles) }
   }
 
   /// Returns once every call taken has ended. After `stopTakingCalls()` none is taken any more, so none runs then.
@@ -117,20 +116,17 @@ final class Lane: Sendable {
     }
   }
 
-  func close(givingUpLostFiles: Bool = false) {
+  func close() {
     let isFirstClose = queue.withLock { state in
-      defer {
-        state.isClosed = true
-        if givingUpLostFiles { state.givesUpLostFiles = true }
-      }
+      defer { (state.isClosed, state.takesCalls) = (true, false) }
       return !state.isClosed
     }
     if isFirstClose { for _ in 0..<threadCount { ready.signal() } }
   }
 
   /// Returns once each connection was closed, or left open as `Connection.closeOrStayOpenWithLostFiles()` does.
-  func closeAndWait(givingUpLostFiles: Bool) async {
-    close(givingUpLostFiles: givingUpLostFiles)
+  func closeAndWait() async {
+    close()
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
       let alreadyClosed = queue.withLock { state in
         if state.openConnections == 0 { return true }

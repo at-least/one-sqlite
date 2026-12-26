@@ -8,6 +8,7 @@ struct FirstInFirstOut<Element> {
   private var front = 0
 
   var isEmpty: Bool { front == places.count }
+  var count: Int { places.count - front }
 
   mutating func append(_ element: Element) { places.append(element) }
 

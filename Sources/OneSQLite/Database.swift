@@ -41,8 +41,9 @@ public enum SQLiteWriteTurn: Hashable, Sendable {
 }
 
 public final class SQLiteDatabase: Sendable {
-  private let writer: Lane
-  private let readers: Lane
+  let writer: Lane
+  let readers: Lane
+  private let closing: Closing
   /// The longest that the open and each later call wait for a lock that another connection holds: the `busyTimeout` given
   /// to the open, kept as given where it is zero or less, or the package's own `busyTimeoutLeftOut` where none was given: this
   /// property reads the wait there is.
@@ -131,6 +132,7 @@ public final class SQLiteDatabase: Sendable {
         path, for: .by(refused), closing: lanes.writer.takeBack()[0], and: lanes.readers.takeBack())
     }
     (writer, readers) = lanes
+    closing = Closing(writer: lanes.writer, readers: lanes.readers)
   }
 
   /// Why an open goes no further. Its words wait for what became of the writer's log, which is asked once, at its end.
@@ -232,45 +234,19 @@ public final class SQLiteDatabase: Sendable {
   /// time neither: another program's SQLite that copies the log into the file changes it as well. So the close writes the log into
   /// such a file, and a row that the memory of this database alone still had is gone. A program that copies a backup over a
   /// database ends each program that has it open before.
-  public func close() async -> SQLiteClose {
-    writer.stopTakingCalls()
-    readers.stopTakingCalls()
-    await readers.callsHaveEnded()
-    let looked = await writer.afterTheCalls { connection in
-      Result { () throws(SQLiteError) in try connection.lostFiles() }
-    }
-    let stillOpen: SQLiteClose
-    switch looked {
-    // nil where another close has ended it meanwhile
-    case nil, .success([]):
-      await closeEachConnection(givingUpLostFiles: false)
-      return .closed
-    case .success(let lost): stillOpen = .stillOpen(lostFiles: lost)
-    case .failure(let error): stillOpen = .stillOpenAsTheLookFailed(error)
-    }
-    let takesCalls = (readers: readers.takeCallsAgain(), writer: writer.takeCallsAgain())
-    if takesCalls == (true, true) { return stillOpen }
-    // another close is closing it, whose look came before the loss or which gives the files up
-    await closeEachConnection(givingUpLostFiles: false)
-    return .closed
-  }
+  ///
+  /// **Several closes at once are one**: a call that finds another under way waits for that one, and is given its answer.
+  public func close() async -> SQLiteClose { await closing.close() }
 
   /// Closes the database also where a file of it is lost, and copies and deletes nothing then: what is at its paths stays as it
   /// is, a log beside its file too, which the next open reads with it. **What only this program had is gone**: the rows in a file
   /// or a log that was deleted, and those in its memory alone. So it is for a database whose rows were saved, by the steps that
   /// `SQLiteClose.stillOpen` names, or are not wanted, as in a test. Where no file is lost it is what `close()` is.
   ///
-  /// The calls already made run first, and later ones throw `SQLiteError.closed`.
-  public func closeGivingUpLostFiles() async {
-    writer.stopTakingCalls()
-    await closeEachConnection(givingUpLostFiles: true)
-  }
-
-  /// The writer last, as the last to close copies the log.
-  private func closeEachConnection(givingUpLostFiles: Bool) async {
-    await readers.closeAndWait(givingUpLostFiles: givingUpLostFiles)
-    await writer.closeAndWait(givingUpLostFiles: givingUpLostFiles)
-  }
+  /// The calls already made run first, and later ones throw `SQLiteError.closed`. Where a `close()` is under way the files are given up
+  /// all the same, and both return once the database is closed. It comes too late only for a connection that has looked by itself by
+  /// then, after a `close()` whose first look found nothing lost: that one stays open, as said at `close()`.
+  public func closeGivingUpLostFiles() async { await closing.closeGivingUpLostFiles() }
 
   /// One IMMEDIATE transaction, rolled back when `body` throws. Writes run one at a time: in the order called, but that one
   /// with the turn `.beforeOrdinaryWritesThatWait` goes before those that wait and were called without it. That is for a write
