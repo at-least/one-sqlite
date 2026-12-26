@@ -1326,13 +1326,18 @@ struct ReadLimit: Sendable {
           path: FileLayer.text(of: pathOfItsLog),
           writes: .notCopied(code: foundWrong.extendedCode, message: foundWrong.message)))
     }
-    // SQLite would copy what stands in the log at the places of pages that this one never had
-    if (try? lacksPagesOfItsLog()) != false {
+    // SQLite would copy what stands in the log at the places of pages that this one never had. Where the look at the log fails nobody
+    // knows whether it does, and nothing is copied either
+    let whyNot: SQLiteError?
+    do throws(SQLiteError) {
+      whyNot =
+        try lacksPagesOfItsLog() ? refusalOfTheFile(Self.shortRead, during: .open) : nil
+    } catch { whyNot = error }
+    if let failure = whyNot.map(Self.failure) {
       return .isLost(
         SQLiteLostLog(
           path: FileLayer.text(of: pathOfItsLog),
-          writes: .notCopied(
-            code: Self.shortRead, message: unsafe String(cString: sqlite3_errstr(Self.shortRead)))))
+          writes: .notCopied(code: failure.extendedCode, message: failure.message)))
     }
     var (pages, copied) = (Int32(0), Int32(0))
     let code = unsafe sqlite3_wal_checkpoint_v2(
