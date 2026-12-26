@@ -119,7 +119,7 @@ package enum FileLayer {
         || !isInWAL && (suffix == "-shm" || found.st_size == 0)
       let isAsked =
         found.st_mode & S_IFMT == S_IFLNK ? !isInWAL : isRightNeeded || whatIsNoFile(found) != nil
-      return isAsked ? hindrance(at: file, found) : nil
+      return isAsked ? hindrance(at: file, found: found) : nil
     }
     return hindered.isEmpty ? nil : hindered.joined(separator: "; ")
   }
@@ -145,17 +145,17 @@ package enum FileLayer {
       ? wayToWriteOnADiskForReadingAlone : "give it the right to write in the folder"
   }
 
-  /// `hindrance(at:_:)` of a database's own file, by the path that SQLite makes of it: nil too where the system does not say what is
+  /// `hindrance(at:found:)` of a database's own file, by the path that SQLite makes of it: nil too where the system does not say what is
   /// there.
   static func hindrance(atTheDatabase resolved: [CChar]) -> String? {
     var found = stat()
-    return unsafe lstat(resolved, &found) == 0 ? hindrance(at: resolved, found) : nil
+    return unsafe lstat(resolved, &found) == 0 ? hindrance(at: resolved, found: found) : nil
   }
 
   /// What hinders SQLite to open what is at `file`, a database's own or a path beside it, for reading and writing, and what to do
   /// about it. Nil where nothing does, and where nothing is there any more. `found`: what the system said of it, of a link and not of
   /// its target. By questions alone: a file opened and closed here would take the locks of this process from it.
-  static func hindrance(at file: [CChar], _ found: stat) -> String? {
+  static func hindrance(at file: [CChar], found: stat) -> String? {
     let name = "`\(text(of: file))`"
     if found.st_mode & S_IFMT == S_IFLNK {
       return
@@ -210,7 +210,7 @@ package enum FileLayer {
     let files = ["-wal", "-shm"].map { path($0, beside: resolved) }
     let hindered = files.compactMap { file -> String? in
       var found = stat()
-      return unsafe lstat(file, &found) == 0 ? hindrance(at: file, found) : nil
+      return unsafe lstat(file, &found) == 0 ? hindrance(at: file, found: found) : nil
     }
     if !hindered.isEmpty { return hindered.joined(separator: "; ") }
     let names = files.map { "`\(text(of: $0))`" }.joined(separator: " and ")
@@ -240,7 +240,7 @@ package enum FileLayer {
         }
         continue
       }
-      if let hindrance = hindrance(at: file, found) { hindered.append(hindrance) }
+      if let hindrance = hindrance(at: file, found: found) { hindered.append(hindrance) }
     }
     if !missing.isEmpty {
       if let reason = refusal(of: W_OK | X_OK, at: folder(of: resolved)) {

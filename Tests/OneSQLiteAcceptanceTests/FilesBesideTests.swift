@@ -5,9 +5,14 @@ import Testing
 
 /// The user of this process, whose files a test makes, as the words of a refusal have it: with a name where the system knows one.
 func ownUser() -> String {
-  unsafe getpwuid(geteuid()).map {
-    "`\(unsafe String(cString: $0.pointee.pw_name))` (\(geteuid()))"
-  } ?? "\(geteuid())"
+  var entry = unsafe passwd()
+  var found: UnsafeMutablePointer<passwd>?
+  var room = [CChar](repeating: 0, count: 4096)
+  // tests that run side by side ask it, and getpwuid gives each of them the same memory
+  guard unsafe getpwuid_r(geteuid(), &entry, &room, room.count, &found) == 0,
+    let name = unsafe found?.pointee.pw_name
+  else { return "\(geteuid())" }
+  return "`\(unsafe String(cString: name))` (\(geteuid()))"
 }
 
 /// What stands beside the database's own file, where that one is there, sound, and may be written: SQLite needs the log (`-wal`)
@@ -357,6 +362,16 @@ func ownUser() -> String {
           "What hinders it: no file is at `\(made.path)-wal` and at `\(made.path)-shm` and at `\(made.path)-journal`, and this process may not make one in that folder (Permission denied): give it the right to write in the folder"
         ), "it says: \(words)")
       #expect(try made.names() == ["app.db"])
+    }
+  }
+
+  /// A database in WAL needs no journal, and one that holds nothing has never kept it from being opened.
+  @Test func anEmptyJournalThatMayOnlyBeReadBesideADatabaseInWALHindersNothing() async throws {
+    try await withScratch { folder in
+      let made = try await made(isRowInTheLog: false, in: folder)
+      try Data().write(to: URL(filePath: made.path + "-journal"))
+      try mayOnlyRead(made.path + "-journal")
+      #expect(try await rows(ofDatabaseAt: made.path) == [7])
     }
   }
 

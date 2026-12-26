@@ -87,7 +87,9 @@ import Testing
       try FileManager.default.removeItem(atPath: places.path)
       let gone = await #expect(throws: SQLiteError.self) { _ = try await places.start() }
       guard case .noFile(places.path, _) = gone else {
-        Issue.record("want SQLiteError.noFile, found \(String(describing: gone))")
+        Issue.record(
+          "places.start() after the file was deleted threw \(gone.map { "\($0)" } ?? "no SQLiteError"), want SQLiteError.noFile"
+        )
         return
       }
       #expect(!FileManager.default.fileExists(atPath: places.path))
@@ -95,7 +97,9 @@ import Testing
       try Data().write(to: URL(filePath: places.path))
       let emptied = await #expect(throws: SQLiteError.self) { _ = try await places.start() }
       guard case .emptyFile(places.path, _) = emptied else {
-        Issue.record("want SQLiteError.emptyFile, found \(String(describing: emptied))")
+        Issue.record(
+          "places.start() after the file was emptied threw \(emptied.map { "\($0)" } ?? "no SQLiteError"), want SQLiteError.emptyFile"
+        )
         return
       }
       #expect(try Data(contentsOf: URL(filePath: places.path)) == Data())

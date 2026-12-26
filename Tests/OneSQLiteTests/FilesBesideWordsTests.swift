@@ -46,7 +46,7 @@ import Testing
       var found = stat()
       try #require(unsafe lstat(file, &found) == 0)
       try FileManager.default.removeItem(atPath: file)
-      #expect(FileLayer.hindrance(at: Array(file.utf8CString), found) == nil)
+      #expect(FileLayer.hindrance(at: Array(file.utf8CString), found: found) == nil)
     }
   }
 
@@ -154,19 +154,6 @@ import Testing
         #expect(FileManager.default.contents(atPath: path) == file)
       }
       try #require(unsafe chmod(path + "-journal", 0o600) == 0)
-      #expect(try await sums(ofDatabaseAt: path) == [7])
-    }
-  }
-
-  /// A database in WAL needs no journal, and one that holds nothing has never kept it from being opened.
-  @Test func suchAJournalBesideADatabaseInWALHindersNothing() async throws {
-    try await withScratch { folder in
-      let db = try await freshDatabase(folder)
-      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (7)") }
-      try await db.closeWithEveryFileThere()
-      let path = folder.appending(path: "test.db").path
-      try Data().write(to: URL(filePath: path + "-journal"))
-      try #require(unsafe chmod(path + "-journal", 0o444) == 0)
       #expect(try await sums(ofDatabaseAt: path) == [7])
     }
   }

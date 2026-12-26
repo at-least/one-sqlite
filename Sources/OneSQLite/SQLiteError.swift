@@ -574,6 +574,8 @@ public enum SQLiteError: Error, Hashable, Sendable, CustomStringConvertible, Loc
   ///   definition to drop or to mend.
   ///
   /// So a program shows the error's own words for these, and not the address alone.
+  ///
+  /// - Complexity: O(n) in the columns, the foreign keys or the violations the error holds, as it makes the words of `description`.
   public var addressOfTheSteps: String? { words.steps?.address }
 
   private var words: Words {

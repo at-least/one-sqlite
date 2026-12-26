@@ -58,7 +58,9 @@ import Testing
         #expect(before == atTheMomentOfLosing)
         #expect(before.description == atTheMomentOfLosing.description)
         guard case .cannotOpen(_, _, let failure) = before else {
-          Issue.record("want SQLiteError.cannotOpen, found: \(before)")
+          Issue.record(
+            "SQLiteDatabase(path:file:), whose \(end) was deleted during the open, threw \(before), want SQLiteError.cannotOpen"
+          )
           return
         }
         #expect(failure.filesChangedDuringTheOpen)
