@@ -624,8 +624,13 @@ func saveIfAFileIsLost(from db: SQLiteDatabase, into folder: String) async throw
   once `lost` is not empty, with the files that it was given, and does not ask again: a later answer can be empty, as is said
   below. It does not end itself: a supervisor would start it again, and it would open what is at the path now. What it does
   where it is told to end all the same stands below.
-- `db.lostFiles()` throws where the system does not say whether a file is lost, as for a folder that the program may not look into any
-  more. That does not say that none is: the loop catches the error, tells a person once, runs on, and asks again a second later.
+- `db.lostFiles()` throws where the system does not answer how long the database's file is that the program has open. That
+  does not say that no file is lost: the loop catches the error, tells a person once, runs on, and asks again a second later.
+- **Three files that are told as `.missing` can stand at their paths unharmed**: the program may not search their folder any
+  more, or one above it, as after a `chmod`, and the system then shows it nothing there. It has the files open, so its reads
+  and writes go on. It cannot tell this from files that are gone, and so it does what the code above does, and goes by all
+  that is said here of a lost file: `db.close()` returns `.stillOpen(lostFiles:)` with the three, and closes nothing. The
+  person looks at the folder first, by step 1 below, before anything is moved or copied.
 - **`db.lostFiles()` does not see everything.** It stays empty where the file or its log was written over in its place, as
   by `cp`, where the log was cut or emptied, and where a file that was emptied or cut has bytes again, as an ordinary write
   can copy the log into it within a tenth of a second. So never copy a backup over the file of a database that a program has
@@ -1133,7 +1138,16 @@ such file where it is until a step has you open the database again, and move the
 program opens nothing before. Where a message says that the file could not be written into a folder, see first that it is in
 another one. Where it is in none, make one by hand in a folder where the program looks, under a name that begins with
 `do-not-open`: it can hold anything, or nothing, as a program goes by the name alone. Take step 1 here first, which finds the
-other programs that have the database open and keeps the rest out. Then go by the files of each program that has ended so:
+other programs that have the database open and keeps the rest out. Then go by the files of each program that has ended so.
+
+But **where its messages say "nothing is at" of all three, `F`, `L`, and `F` with `-shm` after it, and `sudo ls -l` shows a
+file with bytes at `F`**, the program may only have been shut out of the folder, as step 1 says, and its files be the ones
+that are there: its end left them as they were. No number shows it any more, but the rows do. Copy `F`, with `L` where that is
+there, to a new folder, make a second copy of that, open it with `sqlite3`, and compare it with the copy that the program told
+of, by both statements of step 2 of "See whose a log is" below, with the program's in the place of `"alone"`. Where neither
+gives a row, and no other program has the database open, nothing was lost: give the folder back what it had, as step 1 says,
+move each file `do-not-open…` to a new folder, start the program, and tell the owner of the data. You are done. In every other
+case go on here:
 
 - *There is a `.db` file that the program told of, and no `.sql` file.* It is the copy of a program at whose path no file was
   as it ended, and which had seen neither another file there nor its log or its `-shm` file lost before the file. Take step 2
@@ -1167,6 +1181,25 @@ other programs that have the database open and keeps the rest out. Then go by th
      `sudo kill -STOP <pid>`, and let it go on with `sudo kill -CONT <pid>` when a step below has it give its rows or ends
      it. Then look for more: `sudo lsof 'L'`, `sudo lsof +L1`, which lists the open files of every program that were
      deleted, and `sudo lsof -p <pid>` show which have the database open, the file at `F` or one that was there before.
+   - **Where a message says "nothing is at" of all three, `F`, `L`, and `F` with `-shm` after it, look whether they are there,
+     before you copy or move anything.** `sudo ls -l` with each of the three paths shows it, as root may search every folder.
+     Where one is not there, go on to the next point. Where all three are, run `sudo lsof 'F'`, `sudo lsof 'L'`, and
+     `sudo lsof` with the path of the `-shm` file. Where each of the three commands names each program that has the database
+     open, these are its own files, and nothing was lost, unless a program says "malformed", "not a database" or a disk I/O
+     error of the code 522, or somebody knows that something emptied, cut or wrote over one of them: go on to the next point
+     then, as you do where a command leaves out a program. Otherwise the program may not search a folder any more:
+     - `ps -o user= -p <pid>` names the user as whom the program runs. `sudo -u <user> test -x '<folder>' && echo yes`, given
+       for the folder of `F` and for each one above it, prints `yes` for those that the user may search.
+       `sudo ls -ld '<folder>'` shows the owner and the permissions of the one for which it prints nothing. Where it prints
+       `yes` for each, ask who runs the machine what else can shut a folder to this program alone.
+     - Have who runs the machine say what the folder had, and what changed it, and give it that back, with `sudo chown` or
+       `sudo chmod`. Go on once the line prints `yes` for each folder.
+     - Let the programs work again: by `sudo kill -CONT <pid>` one that you held, and one that stopped its work by the way in
+       which it is told to begin it. One that has no such way you end by its own way, or by `sudo kill <pid>`, and through the
+       supervisor where it has one, and start it again. It can end as one that lost its files, with a copy and a file
+       `do-not-open…`: move each such file to a new folder before the start. The file and the log at the path have every row.
+     - Tell the owner of the data that no row was lost, and why the program said so. Keep the copies that it wrote. You are
+       done, and take no further step here.
    - Then keep every other program out, and copy the log: take step 1 of "A log without its database". Where no log is at `L`,
      leave out what it says of one.
    - Meanwhile find out what took the file or the log, such as a script, a deploy, a restore or a job that cleans up, and see

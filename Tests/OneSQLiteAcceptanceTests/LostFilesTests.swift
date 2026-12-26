@@ -194,4 +194,51 @@ import Testing
         == "\(met), which this program has open as a part of its database. It may be the last to have the rows, as long as it runs: while it does, do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database in their order. What it writes can be gone, with its end or before"
     )
   }
+
+  // iOS starts no other program.
+  #if !os(iOS)
+    /// README's "Watch the files of an open database" says what a program and a person do then. Of a folder of no permission at all, and of one
+    /// whose names may be listed and whose files may not be reached.
+    @Test(arguments: [mode_t(0), 0o444])
+    func theFilesInAFolderThatMayNotBeSearchedAreToldAsMissingAndAreThereUnharmed(_ shut: mode_t)
+      async throws
+    {
+      try await withScratch { folder in
+        if geteuid() == 0 {
+          print("skipped: this test runs as root, which may search every folder")
+          return
+        }
+        let home = folder.appending(path: "home")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+        let (db, path) = try await database(home)
+        let search = String(
+          try commandOfREADME("sudo -u <user> test -x '<folder>' && echo yes")
+            .dropFirst("sudo -u <user> ".count)
+        ).replacingOccurrences(of: "<folder>", with: "home")
+        #expect(try await shell(search, in: folder) == "yes\n")
+        try #require(unsafe chmod(home.path, shut) == 0)
+        // withScratch cannot delete it shut
+        defer { unsafe chmod(home.path, 0o700) }
+
+        #expect(try await shell("\(search) || true", in: folder) == "")
+        let lost = ["", "-wal", "-shm"].map { SQLiteLostFile(path: path + $0, loss: .missing) }
+        #expect(try await db.lostFiles() == lost)
+        try await db.write { tx in
+          #expect(try tx.lostFiles() == lost)
+          try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)")
+        }
+        #expect(await db.close() == .stillOpen(lostFiles: lost))
+        await #expect(throws: SQLiteError.filesAreLost(lost, log: path + "-wal")) {
+          try await db.emptyWriteAheadLog()
+        }
+        #expect(try await rowCountOfT(in: db) == 2, "reads and writes go on")
+        try await db.writeCopy(to: folder.appending(path: "copy.db").path)
+
+        try #require(unsafe chmod(home.path, 0o700) == 0)
+        #expect(try await db.lostFiles() == [])
+        #expect(await db.close() == .closed)
+        #expect(try await rows(ofDatabaseAt: path) == [1, 2])
+      }
+    }
+  #endif
 }
