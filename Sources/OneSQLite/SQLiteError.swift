@@ -34,7 +34,7 @@ public enum SQLiteStep: Hashable, Sendable {
     case .foreignKeyCheck: "in the check of every foreign key before the commit"
     case .vacuum: "in vacuum()"
     case .vacuumCheckpoint:
-      "in vacuum()'s copy of the rebuilt file from the log, after the rebuild was committed: a later write copies it"
+      "in vacuum()'s copy of the rebuilt file from the log, after the rebuild was committed"
     case .emptyWriteAheadLog:
       "in emptyWriteAheadLog(): the log and the file may still hold what writes removed"
     case .writeCopy: "in writeCopy(to:)"
@@ -559,15 +559,15 @@ public enum SQLiteError: Error, Hashable, Sendable, CustomStringConvertible, Loc
       case .emptyWriteAheadLog:
         "the write-ahead log was not emptied (\(failure.extendedCode)): \(failure.message); what writes removed may still be read in the log and in the file, and no committed write is lost: call db.emptyWriteAheadLog() again once that has ended, and give a read that may last as long as that wait a shorter limit with db.read(within:)"
       default:
-        "SQLite is busy (\(failure.extendedCode)): \(failure.message), \(failure.step.place(failure.sql)); another connection held the lock\(failure.throughTheWait): call again, or end that connection's transaction"
+        "SQLite is busy (\(failure.extendedCode)): \(failure.message), \(failure.place); another connection held the lock\(failure.throughTheWait): call again, or end that connection's transaction"
       }
     case .constraint(let failure):
       failure.step == .commit
         ? "SQLite refused the commit of this write by a constraint (\(failure.extendedCode)): \(failure.message); a row is left referring to a row that is not there, and nothing was committed: insert the row referred to, or delete the row that refers, before the body returns; to see the rows, read tx.rows(\"PRAGMA foreign_key_check\") at the end of the body"
-        : "SQLite refused by a constraint (\(failure.extendedCode)): \(failure.message), \(failure.step.place(failure.sql))"
+        : "SQLite refused by a constraint (\(failure.extendedCode)): \(failure.message), \(failure.place)"
           + failure.constraintAdvice
     case .failed(let failure):
-      "SQLite failed (\(failure.extendedCode)): \(failure.message), \(failure.step.place(failure.sql))"
+      "SQLite failed (\(failure.extendedCode)): \(failure.message), \(failure.place)"
         + failure.advice
     case .noStatement(let sql):
       "no statement in \(quoted(sql)): give the call one SQL statement"
@@ -723,6 +723,12 @@ extension SQLiteError {
 }
 
 extension SQLiteFailure {
+  /// Where a file is damaged no later write brings what a vacuum's checkpoint did not.
+  fileprivate var place: String {
+    step.place(sql)
+      + (step == .vacuumCheckpoint && !isOfDamagedFiles ? ": a later write copies it" : "")
+  }
+
   /// What to do about a failure, each way that its words point to, as `; …`.
   fileprivate var advice: Words {
     var ways: [Words] = []
@@ -781,11 +787,11 @@ extension SQLiteFailure {
   }
 
   /// For `SQLiteError.openAgain`, of `SQLiteError.failed`: that `wayOutsideTheStatement` has a way out by which this program does not
-  /// end. RefusalsOfTheNextOpenTests holds it against the words of each code.
+  /// end. ExtendedCodesTests holds it against the words of each code at each step.
   var wordsOfACallSayNotToEnd: Bool {
     switch code {
     case SQLITE_CORRUPT, SQLITE_NOTADB: true
-    case SQLITE_IOERR: step != .vacuumCheckpoint
+    case SQLITE_IOERR: isOfDamagedFiles || step != .vacuumCheckpoint
     default: false
     }
   }
@@ -815,7 +821,7 @@ extension SQLiteFailure {
       "a virtual table, as a full-text index is, does not fit the tables that it reads, and the file may be whole or damaged: write nothing to it before you know which. Read PRAGMA integrity_check with tx.values as [String] in db.read. Where each line that it gives is ok, or begins with \"malformed inverted index for FTS5 table\" or with \"fts5: \", the file is whole, and an index alone is wrong: write an FTS5 index anew in db.write with INSERT INTO \"index\" (\"index\") VALUES ('rebuild'), its own name in both places. One with a content= table fits it from then on where triggers on that table pass every INSERT, UPDATE and DELETE on to the index, as https://sqlite.org/fts5.html#external_content_tables shows. One made with content='' keeps no texts and refuses 'rebuild': run INSERT INTO \"index\" (\"index\") VALUES ('delete-all') first, without which the old words are found still, and then write every text into it again, each with the rowid that it had. Where the check gives any other line, or fails, the file is damaged, and a rebuild would write over rows of other tables: write nothing to it. Then, if something emptied, cut or wrote over the file or its -wal while it was open here, or if you do not know, this program may have the rows as long as it runs: while it does, do not end it before a step says so, put no copy at the path, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase); if nothing did, the file is damaged on its disk: once no program has it open, go by the steps of \(ReadmeSteps.readTheRowsOutOfADamagedFile), and make the index again in the file that they end with\(pathsOfTheSteps)"
     // the last alone with the code SQLITE_IOERR_SHORT_READ: of a log that was cut
     case SQLITE_CORRUPT, SQLITE_NOTADB,
-      SQLITE_IOERR where extendedCode == SQLITE_IOERR | (2 << 8) && step != .vacuumCheckpoint:
+      SQLITE_IOERR where extendedCode == SQLITE_IOERR | (2 << 8):
       "if something emptied, cut or wrote over the file or its -wal while it was open here, or if you do not know, this program may have the rows as long as it runs: while it does, do not end it before a step says so, put no copy at the path, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase); if nothing did, the file is damaged on its disk: once no program has it open, go by the steps of \(ReadmeSteps.readTheRowsOutOfADamagedFile)\(pathsOfTheSteps)"
     // SQLite's own tries for a lock of its shared memory, which no busyTimeout shortens or lengthens
     case SQLITE_PROTOCOL:

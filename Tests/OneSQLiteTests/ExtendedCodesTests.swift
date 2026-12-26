@@ -1,4 +1,5 @@
 import Foundation
+import OneSQLite
 import TestSupport
 import Testing
 
@@ -27,5 +28,40 @@ import Testing
         "write the count of these for \(code) into extendedCodesOfSQLite in OneSQLiteTesting's ErrorsOfNoCall.swift"
       )
     }
+  }
+
+  /// Every error that OneSQLiteTesting makes of a call: a program goes by the values, and a person by the words.
+  @Test(arguments: [
+    SQLiteFailingCall.statement("SELECT 1"), .beginRead, .beginWrite, .commit, .foreignKeyCheck,
+    .vacuum, .vacuumCheckpoint, .emptyWriteAheadLog, .lostFiles, .writeCopy(to: "/copy.db"),
+  ])
+  func theValuesAndTheWordsOfAnErrorAgreeForEachCodeAtEachStep(_ call: SQLiteFailingCall) {
+    var (made, damaged) = (0, 0)
+    for (code, kinds) in extendedCodesOfSQLite {
+      for kind in 0...kinds {
+        // refused where no such call throws the code
+        guard
+          let error = try? errorOfACall(
+            call, extendedCode: code | kind << 8, onDatabaseAt: "/app.db")
+        else { continue }
+        made += 1
+        let words = error.description
+        #expect((error.openAgain == .notBeforeTheSteps) == words.contains("not end it"), "\(words)")
+        #expect((error.addressOfTheSteps != nil) == words.contains("not end it"), "\(words)")
+        if let address = error.addressOfTheSteps { #expect(words.contains(address), "\(words)") }
+        let failure: SQLiteFailure? =
+          switch error {
+          case .failed(let failure), .cannotWriteCopy(_, let failure): failure
+          default: nil
+          }
+        guard failure?.isOfDamagedFiles == true else { continue }
+        damaged += 1
+        #expect(error.openAgain == .notBeforeTheSteps, "\(words)")
+        #expect(!words.contains("a later write"), "\(words)")
+      }
+    }
+    #expect(made > 0)
+    // 11 with its three kinds, 26, and 522
+    #expect(damaged == (call == .lostFiles ? 1 : 6))
   }
 }
