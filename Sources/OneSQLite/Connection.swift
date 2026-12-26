@@ -1070,7 +1070,23 @@ struct ReadLimit: Sendable {
   /// Where this connection has a log open that is gone from its path, or another is there. One that has none open lost none, as
   /// before its first read of a database, or of a file that is not in WAL.
   var hasLostItsLog: Bool {
-    unsafe logThatIsOpen != nil && (itsLog == nil || itsLog != FileIdentity(at: pathOfItsLog))
+    unsafe logThatIsOpen != nil && !isItsLog(at: pathOfItsLog)
+  }
+
+  /// Whether the file at `path` is the log that this connection has open. Every comparison of a log with what is at its path is this one.
+  private func isItsLog(at path: [CChar]) -> Bool {
+    guard let itsLog, let found = FileIdentity(at: path) else { return false }
+    return found == itsLog || holdsItsLogByAnotherNumber(path)
+  }
+
+  private func holdsItsLogByAnotherNumber(_ path: [CChar]) -> Bool {
+    FileIdentity.changesWithTheFirstByte(at: path) && holdsWhatItsLogHolds(path)
+  }
+
+  /// For an open, which asks it of each connection where the numbers that they noted are not one: the first write of another program
+  /// can come between two of their looks, and give the log another number.
+  var hasTheLogAtThePathByAnotherNumber: Bool {
+    itsLog != nil && holdsItsLogByAnotherNumber(pathOfItsLog)
   }
 
   /// SQLite's file of the log. In a journal mode that keeps no log it answers with the journal's, which is open in a
@@ -1111,47 +1127,81 @@ struct ReadLimit: Sendable {
     } else if try sizeOfItsFile(during: .lostFiles) == 0 {
       lost.append(SQLiteLostFile(path: FileLayer.text(of: its.path), loss: .emptied))
     }
-    for (path, opened) in [(pathOfItsLog, itsLog), (pathOfItsSharedMemory, itsSharedMemory)] {
-      let found = FileIdentity(at: path)
-      let isItsLogByAnotherNumber =
-        found != nil && found != opened && path == pathOfItsLog
-        && FileIdentity.changesWithTheFirstByte(at: path) && holdsWhatItsLogHolds(path)
-      if found == nil || found != opened && !isItsLogByAnotherNumber {
-        lost.append(
-          SQLiteLostFile(path: FileLayer.text(of: path), loss: found == nil ? .missing : .replaced))
-      }
+    let sharedMemory = FileIdentity(at: pathOfItsSharedMemory)
+    for (path, isIts) in [
+      (pathOfItsLog, isItsLog(at: pathOfItsLog)),
+      (pathOfItsSharedMemory, sharedMemory != nil && sharedMemory == itsSharedMemory),
+    ] where !isIts {
+      lost.append(
+        SQLiteLostFile(
+          path: FileLayer.text(of: path),
+          loss: FileIdentity(at: path) == nil ? .missing : .replaced))
     }
     return lost
   }
 
   /// Of a log at `path` that has another number than the one that was noted. On macOS a FAT or exFAT volume gives a file of no
-  /// bytes, which a log is at first, another number than it has with its first byte. So one that begins as the log that is open
-  /// here does, with the same salts, and is as long, is that one there, or a copy of it that has every page: what is written next
-  /// makes the two differ.
+  /// bytes, which a log is at first and after `emptyWriteAheadLog()`, another number than it has with its first byte. So one that begins
+  /// as the log that is open here does, with the same salts, and is as long, is that one there, or a copy of it that has every page:
+  /// what is written next makes the two differ. Two of no bytes count as one: neither has a page that could be lost, also where the one at
+  /// the path is another program's, and the first write into either tells them apart.
   ///
-  /// It is opened and closed here, unlike the database's own file: SQLite has no lock on a log, which the close would drop.
+  /// The file is opened and closed here, unlike the database's own file: SQLite has no lock on a log, which the close would drop.
   func holdsWhatItsLogHolds(_ path: [CChar]) -> Bool {
+    Self.isOneLog({ logNow }, { Self.log(at: path) })
+  }
+
+  /// What tells a log at one moment: its length and its first bytes.
+  struct LogNow: Equatable {
+    let size: Int64
+    let firstBytes: [UInt8]
+  }
+
+  /// Whether what `own` reads is the same file as what `there` reads. Both are read again and again, as another connection can add to the
+  /// log, empty it or begin it anew between the two: that they differ counts only where `own` is the same before and after `there`, but for
+  /// a length that has grown meanwhile. False where either cannot be read.
+  static func isOneLog(_ own: () -> LogNow?, _ there: () -> LogNow?) -> Bool {
+    guard var before = own() else { return false }
+    // as often as `lacksPagesOfItsLog()` looks. A log that is begun anew in each of so many looks is one that nobody has seen
+    for _ in 0..<100 {
+      guard let found = there(), let after = own() else { return false }
+      if found.firstBytes == after.firstBytes, after.firstBytes == before.firstBytes,
+        (before.size...max(before.size, after.size)).contains(found.size)
+      {
+        return true
+      }
+      if before == after { return false }
+      before = after
+    }
+    return false
+  }
+
+  /// Of the log that this connection has open.
+  private var logNow: LogNow? {
     guard let log = unsafe logThatIsOpen, let methods = unsafe log.pointee.pMethods else {
-      return false
+      return nil
     }
-    // its length before and after the look at the path, as another connection can add to it meanwhile
-    func size() -> Int64? {
-      var size: Int64 = 0
-      return unsafe methods.pointee.xFileSize(log, &size) == SQLITE_OK ? size : nil
-    }
-    var own = [UInt8](repeating: 0, count: Self.headerOfALog)
-    var there = own
-    guard let before = size(), before >= Self.headerOfALog,
-      unsafe methods.pointee.xRead(log, &own, Int32(own.count), 0) == SQLITE_OK
-    else { return false }
+    var size: Int64 = 0
+    guard unsafe methods.pointee.xFileSize(log, &size) == SQLITE_OK else { return nil }
+    var bytes = [UInt8](repeating: 0, count: Int(min(size, Int64(Self.headerOfALog))))
+    let read =
+      bytes.isEmpty
+      ? SQLITE_OK : unsafe methods.pointee.xRead(log, &bytes, Int32(bytes.count), 0)
+    // cut since it was measured: SQLite has put zeros in the place of what is gone, and the next look finds another length
+    guard read == SQLITE_OK || read == Self.shortRead else { return nil }
+    return LogNow(size: size, firstBytes: bytes)
+  }
+
+  private static func log(at path: [CChar]) -> LogNow? {
     let file = unsafe open(path, O_RDONLY | O_CLOEXEC)
-    guard file >= 0 else { return false }
+    guard file >= 0 else { return nil }
     defer { _ = Foundation.close(file) }
     var found = stat()
-    guard unsafe fstat(file, &found) == 0,
-      unsafe pread(file, &there, there.count, 0) == there.count, let after = size()
-    else { return false }
-    return own == there && (before...max(before, after)).contains(Int64(found.st_size))
+    guard unsafe fstat(file, &found) == 0 else { return nil }
+    let size = Int64(found.st_size)
+    var bytes = [UInt8](repeating: 0, count: Int(min(size, Int64(headerOfALog))))
+    guard unsafe pread(file, &bytes, bytes.count, 0) >= 0 else { return nil }
+    return LogNow(size: size, firstBytes: bytes)
   }
 
   /// Bytes (https://sqlite.org/fileformat2.html, 4.1).

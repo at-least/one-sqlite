@@ -110,7 +110,16 @@ public final class SQLiteDatabase: Sendable {
       }
       // the file is in WAL by here, so the writer has both open, whatever journal the file had before. One that it did not find at
       // its path was gone before the look, and the `-shm` file, one for all connections of the process, was then found by none
-      guard let log = writing.itsLog, reading.allSatisfy({ $0.itsLog == log }) else {
+      let logs = [writing.itsLog] + reading.map(\.itsLog)
+      var areAllOne = logs.allSatisfy { $0 != nil && $0 == logs[0] }
+      if !areAllOne {
+        // no `||` or `&&`, by which the compiler takes the connections of both lanes for used together
+        let byAnotherNumber =
+          [writing.hasTheLogAtThePathByAnotherNumber]
+          + reading.map(\.hasTheLogAtThePathByAnotherNumber)
+        areAllOne = byAnotherNumber.allSatisfy(\.self)
+      }
+      guard areAllOne else {
         throw .asItWasReplaced(orWhatIsBeside: .log)
       }
       guard let sharedMemory = writing.itsSharedMemory,
@@ -420,8 +429,7 @@ public final class SQLiteDatabase: Sendable {
   ///
   /// On macOS a FAT or exFAT volume gives a log of no bytes another number than it has with its first one. So on such a volume a
   /// log is not told as replaced where the one at the path has the same first bytes and the same length as the one that is open
-  /// here. One that held a page as the database was opened and was emptied since is told as replaced there when it is not, until
-  /// the next write.
+  /// here, or where neither has a byte, and so no page to lose.
   ///
   /// Cancelled before a reader is free for it, it throws `CancellationError`.
   public func lostFiles() async throws -> [SQLiteLostFile] {
