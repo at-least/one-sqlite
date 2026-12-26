@@ -15,6 +15,9 @@ extension SQLiteError {
       switch step {
       case .emptyWriteAheadLog where code == SQLITE_BUSY:
         Connection.whatHeldTheLog(through: busyTimeout)
+      case .emptyWriteAheadLog where DamageMet.isOfTheFile(extendedCode):
+        DamageMet.words(DamageMet.nothingCopied, by: extendedCode)
+      case .close: DamageMet.words(DamageMet.nothingClosed, by: extendedCode)
       case .writeCopy where extendedCode == SQLiteFailure.folderNotSynced:
         NewCopy.Refusal(folderNotSynced: EIO).words
       default: nil

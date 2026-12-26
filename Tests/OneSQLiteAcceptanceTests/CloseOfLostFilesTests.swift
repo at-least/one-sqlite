@@ -51,7 +51,7 @@ import Testing
       #expect(atThePath(path) == there)
       #expect(
         refused?.description.hasPrefix(
-          "the write-ahead log was not emptied, and nothing was copied, as a file of this open database is lost. This program may be the last to have the rows, as long as it runs: while it does, do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database in their order; the path they call F is `\(path)`, and the path they call L is `\(path)-wal`. What is lost: "
+          "the write-ahead log was not emptied, as a file of this open database is lost. This program may be the last to have the rows, as long as it runs: while it does, do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database in their order; the path they call F is `\(path)`, and the path they call L is `\(path)-wal`. What is lost: "
         ) == true, "\(refused.map { "\($0)" } ?? "nothing")")
       await db.closeGivingUpLostFiles()
     }

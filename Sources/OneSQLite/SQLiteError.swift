@@ -10,13 +10,16 @@ public enum SQLiteStep: Hashable, Sendable {
   case vacuum
   /// The copy of the rebuilt file from the log after `vacuum()`'s VACUUM, which was committed.
   case vacuumCheckpoint
-  /// Inside `SQLiteError.busy`, `SQLiteFailure.message` is the package's own words for what held the log.
+  /// Inside `SQLiteError.busy`, `SQLiteFailure.message` is the package's own words for what held the log, and in a failure with
+  /// `isOfDamagedFiles` those for what became of the log.
   case emptyWriteAheadLog
   /// Inside `SQLiteError.cannotWriteCopy`. `SQLiteFailure.message` is SQLite's words, or the package's own with the code
   /// SQLITE_MISUSE (21) for a path that is not taken, SQLITE_CANTOPEN (14) where the system refused the file or its folder, and
   /// SQLITE_IOERR (10): extended 522 where the database's file was emptied or cut and pages are gone, and 1290 where the copy is
   /// whole and stays, and its folder could not be synced.
   case writeCopy
+  /// Inside `SQLiteClose.stillOpenAsAFileIsDamaged`, and thrown by no call.
+  case close
   /// The system did not say how large the database's file is.
   case lostFiles
   case open
@@ -38,6 +41,7 @@ public enum SQLiteStep: Hashable, Sendable {
     case .emptyWriteAheadLog:
       "in emptyWriteAheadLog(): the log and the file may still hold what writes removed"
     case .writeCopy: "in writeCopy(to:)"
+    case .close: "in close()"
     case .lostFiles: "in lostFiles()"
     case .open, .openCheck: "while opening the file"
     }
@@ -263,9 +267,15 @@ public struct SQLiteFailure: Hashable, Sendable {
   /// first: README's "Watch the files of an open database". `db.lostFiles()` can be empty then, as something can have written over
   /// the file in its place.
   ///
-  /// True also of a full-text index that does not fit its table, by the `extendedCode` 267, where the file may be whole: see `isCorrupt`.
-  public var isOfDamagedFiles: Bool {
-    isCorrupt || isNotADatabase || extendedCode == SQLITE_IOERR | (2 << 8)
+  /// The database remembers that a call met one, and then neither copies nor cuts its log: see `emptyWriteAheadLog()`.
+  ///
+  /// True also of a full-text index that does not fit its table, by the `extendedCode` 267, where the file may be whole: see `isCorrupt`. The
+  /// database does not remember that one.
+  public var isOfDamagedFiles: Bool { Self.isOfDamagedFiles(extendedCode) }
+
+  static func isOfDamagedFiles(_ extendedCode: Int32) -> Bool {
+    [SQLITE_CORRUPT, SQLITE_NOTADB].contains(extendedCode & 0xff)
+      || extendedCode == SQLITE_IOERR | (2 << 8)
   }
   /// A foreign key refused a statement, or a commit: that of a key that is deferred, whose failure has the step `commit`. It
   /// is inside `SQLiteError.constraint`. The code does not say so in every case: where a key with RESTRICT refuses the change
@@ -522,7 +532,8 @@ public enum SQLiteError: Error, Hashable, Sendable, CustomStringConvertible, Loc
   /// delete, or say that another file was put there meanwhile, which is left as it is.
   case cannotWriteCopy(path: String, SQLiteFailure)
 
-  /// `db.emptyWriteAheadLog()` copied nothing and cut nothing, as these files of the open database are lost, which is what
+  /// `db.emptyWriteAheadLog()` did not cut the log, and copied nothing but where a file was lost once SQLite had begun to copy, as these files of
+  /// the open database are lost, which is what
   /// `db.lostFiles()` says. The database's own file can be another program's by now, or have been changed by one that did not know
   /// of this program. This program may be the last to have the rows, so it does not end: README's "Watch the files of an open
   /// database" says what it does. `log` is what the steps there call `L`.
@@ -708,7 +719,7 @@ public enum SQLiteError: Error, Hashable, Sendable, CustomStringConvertible, Loc
       "no copy of the database was written to \(quoted(path)) (\(failure.extendedCode)): \(failure.message)\(failure.adviceOnCopying)"
     case .filesAreLost(let lost, let log):
       // what is safe comes before the paths, whose length nothing bounds: a log can cut the words
-      "the write-ahead log was not emptied, and nothing was copied, as a file of this open database is lost. This program may be the last to have the rows, as long as it runs: while it does, do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase) in their order\(pathsOfTheSteps(log: log)). What is lost: \(lost.whatWasFound)"
+      "the write-ahead log was not emptied, as a file of this open database is lost. This program may be the last to have the rows, as long as it runs: while it does, do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase) in their order\(pathsOfTheSteps(log: log)). What is lost: \(lost.whatWasFound)"
     }
   }
 }

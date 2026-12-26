@@ -130,6 +130,9 @@ public final class SQLiteDatabase: Sendable {
     } catch {
       throw Self.refusal(path, for: error, closing: writing, and: reading)
     }
+    let damage = DamageMet()
+    writing.tellsOfDamage(to: damage)
+    for reader in reading { reader.tellsOfDamage(to: damage) }
     let lanes = (writer: Lane([writing]), readers: Lane(reading))
     do throws(ThreadRefused) {
       try lanes.writer.start(named: "sqlite writer")
@@ -200,8 +203,8 @@ public final class SQLiteDatabase: Sendable {
     return refusal
   }
 
-  /// Without `close()` it closes itself, on its own threads and some time after this returns. Where a file is lost it copies and deletes
-  /// nothing, and the connection that writes stays open to the end of the process, as said at `close()`.
+  /// Without `close()` it closes itself, on its own threads and some time after this returns. Where a file is lost, or a call has met a damaged
+  /// one, it copies and deletes nothing, and the connection that writes stays open to the end of the process, as said at `close()`.
   deinit {
     writer.close()
     readers.close()
@@ -216,6 +219,10 @@ public final class SQLiteDatabase: Sendable {
   /// `SQLiteClose.stillOpen(lostFiles:)`, with the database open as before and nothing copied or deleted. What `db.lostFiles()`
   /// does not tell, as a file that was written over in its place by `cp`, this does not tell either: see there. A call that is
   /// made while it waits and looks throws `SQLiteError.closed`, also where the database then stays open.
+  ///
+  /// **Nor does it close anything where a call has met a damaged file**, one that it waited for too: it returns
+  /// `SQLiteClose.stillOpenAsAFileIsDamaged`, with nothing copied or deleted. `emptyWriteAheadLog()` says what counts as that. It returns this also
+  /// where a file is lost besides, as the program writes no copy at first then.
   ///
   /// The writer closes last, and SQLite then copies the log (the `-wal` file) into the database file and removes it, so that
   /// the file alone is the whole database. It does so only where nothing else has the file open, neither another program nor
@@ -232,7 +239,7 @@ public final class SQLiteDatabase: Sendable {
   ///   returned, no call is taken any more, and the connection that writes stays open, as of a database that is let go.
   ///
   /// **A database that is let go without a call of this closes itself**, some time after its last reference goes. Where a file is
-  /// lost then, nothing is copied or deleted, and the connection that writes stays open until the process ends, so that a file or
+  /// lost then, or a call has met a damaged one, nothing is copied or deleted, and the connection that writes stays open until the process ends, so that a file or
   /// a log that was deleted is not gone before: on Linux it stands under `/proc/<pid>/fd`. No call reaches that connection, so what
   /// stood in the memory of the database alone is gone. A line on the standard error of the process says so, with the files and
   /// the address of the steps, as no caller is there to be told. Each such database keeps a few files open: a test that deletes
@@ -240,17 +247,17 @@ public final class SQLiteDatabase: Sendable {
   ///
   /// **A file that was written over in its place, as by `cp` of a backup, no close can tell.** By what the file itself holds it
   /// cannot be told: an older copy of a database often has the same first page, with the same counters, and the same length. By its
-  /// time neither: another program's SQLite that copies the log into the file changes it as well. So the close writes the log into
-  /// such a file, and a row that the memory of this database alone still had is gone. A program that copies a backup over a
+  /// time neither: another program's SQLite that copies the log into the file changes it as well. So where no call has come upon the damage
+  /// the close writes the log into such a file, and a row that the memory of this database alone still had is gone. A program that copies a backup over a
   /// database ends each program that has it open before.
   ///
   /// **Several closes at once are one**: a call that finds another under way waits for that one, and is given its answer.
   public func close() async -> SQLiteClose { await closing.close() }
 
-  /// Closes the database also where a file of it is lost, and copies and deletes nothing then: what is at its paths stays as it
+  /// Closes the database also where a file of it is lost or a call has met a damaged one, and copies and deletes nothing then: what is at its paths stays as it
   /// is, a log beside its file too, which the next open reads with it. **What only this program had is gone**: the rows in a file
   /// or a log that was deleted, and those in its memory alone. So it is for a database whose rows were saved, by the steps that
-  /// `SQLiteClose.stillOpen` names, or are not wanted, as in a test. Where no file is lost it is what `close()` is.
+  /// `SQLiteClose.stillOpen` names, or are not wanted, as in a test. Where nothing is lost or damaged it is what `close()` is.
   ///
   /// The calls already made run first, and later ones throw `SQLiteError.closed`. Where a `close()` is under way the files are given up
   /// all the same, and both return once the database is closed. It comes too late only for a connection that has looked by itself by
@@ -329,6 +336,10 @@ public final class SQLiteDatabase: Sendable {
   /// It waits among the ordinary writes, so a `write` with the turn `.beforeOrdinaryWritesThatWait` goes before it while it
   /// waits. Cancelled until its turn comes, it throws `CancellationError` and rebuilds nothing. After that it runs to its
   /// end, its wait for another program's lock included, and its caller waits for that: SQLite waits and rebuilds in one call.
+  ///
+  /// Once a call has met a damaged file, as `emptyWriteAheadLog()` says of it, this rebuilds nothing and throws an error of that damage: the
+  /// rebuilt file could not be copied out of the log. Where one meets it while this is under way, the step is `vacuumCheckpoint`, and the
+  /// rebuilt database stands in the log alone.
   @discardableResult
   public func vacuum() async throws -> Bool {
     try await writer.perform { connection in try connection.vacuum() }
@@ -441,17 +452,37 @@ public final class SQLiteDatabase: Sendable {
   /// that is done and synced, and throws where it is not.
   ///
   /// It waits among the ordinary writes, so a `write` with the turn `.beforeOrdinaryWritesThatWait` goes before it until its
-  /// turn comes. Then it waits for the reads under way, and every write waits behind it, those of other connections too;
-  /// reads go on. A read, or another connection's write, that lasts past the `busyTimeout` of the open ends it
-  /// with `SQLiteError.busy`: call again. Cancelled until its turn comes, it throws `CancellationError` and empties
+  /// turn comes. Then it waits for the calls that the readers of this database have begun, a `writeCopy(to:)` too, and copies nothing before. After
+  /// them it waits for the reads and the writes of other connections, and for reads that began meanwhile out of the log. Every write waits behind
+  /// it, once it copies those of other connections too; reads go on. A read, or another connection's write, that lasts past the
+  /// `busyTimeout` of the open in either of the two waits ends it with `SQLiteError.busy`: call again. Cancelled until its turn comes, it throws `CancellationError` and empties
   /// nothing. After that it goes on to its end, its waits included, and its caller waits for that: SQLite waits and copies in
   /// one call.
   ///
-  /// Where a file of the database is lost it copies nothing, cuts nothing and throws `SQLiteError.filesAreLost`: it looks as
-  /// `db.lostFiles()` does, on the writer's thread once its turn has come, right before SQLite is asked. One that is lost while
-  /// SQLite waits for the reads under way is not seen by that look.
+  /// **Where a file of the database is lost, or a call has met a damaged one, it copies nothing, cuts nothing and throws.** For a lost file
+  /// that is `SQLiteError.filesAreLost`. For a damaged one it is `SQLiteError.failed`, whose failure has `isOfDamagedFiles`, the code that was
+  /// met first and the step `emptyWriteAheadLog`. It looks for both as its turn has come, at each try of its waits, which end by it, right
+  /// before SQLite copies, and right before it cuts the log. So only this is left:
+  /// - a file that is lost, or damage that is met, once SQLite has begun to copy: pages of the log are in the file then, and the log is not
+  ///   cut, as the words say;
+  /// - the same after the last look, in the microseconds of the cut itself;
+  /// - a read that begins once the whole log is copied reads the file alone, and is not waited for: the damage that it meets can come after
+  ///   the cut;
+  /// - damage that nothing has read, and damage that another program alone has met, is not known here.
+  ///
+  /// **A call has met a damaged file** where SQLite came upon one in a read, a write, a `writeCopy(to:)` or any other call on this database,
+  /// also where the body caught the error: that the file is malformed (11), is no database (26), or lacks a page of the log or of a copy
+  /// (522). The database remembers it from before that call's read ends until the database is closed, and nothing takes it away. From then on
+  /// SQLite copies the log into the file by itself no more, as it otherwise does after some commits, and no write begins the log anew: the log
+  /// grows with each. `close()` closes nothing and `vacuum()` rebuilds nothing.
+  ///
+  /// The code 267, of a full-text index that does not fit its table, does not count, though `isOfDamagedFiles` is true of it: the file may be
+  /// whole, and a write mends the index. Where a page of the file is damaged under it, SQLite comes upon that by itself. A line of `PRAGMA
+  /// integrity_check` that says the file is damaged is an answer and no error, and may not count either.
   public func emptyWriteAheadLog() async throws {
-    try await writer.perform { connection in try connection.emptyWriteAheadLog() }
+    try await writer.perform { [readers] connection in
+      try connection.emptyWriteAheadLog(after: readers)
+    }
   }
 
   /// The pages this database's writes put into the log since it was opened, those of the writes called before this

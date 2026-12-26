@@ -655,24 +655,42 @@ final class BusyWait {
     return true
   }
 
+  func pausesForALock(afterTries tries: Int32) -> Bool {
+    pausesBeforeNextTry(afterTries: tries) {
+      tellOfAPause()
+      pause($0)
+    }
+  }
+
   func tellsTheNextPause(to listener: LockWaitListener?) { self.listener = listener }
 
-  func tellOfAPause() {
+  private func tellOfAPause() {
     guard let listener else { return }
     self.listener = nil
     listener.itWaits()
   }
 }
 
+/// `context` is the connection, which has the watch for as long as its files are open. SQLite calls both inside the connection's own calls.
+private let toldByTheWatch: @convention(c) (UnsafeMutableRawPointer?, Int32) -> Void = {
+  context, code in
+  guard let context = unsafe context else { return }
+  unsafe Unmanaged<Connection>.fromOpaque(context).takeUnretainedValue().meets(code)
+}
+
+private let askedByTheWatch:
+  @convention(c) (UnsafeMutableRawPointer?, csqlite_lock_of_the_log) -> Int32 = { context, lock in
+    guard let context = unsafe context else { return SQLITE_OK }
+    return unsafe Unmanaged<Connection>.fromOpaque(context).takeUnretainedValue()
+      .answer(toItsRequestFor: lock)
+  }
+
 private let waitForTheLock: @convention(c) (UnsafeMutableRawPointer?, Int32) -> Int32 = {
   box, tries in
   guard let box = unsafe box else { return 0 }
   // the connection holds its BusyWait, and SQLite calls this only inside the connection's own calls
   let wait = unsafe Unmanaged<BusyWait>.fromOpaque(box).takeUnretainedValue()
-  return wait.pausesBeforeNextTry(afterTries: tries) {
-    wait.tellOfAPause()
-    pause($0)
-  } ? 1 : 0
+  return wait.pausesForALock(afterTries: tries) ? 1 : 0
 }
 
 /// SQLite calls it as a run of a statement ends, or is set back before its end, on the thread that has the connection: also for
@@ -729,6 +747,15 @@ struct ReadLimit: Sendable {
   private let busyWait: BusyWait
   /// Of a test alone: nil in every program, which pays for it with the look whether it is.
   private(set) var statementNotes: StatementNotes?
+
+  /// Of the database that this connection is one of, and nil while its open is under way: an open that meets damage is refused.
+  private(set) var damage: DamageMet?
+  /// Given to SQLite's open files by `tellsOfDamage(to:)`, until they are closed.
+  private var watch: UnsafeMutablePointer<csqlite_watch>?
+  /// While `emptyWriteAheadLog(after:)` has SQLite copy and cut the log.
+  private var isEmptyingTheLog = false
+  /// Why SQLite was told to go no further with it.
+  private var refusalToEmptyTheLog: SQLiteError?
 
   static let keptLimit = 128
   private var kept: [ExactText: (parsed: Parsed, lastUse: UInt64)] = [:]
@@ -1822,33 +1849,118 @@ struct ReadLimit: Sendable {
   /// then beside its file, where it is, and the next open there reads both. Every connection looks, as any can be the last. What
   /// is lost in the moment between this look and SQLite's own work is not seen.
   func close() {
-    if (try? lostFiles())?.isEmpty != true { setCopiesLogOnClose(false) }
+    if whyItStaysOpen() != nil { setCopiesLogOnClose(false) }
     for entry in kept.values { unsafe entry.parsed.statement.finalize() }
     kept = [:]
     for statement in ownKept.values { unsafe statement.finalize() }
     ownKept = [:]
     unsafe sqlite3_close_v2(handle)
+    unsafe watch?.deallocate()
+    unsafe watch = nil
+  }
+
+  /// What a close answers where it is not to close the database, and nil where nothing is against it. Damage comes before a lost file: a program
+  /// that meets both writes no copy at first.
+  func whyItStaysOpen() -> SQLiteClose? {
+    if let error = refusalByDamage(at: .close, DamageMet.nothingClosed) {
+      return .stillOpenAsAFileIsDamaged(error)
+    }
+    do throws(SQLiteError) {
+      let lost = try lostFiles()
+      return lost.isEmpty ? nil : .stillOpen(lostFiles: lost)
+    } catch { return .stillOpenAsTheLookFailed(error) }
+  }
+
+  /// For a connection of an open that is through, whose log is open: from here on SQLite tells `damage` of what it finds, and asks this
+  /// connection before it copies the log or lets it begin anew.
+  func tellsOfDamage(to damage: DamageMet) {
+    self.damage = damage
+    let watch = UnsafeMutablePointer<csqlite_watch>.allocate(capacity: 1)
+    unsafe watch.initialize(to: csqlite_watch())
+    unsafe watch.pointee.context = unsafe Unmanaged.passUnretained(self).toOpaque()
+    unsafe watch.pointee.told = unsafe toldByTheWatch
+    unsafe watch.pointee.asked = unsafe askedByTheWatch
+    let code = unsafe csqlite_begin_watching(handle, watch)
+    guard code == SQLITE_OK else {
+      fatalError(
+        "a fault of OneSQLite: SQLite did not give its open files to be watched for damage (code \(code)), wanted SQLITE_OK (0); look at what the SQLite carried answers to SQLITE_CONFIG_LOG, SQLITE_FCNTL_FILE_POINTER and SQLITE_FCNTL_JOURNAL_POINTER, which Sources/CSQLite/watch.c asks"
+      )
+    }
+    unsafe self.watch = unsafe watch
+  }
+
+  /// Said once by the thread of its lane: SQLite's error log names no connection, so what it says on a thread is told to that thread's.
+  func isUsedByThisThreadAlone() { unsafe csqlite_watch_on_this_thread(watch) }
+
+  fileprivate func meets(_ code: Int32) { damage?.note(code) }
+
+  /// The answer to SQLite, which asks inside `csqlite_watch` for each lock that no two connections have at once.
+  ///
+  /// While the log is emptied it asks each time that it gets one or finds it taken: before the copy, right before the cut, and at each try of a
+  /// wait. So damage that a read has met, and a file that is lost, stop it at the next of them. In every other call it copies no log of a
+  /// database that has met damage, as it does by itself after a commit, and lets none begin anew: the writes that follow go behind what the log
+  /// has. SQLite takes the answer for another connection's lock then, and the write goes on.
+  fileprivate func answer(toItsRequestFor lock: csqlite_lock_of_the_log) -> Int32 {
+    if isEmptyingTheLog {
+      if refusalToEmptyTheLog == nil {
+        refusalToEmptyTheLog = whyTheLogIsNotEmptied(
+          lock == csqlite_lock_to_begin_anew ? DamageMet.copiedAndNotCut : DamageMet.nothingCopied)
+      }
+      return refusalToEmptyTheLog == nil ? SQLITE_OK : SQLITE_ABORT
+    }
+    guard lock == csqlite_lock_to_copy || lock == csqlite_lock_to_begin_anew,
+      damage?.extendedCode != nil
+    else { return SQLITE_OK }
+    return SQLITE_BUSY
+  }
+
+  /// Nil where no call has met damage. `what` was not done for it.
+  private func refusalByDamage(at step: SQLiteStep, _ what: String) -> SQLiteError? {
+    guard let code = damage?.extendedCode else { return nil }
+    return .failed(
+      SQLiteFailure(
+        code: code & 0xff, extendedCode: code, message: DamageMet.words(what, by: code), sql: "",
+        step: step, busyTimeout: busyWait.timeout, log: ownLog))
+  }
+
+  /// `whatOfTheLog`: what became of it by then, where damage was met.
+  private func whyTheLogIsNotEmptied(_ whatOfTheLog: String) -> SQLiteError? {
+    if let met = refusalByDamage(at: .emptyWriteAheadLog, whatOfTheLog) { return met }
+    do throws(SQLiteError) {
+      let lost = try lostFiles()
+      return lost.isEmpty ? nil : .filesAreLost(lost, log: ownLog)
+    } catch { return error }
   }
 
   /// In place of `close()` where nobody gave the lost files up. A reader closes in every case. The connection that writes stays open
   /// where a file is lost, or where the system did not say whether one is, with nothing left that could close it: the system keeps a
   /// file that was deleted for as long as a process has it open, and this one can be the last that has it.
   func closeOrStayOpenWithLostFiles() {
-    guard isWriter else { return close() }
-    let lost: String
-    do throws(SQLiteError) {
-      let files = try lostFiles()
-      if files.isEmpty { return close() }
-      lost = "What is lost: \(files.whatWasFound)"
-    } catch { lost = "Whether a file is lost the system did not say: \(error)" }
+    guard isWriter, let why = whyItStaysOpen() else { return close() }
     Self.tellOnStandardError(
-      Self.wordsOfADatabaseLetGo(as: lost, log: ownLog, process: getpid()))
+      Self.wordsOfADatabaseLetGo(as: why, log: ownLog, process: getpid()))
   }
 
   /// What is safe comes before the paths, whose length nothing bounds, as a log can cut the words.
-  static func wordsOfADatabaseLetGo(as lost: String, log: String, process: pid_t) -> String {
+  static func wordsOfADatabaseLetGo(as why: SQLiteClose, log: String, process: pid_t) -> String {
+    let (when, files, what) =
+      switch why {
+      case .stillOpen(let lost):
+        ("while a file of it is lost", "the lost files", "What is lost: \(lost.whatWasFound)")
+      case .stillOpenAsTheLookFailed(let error):
+        (
+          "while a file of it may be lost", "its files",
+          "Whether a file is lost the system did not say: \(error)"
+        )
+      case .stillOpenAsAFileIsDamaged(let error):
+        ("after a call on it had met a damaged file", "its files", "What was met: \(error)")
+      case .closed:
+        fatalError(
+          "a fault of OneSQLite: the words of a database that stays open were asked for one that is closed; look at Connection.whyItStaysOpen()"
+        )
+      }
     let words: Words =
-      "OneSQLite: a SQLiteDatabase was let go, or closed, while a file of it is lost. Nothing was copied or deleted. This program, the process \(process), may be the last to have the rows, and keeps the lost files open until it ends, though no call reaches them any more: do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase) in their order\(pathsOfTheSteps(log: log)). \(lost)"
+      "OneSQLite: a SQLiteDatabase was let go, or closed, \(when). Nothing was copied or deleted. This program, the process \(process), may be the last to have the rows, and keeps \(files) open until it ends, though no call reaches them any more: do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase) in their order\(pathsOfTheSteps(log: log)). \(what)"
     return words.text
   }
 
@@ -2150,6 +2262,7 @@ struct ReadLimit: Sendable {
   }
 
   func vacuum() throws(SQLiteError) -> Bool {
+    if let met = refusalByDamage(at: .vacuum, "the file was not rebuilt") { throw met }
     do throws(SQLiteError) {
       try runOwn("VACUUM")
     } catch {
@@ -2158,6 +2271,7 @@ struct ReadLimit: Sendable {
     do throws(SQLiteError) {
       // PASSIVE: any other kind waits, with every write queued behind it, for a read under way
       let answer = try answerOfOwn("PRAGMA wal_checkpoint(PASSIVE)")
+      if let met = refusalByDamage(at: .vacuumCheckpoint, DamageMet.copiedAndNotCut) { throw met }
       return answer[0] == "0" && answer[1] == answer[2]
     } catch {
       throw Self.naming(.vacuumCheckpoint, in: error)
@@ -2191,9 +2305,11 @@ struct ReadLimit: Sendable {
   /// SQLite refuses the statement under `query_only`, which this connection has where it is a reader's. No statement of a
   /// caller's runs meanwhile, and one that writes is refused in a read by the package itself.
   private func vacuum(into path: String) -> SQLiteFailure? {
-    let reads = UnsafeMutablePointer<csqlite_short_reads>.allocate(capacity: 1)
-    unsafe reads.initialize(to: csqlite_short_reads())
-    defer { unsafe reads.deallocate() }
+    guard let watch = unsafe watch else {
+      fatalError(
+        "a fault of OneSQLite: a copy was asked of a connection whose open is not through; look at SQLiteDatabase.init, which has each connection watched before its lane takes a call"
+      )
+    }
     let pagesAreGone = SQLiteFailure(
       code: SQLITE_IOERR, extendedCode: Self.shortRead,
       message:
@@ -2201,18 +2317,17 @@ struct ReadLimit: Sendable {
       sql: "", step: .writeCopy, busyTimeout: busyWait.timeout, log: ownLog)
     // before the memory is let go: this connection can be the last to have a row in it, and no copy comes of such a file
     do throws(SQLiteError) {
-      if try lacksPagesForACopy() { return pagesAreGone }
+      if try lacksPagesForACopy() {
+        // found by the package, and not by SQLite
+        meets(Self.shortRead)
+        return pagesAreGone
+      }
     } catch {
       return Self.failure(of: error).told(as: .writeCopy, sql: "")
     }
     // a page of zeros that a read before this one met in place of one that is gone would be taken from memory, uncounted
     _ = unsafe sqlite3_db_release_memory(handle)
-    let started = unsafe csqlite_start_counting_short_reads(handle, reads)
-    guard started == SQLITE_OK else {
-      fatalError(
-        "a fault of OneSQLite: SQLite gave no open file of the database for db.writeCopy(to:) (code \(started)), wanted it to count the reads past its end; look at what the SQLite carried answers to SQLITE_FCNTL_FILE_POINTER"
-      )
-    }
+    unsafe watch.pointee.reads_past_the_end = 0
     var failure: SQLiteFailure?
     var lacksPages = false
     do throws(SQLiteError) {
@@ -2225,7 +2340,7 @@ struct ReadLimit: Sendable {
     } catch {
       failure = Self.failure(of: error).told(as: .writeCopy, sql: "")
     }
-    unsafe csqlite_stop_counting_short_reads(reads)
+    let isTooShort = unsafe watch.pointee.reads_past_the_end > 0
     // whether or not there is a copy. No crash where SQLite does not: this program may be the last to have the rows, and the
     // package refuses a statement that writes in a read by itself too
     do throws(SQLiteError) {
@@ -2240,7 +2355,9 @@ struct ReadLimit: Sendable {
     } catch {
       failure = failure ?? Self.failure(of: error).told(as: .writeCopy, sql: "")
     }
-    return unsafe lacksPages || reads.pointee.count > 0 ? pagesAreGone : failure
+    guard lacksPages || isTooShort else { return failure }
+    meets(Self.shortRead)
+    return pagesAreGone
   }
 
   /// Nil where the file is empty, or shorter than its own first page says, as far as SQLite tells it where the log has no write:
@@ -2404,17 +2521,42 @@ struct ReadLimit: Sendable {
   /// SQLite's TRUNCATE holds the write lock while it waits, through the busy handler, for the reads under way: no write
   /// adds to the log meanwhile, and a read that starts once the log is copied reads the file alone, so the wait ends
   /// with the reads that were there. Through the C call, as its PRAGMA tells a log held back in a row, with no error.
-  func emptyWriteAheadLog() throws(SQLiteError) {
-    let lost = try lostFiles()
-    guard lost.isEmpty else { throw .filesAreLost(lost, log: ownLog) }
+  ///
+  /// Where a read holds nothing back SQLite copies first and waits after it. So the calls that `reads` runs now are waited for before: what one of
+  /// them meets is known by then. One that begins later is waited for by SQLite alone, before it cuts the log, where it reads out of the log.
+  func emptyWriteAheadLog(after reads: Lane) throws(SQLiteError) {
     func notEmptied(_ code: Int32, _ message: String) -> SQLiteFailure {
       SQLiteFailure(
         code: code & 0xff, extendedCode: code, message: message, sql: "", step: .emptyWriteAheadLog,
         busyTimeout: busyWait.timeout, log: ownLog)
     }
+    let begun = reads.callsUnderWay
+    var tries: Int32 = 0
+    while true {
+      // asked before the look, so that what the last of them met is seen by it
+      let haveEnded = !reads.stillRuns(anyOf: begun)
+      if let refused = whyTheLogIsNotEmptied(DamageMet.nothingCopied) { throw refused }
+      if haveEnded { break }
+      guard busyWait.pausesForALock(afterTries: tries) else {
+        throw .busy(notEmptied(SQLITE_BUSY, Self.whatHeldTheLog(through: busyWait.timeout)))
+      }
+      tries += 1
+    }
+    isEmptyingTheLog = true
+    defer {
+      isEmptyingTheLog = false
+      refusalToEmptyTheLog = nil
+    }
     var frames: Int32 = 0
     let code = unsafe sqlite3_wal_checkpoint_v2(
       handle, "main", SQLITE_CHECKPOINT_TRUNCATE, &frames, nil)
+    // the second where SQLite met the damage itself as it copied
+    if code != SQLITE_OK,
+      let refused = refusalToEmptyTheLog
+        ?? refusalByDamage(at: .emptyWriteAheadLog, DamageMet.copiedAndNotCut)
+    {
+      throw refused
+    }
     if code & 0xff == SQLITE_BUSY {
       // -1 where the lock of a checkpoint itself was taken, the one lock SQLite does not wait for
       let holder =

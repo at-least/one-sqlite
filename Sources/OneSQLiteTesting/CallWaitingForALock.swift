@@ -13,8 +13,8 @@ import OneSQLite
 ///
 /// What waits for what:
 /// - `write`, `writeWithoutForeignKeys`, `vacuum` and `emptyWriteAheadLog` wait for a write of another connection.
-/// - An `emptyWriteAheadLog` waits for reads of what is in the log too, those of the same `SQLiteDatabase` among them: one `db.read`
-///   whose body is held is enough for it, after a write.
+/// - An `emptyWriteAheadLog` waits for each read of the same `SQLiteDatabase` that has begun: one `db.read` whose body is held is enough for
+///   it. It waits for the reads of other connections too, of what is in the log.
 /// - `read` and `writeCopy(to:)` wait in one case, where another program is reading the log of a killed one anew, and holds its
 ///   locks for that. No write makes a read wait.
 ///
@@ -57,7 +57,7 @@ public func callWaitingForALock<T: Sendable>(
   for await _ in calls {
     throw SQLiteTestingError(
       description:
-        "the call given to callWaitingForALock ended, and no call of a SQLiteDatabase seen in it waited for a lock: have another connection hold the lock before, and until this has returned (for an emptyWriteAheadLog() a read begun after a write does so too, one of the same database; no write makes a read wait), and open the database with a busyTimeout above zero, which db.busyTimeout reads. Not seen is the wait of a call made by Task.detached, or by a task that began before, as one that serves a queue of the program's own, nor of one that still runs as the call given ends, so await each inside it, nor that of an open. \(end)"
+        "the call given to callWaitingForALock ended, and no call of a SQLiteDatabase seen in it waited for a lock: have another connection hold the lock before, and until this has returned (for an emptyWriteAheadLog() a read of the same database that has begun does so too; no write makes a read wait), and open the database with a busyTimeout above zero, which db.busyTimeout reads. Not seen is the wait of a call made by Task.detached, or by a task that began before, as one that serves a queue of the program's own, nor of one that still runs as the call given ends, so await each inside it, nor that of an open. \(end)"
     )
   }
   throw SQLiteTestingError(

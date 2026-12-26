@@ -169,7 +169,7 @@ import Testing
       defer { held.release() }
       let waiting = try await callWaitingForALock { try await db.write { _ in } }
       let words =
-        "the call given to callWaitingForALock ended, and no call of a SQLiteDatabase seen in it waited for a lock: have another connection hold the lock before, and until this has returned (for an emptyWriteAheadLog() a read begun after a write does so too, one of the same database; no write makes a read wait), and open the database with a busyTimeout above zero, which db.busyTimeout reads. Not seen is the wait of a call made by Task.detached, or by a task that began before, as one that serves a queue of the program's own, nor of one that still runs as the call given ends, so await each inside it, nor that of an open. "
+        "the call given to callWaitingForALock ended, and no call of a SQLiteDatabase seen in it waited for a lock: have another connection hold the lock before, and until this has returned (for an emptyWriteAheadLog() a read of the same database that has begun does so too; no write makes a read wait), and open the database with a busyTimeout above zero, which db.busyTimeout reads. Not seen is the wait of a call made by Task.detached, or by a task that began before, as one that serves a queue of the program's own, nor of one that still runs as the call given ends, so await each inside it, nor that of an open. "
       #expect(
         try await description(ofTheRefusalOf: { try await db.read { _ in } })
           == words + "It returned")

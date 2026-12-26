@@ -19,9 +19,11 @@ final class Lane: Sendable {
     var isClosed = false
     /// Set where a caller said so, and never taken back: otherwise the connection that writes stays open where a file is lost.
     var givesUpLostFiles = false
-    var callsUnderWay = 0
+    /// The number of each call that a thread runs now, by the order in which the threads took them: no more than there are threads.
+    var callsUnderWay: Set<UInt64> = []
+    var callsTaken: UInt64 = 0
     var hasNoCall: Bool {
-      callsUnderWay == 0 && ordinaryJobs.isEmpty && jobsBeforeOrdinary.isEmpty
+      callsUnderWay.isEmpty && ordinaryJobs.isEmpty && jobsBeforeOrdinary.isEmpty
     }
     var awaitingTheEndOfTheCalls: [CheckedContinuation<Void, Never>] = []
     var openConnections: Int
@@ -89,6 +91,13 @@ final class Lane: Sendable {
   /// For a test that makes an order happen: how many calls wait for a thread now, and whether what is lost is given up.
   var stateNow: (callsThatWait: Int, givesUpLostFiles: Bool) {
     queue.withLock { ($0.ordinaryJobs.count + $0.jobsBeforeOrdinary.count, $0.givesUpLostFiles) }
+  }
+
+  /// The calls that run now, by their numbers, for `stillRuns(anyOf:)`: not those that wait for a thread.
+  var callsUnderWay: Set<UInt64> { queue.withLock { $0.callsUnderWay } }
+
+  func stillRuns(anyOf calls: Set<UInt64>) -> Bool {
+    queue.withLock { !$0.callsUnderWay.isDisjoint(with: calls) }
   }
 
   /// Returns once every call taken has ended. After `stopTakingCalls()` none is taken any more, so none runs then.
@@ -210,26 +219,28 @@ final class Lane: Sendable {
   }
 
   private enum Next {
-    case job(@Sendable (Connection) -> Void)
+    case job(@Sendable (Connection) -> Void, number: UInt64)
     case nothing
     case closed(givesUpLostFiles: Bool)
   }
 
   /// Called by a thread that `ready` has woken once, for the first of what it does here.
   private func serve(_ connection: Connection) {
+    connection.isUsedByThisThreadAlone()
     while true {
       let next: Next = queue.withLock {
         if let job = $0.jobsBeforeOrdinary.takeFirst() ?? $0.ordinaryJobs.takeFirst() {
-          $0.callsUnderWay += 1
-          return .job(job)
+          $0.callsTaken += 1
+          $0.callsUnderWay.insert($0.callsTaken)
+          return .job(job, number: $0.callsTaken)
         }
         return $0.isClosed ? .closed(givesUpLostFiles: $0.givesUpLostFiles) : .nothing
       }
       switch next {
-      case .job(let run):
+      case .job(let run, let number):
         run(connection)
         let waiting = queue.withLock { state in
-          state.callsUnderWay -= 1
+          state.callsUnderWay.remove(number)
           guard state.hasNoCall else { return [CheckedContinuation<Void, Never>]() }
           defer { state.awaitingTheEndOfTheCalls = [] }
           return state.awaitingTheEndOfTheCalls

@@ -139,7 +139,7 @@ import Testing
       #expect(acts.now == 1, "the write was committed as the pages were counted")
       latch.release()
       try await write.value
-      try await db.closeWithEveryFileThere()
+      await db.closeGivingUpLostFiles()
     }
   }
 

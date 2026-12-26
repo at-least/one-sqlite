@@ -1237,7 +1237,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
       }
       #expect(stillThere == [1], "the program has the row in the memory of its writer")
       #expect(try await program.lostFiles().isEmpty)
-      try await second.closeWithEveryFileThere()
+      await second.closeGivingUpLostFiles()
       try await program.closeWithEveryFileThere()
     }
   }
@@ -1787,7 +1787,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
         let integrity = try? await db.write { tx -> [String] in
           try tx.rows("PRAGMA integrity_check").map { try $0["integrity_check"] }
         }
-        try await db.closeWithEveryFileThere()
+        await db.closeGivingUpLostFiles()
         return (rows, integrity)
       }
       let every = [Int64](301...700)

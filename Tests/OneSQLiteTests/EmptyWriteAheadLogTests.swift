@@ -125,8 +125,11 @@ import Testing
   @Test func aLogAnotherConnectionIsCopyingIsToldSoAtOnce() async throws {
     try await withScratch { folder in
       let db = try await databaseHoldingTheText(folder, busyTimeout: longerThanPatience)
+      // of another database, as a read of this one is waited for before SQLite is asked
+      let holding = try SQLiteDatabase(
+        path: folder.appending(path: "test.db").path, file: .mustExist)
       let reading = Latch()
-      let read = Task { try await db.read { _ in try reading.hold() } }
+      let read = Task { try await holding.read { _ in try reading.hold() } }
       try await reading.waitEntered()
       try await db.write { tx in try tx.execute(Self.removing) }
       let copying = Latch()
@@ -166,6 +169,7 @@ import Testing
       try await db.emptyWriteAheadLog()
       #expect(
         try filesHolding(textToForget, ofDatabaseAt: folder.appending(path: "test.db").path) == [])
+      try await holding.closeWithEveryFileThere()
       try await db.closeWithEveryFileThere()
     }
   }
@@ -175,8 +179,10 @@ import Testing
   @Test func aReadThatStartsOnceTheLogIsCopiedIsNotWaitedFor() async throws {
     try await withScratch { folder in
       let db = try await freshDatabase(folder, readers: 2, busyTimeout: longerThanPatience)
+      let holding = try SQLiteDatabase(
+        path: folder.appending(path: "test.db").path, file: .mustExist)
       let reading = Latch()
-      let read = Task { try await db.read { _ in try reading.hold() } }
+      let read = Task { try await holding.read { _ in try reading.hold() } }
       try await reading.waitEntered()
       let other = try unsafe otherConnection(
         folder.appending(path: "test.db").path, flags: SQLITE_OPEN_READWRITE,
@@ -190,7 +196,10 @@ import Testing
           let code = unsafe sqlite3_wal_checkpoint_v2(
             other, "main", SQLITE_CHECKPOINT_NOOP, &frames, &copied)
           return code == SQLITE_OK && frames > 0 && copied == frames
-        }, awaiting: "emptyWriteAheadLog() to copy the whole log while a read is under way")
+        },
+        awaiting:
+          "emptyWriteAheadLog() to copy the whole log while a read of another database is under way"
+      )
       let readingLater = Latch()
       let laterRead = Task { try await db.read { _ in try readingLater.hold() } }
       try await readingLater.waitEntered()
@@ -201,6 +210,7 @@ import Testing
 
       readingLater.release()
       try await laterRead.value
+      try await holding.closeWithEveryFileThere()
       try await db.closeWithEveryFileThere()
     }
   }

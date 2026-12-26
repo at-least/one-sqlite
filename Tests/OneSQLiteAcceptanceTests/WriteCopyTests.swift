@@ -264,7 +264,12 @@ private enum Cut: String, CaseIterable, CustomTestStringConvertible {
         try await db.writeCopy(to: copy)
       }
       #expect(try await rows(ofDatabaseAt: copy) == [1, 2, 3])
-      try await db.closeWithEveryFileThere()
+      // a read has met the file empty, and nothing says what became of it since
+      guard case .stillOpenAsAFileIsDamaged = await db.close() else {
+        Issue.record("the database closed, a read of which had met damage")
+        return
+      }
+      await db.closeGivingUpLostFiles()
     }
   }
 
@@ -308,7 +313,7 @@ private enum Cut: String, CaseIterable, CustomTestStringConvertible {
           return
         }
       }
-      try await again.closeWithEveryFileThere()
+      await again.closeGivingUpLostFiles()
     }
   }
 
@@ -359,7 +364,7 @@ private enum Cut: String, CaseIterable, CustomTestStringConvertible {
       #expect(failure.message == "database disk image is malformed")
       #expect(failure.step == .writeCopy)
       #expect(filesOf(copy) == [])
-      try await damaged.closeWithEveryFileThere()
+      await damaged.closeGivingUpLostFiles()
     }
   }
 

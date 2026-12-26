@@ -30,16 +30,13 @@ actor Closing {
     writer.stopTakingCalls()
     readers.stopTakingCalls()
     await readers.callsHaveEnded()
-    let looked = await writer.afterTheCalls { connection in
-      Result { () throws(SQLiteError) in try connection.lostFiles() }
-    }
+    let looked = await writer.afterTheCalls { $0.whyItStaysOpen() }
     // no `await` between this look at `givesUpLostFiles` and the end: a call that gives the files up comes before it, and is heeded, or
     // after the database takes calls again, and begins a close of its own
     if !givesUpLostFiles {
       switch looked {
-      case .success([]): break
-      case .success(let lost): return leaveOpen(.stillOpen(lostFiles: lost))
-      case .failure(let error): return leaveOpen(.stillOpenAsTheLookFailed(error))
+      case .some(nil): break
+      case .some(let answer?): return leaveOpen(answer)
       case nil:
         fatalError(
           "a fault of OneSQLite: a close found the lane of the writer closed, wanted it open; look at Closing, which alone closes it before the database is let go"

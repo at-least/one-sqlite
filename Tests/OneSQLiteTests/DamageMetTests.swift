@@ -1,0 +1,465 @@
+import CSQLite
+import Foundation
+import OneSQLiteTesting
+import TestSupport
+import Testing
+
+@testable import OneSQLite
+
+/// A file that was cut or written over in its place is no lost file to `db.lostFiles()`: only a call that reads it meets the damage. The log
+/// beside it can be the last place where rows are, so once a call has met damage the database neither copies it nor cuts it.
+@Suite(.timeLimit(.minutes(testLimitInMinutes))) struct DamageMetTests {
+  private static let count: SQL = "SELECT sum(length(\"body\")) FROM \"n\""
+
+  /// 300 rows in the file, on many pages, and one more in the log alone. No connection has read a page of a row, but the writer.
+  private static func database(
+    _ folder: URL, busyTimeout: Duration = longerThanPatience
+  ) async throws -> (SQLiteDatabase, path: String) {
+    let db = try SQLiteDatabase(
+      path: folder.appending(path: "test.db").path, file: .mustBeNew, busyTimeout: busyTimeout)
+    try await db.write { tx in
+      try tx.execute("CREATE TABLE \"n\" (\"id\" INTEGER PRIMARY KEY, \"body\" TEXT) STRICT")
+      for _ in 0..<300 {
+        try tx.execute(
+          "INSERT INTO \"n\" (\"body\") VALUES (\(String(repeating: "n", count: 900)))")
+      }
+    }
+    try await db.emptyWriteAheadLog()
+    try await db.write { tx in try tx.execute("INSERT INTO \"n\" (\"body\") VALUES ('last')") }
+    return (db, try realPath(folder) + "/test.db")
+  }
+
+  private static func atThePath(_ path: String) -> [Data?] {
+    ["", "-wal"].map { FileManager.default.contents(atPath: path + $0) }
+  }
+
+  /// By its last ten pages, which leaves it bytes: `db.lostFiles()` says nothing of it. Of a file that is much shorter than the database SQLite
+  /// itself refuses to copy the log into it.
+  private static func cut(_ path: String) throws {
+    var found = stat()
+    try #require(unsafe stat(path, &found) == 0)
+    try #require(unsafe truncate(path, found.st_size - 10 * 4096) == 0)
+  }
+
+  /// Its failure is one of a damaged file, by the values that a program goes by and by the words.
+  private static func isOfADamagedFile(_ error: (any Error)?, at step: SQLiteStep) -> Bool {
+    guard case .failed(let failure) = error as? SQLiteError else { return false }
+    return failure.step == step && failure.isOfDamagedFiles && failure.extendedCode != 267
+      && error.map { "\($0)" }?.contains("met a damaged file") == true
+      && (error as? SQLiteError)?.openAgain == .notBeforeTheSteps
+      && (error as? SQLiteError)?.addressOfTheSteps
+        == "https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database"
+  }
+
+  private static func readMeetsTheDamage(of db: SQLiteDatabase) async throws {
+    do {
+      try await db.read { tx in _ = try tx.oneValue(count) as Int64 }
+    } catch SQLiteError.failed(let failure) where failure.isOfDamagedFiles {
+      return
+    }
+    throw TestSupportFailure("the read of a cut file threw no error of a damaged one")
+  }
+
+  private static func isEmptied(_ db: SQLiteDatabase) async -> (any Error)? {
+    do {
+      try await db.emptyWriteAheadLog()
+      return nil
+    } catch { return error }
+  }
+
+  @Test func aReadUnderWayThatFailsAfterTheEmptyingWasCalledKeepsTheLogOutOfTheFile() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await Self.database(folder)
+      let reading = Latch()
+      let read = Task {
+        try await db.read { tx in
+          try reading.hold()
+          _ = try tx.oneValue(Self.count) as Int64
+        }
+      }
+      try await reading.waitEntered()
+      try Self.cut(path)
+      let there = Self.atThePath(path)
+      let emptying = try await callWaitingForALock { try await db.emptyWriteAheadLog() }
+      reading.release()
+      await #expect(throws: SQLiteError.self) { try await read.value }
+      let refused = await #expect(throws: SQLiteError.self) { try await emptying.value }
+      #expect(
+        Self.isOfADamagedFile(refused, at: .emptyWriteAheadLog), "\(String(describing: refused))")
+      #expect(Self.atThePath(path) == there)
+      #expect(try await db.lostFiles() == [], "nothing else tells of it")
+      await db.closeGivingUpLostFiles()
+      #expect(Self.atThePath(path) == there)
+    }
+  }
+
+  @Test func aReadThatFailsWhileTheEmptyingWaitsForItsTurnKeepsTheLogOutOfTheFile() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await Self.database(folder)
+      let writing = Latch()
+      async let written: Void = db.write { _ in try writing.hold() }
+      try await writing.waitEntered()
+      async let refused = Self.isEmptied(db)
+      try await until(
+        { db.writer.stateNow.callsThatWait == 1 },
+        awaiting: "emptyWriteAheadLog() to wait behind the write")
+      try Self.cut(path)
+      let there = Self.atThePath(path)
+      try await Self.readMeetsTheDamage(of: db)
+      writing.release()
+      try await written
+      #expect(Self.isOfADamagedFile(await refused, at: .emptyWriteAheadLog))
+      #expect(Self.atThePath(path) == there)
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  /// SQLite waits for the write lock, and the wait of the call would last longer than the test: the mark ends it, and the other connection
+  /// holds its lock still.
+  @Test func aReadThatFailsWhileSQLiteWaitsForAnotherConnectionsLockEndsTheWait() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await Self.database(folder)
+      let other = try unsafe otherConnection(
+        path, flags: SQLITE_OPEN_READWRITE, running: "BEGIN IMMEDIATE")
+      defer { unsafe sqlite3_close_v2(other) }
+      let emptying = try await callWaitingForALock { try await db.emptyWriteAheadLog() }
+      try Self.cut(path)
+      let there = Self.atThePath(path)
+      try await Self.readMeetsTheDamage(of: db)
+      let refused = await #expect(throws: SQLiteError.self) { try await emptying.value }
+      #expect(
+        Self.isOfADamagedFile(refused, at: .emptyWriteAheadLog), "\(String(describing: refused))")
+      #expect(Self.atThePath(path) == there)
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  /// The other connection reads what is newest, so SQLite copies the log at once and waits for that read alone before it cuts the log.
+  @Test func aReadThatFailsOnceTheLogIsCopiedKeepsItFromBeingCut() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await Self.database(folder)
+      let other = try unsafe otherConnection(
+        path, flags: SQLITE_OPEN_READWRITE, running: "BEGIN; SELECT count(*) FROM \"n\"")
+      defer { unsafe sqlite3_close_v2(other) }
+      let log = Self.atThePath(path)[1]
+      let emptying = try await callWaitingForALock { try await db.emptyWriteAheadLog() }
+      try Self.cut(path)
+      try await Self.readMeetsTheDamage(of: db)
+      let refused = await #expect(throws: SQLiteError.self) { try await emptying.value }
+      #expect(
+        Self.isOfADamagedFile(refused, at: .emptyWriteAheadLog), "\(String(describing: refused))")
+      #expect(
+        refused?.description.contains("the log may have been copied into the file before that")
+          == true)
+      #expect(Self.atThePath(path)[1] == log)
+      await db.closeGivingUpLostFiles()
+      #expect(Self.atThePath(path)[1] == log)
+    }
+  }
+
+  @Test func aFileThatIsLostWhileSQLiteWaitsForAnotherConnectionsLockEndsTheWait() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await Self.database(folder)
+      let other = try unsafe otherConnection(
+        path, flags: SQLITE_OPEN_READWRITE, running: "BEGIN IMMEDIATE")
+      defer { unsafe sqlite3_close_v2(other) }
+      let emptying = try await callWaitingForALock { try await db.emptyWriteAheadLog() }
+      try #require(unsafe truncate(path, 0) == 0)
+      let there = Self.atThePath(path)
+      await #expect(
+        throws: SQLiteError.filesAreLost(
+          [SQLiteLostFile(path: path, loss: .emptied)], log: path + "-wal")
+      ) { try await emptying.value }
+      #expect(Self.atThePath(path) == there)
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  @Test func readsUnderWayOfWhichNoneFailsAreWaitedForAndTheLogIsEmptied() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await Self.database(folder)
+      let readings = (0..<db.readerCount).map { _ in Latch() }
+      let reads = readings.map { reading in
+        Task {
+          try await db.read { tx in
+            try reading.hold()
+            return try tx.oneValue(Self.count) as Int64
+          }
+        }
+      }
+      for reading in readings { try await reading.waitEntered() }
+      let there = Self.atThePath(path)
+      let emptying = try await callWaitingForALock { try await db.emptyWriteAheadLog() }
+      #expect(Self.atThePath(path) == there, "nothing is copied before the reads have ended")
+      for reading in readings { reading.release() }
+      for read in reads { #expect(try await read.value == 270_004) }
+      try await emptying.value
+      #expect(Self.atThePath(path)[1] == Data())
+      try await db.closeWithEveryFileThere()
+    }
+  }
+
+  @Test func aReadUnderWayThatFailsAfterACloseWasCalledKeepsTheDatabaseOpen() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await Self.database(folder)
+      let reading = Latch()
+      let read = Task {
+        try await db.read { tx in
+          try reading.hold()
+          _ = try tx.oneValue(Self.count) as Int64
+        }
+      }
+      try await reading.waitEntered()
+      try Self.cut(path)
+      let there = Self.atThePath(path)
+      async let met = db.close()
+      try await untilCloseBegan(refusing: { try await db.read { _ in } })
+      reading.release()
+      await #expect(throws: SQLiteError.self) { try await read.value }
+      for answer in [await met, await db.close()] {
+        guard case .stillOpenAsAFileIsDamaged(let error) = answer else {
+          Issue.record("the close answered \(answer)")
+          continue
+        }
+        #expect(Self.isOfADamagedFile(error, at: .close), "\(error)")
+      }
+      #expect(Self.atThePath(path) == there)
+      #expect(try await db.read { tx in try tx.oneValue("SELECT 1") as Int64 } == 1)
+      await db.closeGivingUpLostFiles()
+      #expect(Self.atThePath(path) == there)
+      #expect(try openPaths().count { $0.contains(folder.lastPathComponent) } == 0)
+    }
+  }
+
+  @Test func aWriteThatMetDamageKeepsTheDatabaseOpenToo() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await Self.database(folder)
+      try await db.closeWithEveryFileThere()
+      let anew = try SQLiteDatabase(path: path, file: .mustExist)
+      try Self.cut(path)
+      let there = Self.atThePath(path)
+      await #expect(throws: SQLiteError.self) {
+        try await anew.write { tx in try tx.execute("UPDATE \"n\" SET \"body\" = 'x'") }
+      }
+      guard case .stillOpenAsAFileIsDamaged = await anew.close() else {
+        Issue.record("the database closed")
+        return
+      }
+      #expect(Self.atThePath(path)[0] == there[0])
+      await anew.closeGivingUpLostFiles()
+      #expect(Self.atThePath(path)[0] == there[0])
+    }
+  }
+
+  /// `writeCopy(to:)` finds by its own count that pages are gone, where SQLite reads zeros and says nothing.
+  @Test func aCopyThatMetDamageKeepsTheDatabaseOpenToo() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await Self.database(folder)
+      try Self.cut(path)
+      let there = Self.atThePath(path)
+      await #expect(throws: SQLiteError.self) {
+        try await db.writeCopy(to: folder.appending(path: "copy.db").path)
+      }
+      guard case .stillOpenAsAFileIsDamaged = await db.close() else {
+        Issue.record("the database closed")
+        return
+      }
+      #expect(Self.atThePath(path) == there)
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  /// SQLite copies the log by itself after a commit once it has 1000 pages, which one write here has many times.
+  @Test func aCommitCopiesNoLogOnceDamageWasMetAndIsCommittedAllTheSame() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await Self.database(folder)
+      try Self.cut(path)
+      let there = Self.atThePath(path)
+      try await Self.readMeetsTheDamage(of: db)
+      for _ in 0..<2 {
+        try await db.write { tx in
+          try tx.execute("CREATE TABLE IF NOT EXISTS \"big\" (\"body\" BLOB) STRICT")
+          try tx.execute("INSERT INTO \"big\" (\"body\") VALUES (zeroblob(6000000))")
+        }
+      }
+      let after = Self.atThePath(path)
+      #expect(after[0] == there[0])
+      let (log, before) = (try #require(after[1]), try #require(there[1]))
+      #expect(log.count > 2000 * 4096)
+      #expect(log.prefix(before.count) == before)
+      let written: Int64 = try await db.write { tx in
+        try tx.oneValue("SELECT count(*) FROM \"big\"")
+      }
+      #expect(written == 2)
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  /// Once the whole log is in the file, a write begins it anew and writes over its first frames.
+  @Test func theLogDoesNotBeginAnewOnceDamageWasMet() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await Self.database(folder)
+      let other = try unsafe otherConnection(
+        path, flags: SQLITE_OPEN_READWRITE,
+        running: "SELECT count(*) FROM \"n\"; PRAGMA wal_checkpoint(PASSIVE)")
+      unsafe sqlite3_close_v2(other)
+      try Self.cut(path)
+      let before = try #require(Self.atThePath(path)[1])
+      try #require(before.count > 0)
+      try await Self.readMeetsTheDamage(of: db)
+      try await db.write { tx in try tx.execute("CREATE TABLE \"later\" (\"x\" INTEGER) STRICT") }
+      let after = try #require(Self.atThePath(path)[1])
+      #expect(after.count > before.count)
+      #expect(after.prefix(before.count) == before)
+      #expect(
+        try await db.read { tx in try tx.oneValue("SELECT count(*) FROM \"later\"") as Int64 } == 0)
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  @Test func aVacuumRebuildsNothingOnceDamageWasMet() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await Self.database(folder)
+      try Self.cut(path)
+      let there = Self.atThePath(path)
+      try await Self.readMeetsTheDamage(of: db)
+      let refused = await #expect(throws: SQLiteError.self) { try await db.vacuum() }
+      #expect(Self.isOfADamagedFile(refused, at: .vacuum), "\(String(describing: refused))")
+      #expect(Self.atThePath(path) == there)
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  /// The file is whole, and one write mends the index: the program goes on, empties the log and closes.
+  @Test func aFullTextIndexThatDoesNotFitItsTableHoldsUpNeitherTheEmptyingNorTheClose()
+    async throws
+  {
+    try await withScratch { folder in
+      let (db, path) = try await Self.database(folder)
+      try await db.write { tx in
+        try tx.execute(
+          "CREATE VIRTUAL TABLE \"f\" USING fts5(\"body\", content='n', content_rowid='id')")
+        try tx.execute("INSERT INTO \"f\" (\"f\") VALUES ('rebuild')")
+        try tx.execute("DELETE FROM \"n\" WHERE \"id\" = 1")
+      }
+      let met = await #expect(throws: SQLiteError.self) {
+        try await db.write { tx in
+          try tx.execute("INSERT INTO \"f\" (\"f\", \"rank\") VALUES ('integrity-check', 1)")
+        }
+      }
+      guard case .failed(let failure) = met else {
+        Issue.record("the check of the index threw \(String(describing: met))")
+        return
+      }
+      #expect(failure.extendedCode == 267)
+      try await db.emptyWriteAheadLog()
+      try await db.write { tx in
+        try tx.execute("INSERT INTO \"f\" (\"f\") VALUES ('rebuild')")
+        try tx.execute("INSERT INTO \"f\" (\"f\", \"rank\") VALUES ('integrity-check', 1)")
+      }
+      try await db.emptyWriteAheadLog()
+      #expect(Self.atThePath(path)[1] == Data())
+      #expect(await db.close() == .closed)
+    }
+  }
+
+  enum Damage: CaseIterable {
+    case pagesOfTheFile, theFirstPage, aPageOfTheLog, theFirstPageInTheLog
+  }
+
+  /// SQLite lets go of the log inside the very call that fails, but for the first of these: a look right after that would find no mark, were it set
+  /// once the call had returned.
+  @Test(arguments: Damage.allCases)
+  func theDamageIsKnownBeforeTheReadThatMetItLetsGoOfTheLog(_ damage: Damage) async throws {
+    try await withScratch { folder in
+      try requireVFSByFileName()
+      let path = folder.appending(path: VFSByFileName.actedOnBeforeEachEndOfARead).path
+      let db = try SQLiteDatabase(
+        path: path, file: .mustBeNew, readers: 1, busyTimeout: longerThanPatience)
+      try await db.write { tx in
+        try tx.execute("CREATE TABLE \"n\" (\"id\" INTEGER PRIMARY KEY, \"body\" TEXT) STRICT")
+        for _ in 0..<300 {
+          try tx.execute(
+            "INSERT INTO \"n\" (\"body\") VALUES (\(String(repeating: "n", count: 900)))")
+        }
+      }
+      try await db.emptyWriteAheadLog()
+      let found = await db.writer.afterTheCalls { $0.damage }
+      let its = try #require(found ?? nil)
+      let wanted: Int32
+      var file: Int32?
+      switch damage {
+      case .pagesOfTheFile:
+        try Self.cut(path)
+        wanted = 11
+      case .theFirstPage:
+        // closed once the database is, as a close drops the locks of this process on the file
+        let opened = unsafe open(path, O_WRONLY)
+        try #require(unsafe pwrite(opened, [UInt8](repeating: 1, count: 100), 100, 0) == 100)
+        file = opened
+        wanted = 26
+      case .aPageOfTheLog, .theFirstPageInTheLog:
+        try await db.write { tx in
+          if damage == .aPageOfTheLog {
+            try tx.execute("UPDATE \"n\" SET \"body\" = 'x' WHERE \"id\" = 300")
+          } else {
+            try tx.execute("CREATE TABLE \"o\" (\"x\" INTEGER) STRICT")
+          }
+        }
+        try #require(unsafe truncate(path + "-wal", damage == .aPageOfTheLog ? 100 : 32) == 0)
+        wanted = 522
+      }
+      let known = Events()
+      VFSByFileName.once(in: folder) {
+        known.add(its.extendedCode == nil ? "no damage is known" : "it is known")
+        return SQLITE_OK
+      }
+      let met = await #expect(throws: SQLiteError.self) {
+        try await db.read { tx in _ = try tx.oneValue(Self.count) as Int64 }
+      }
+      guard case .failed(let failure) = met else {
+        Issue.record("the read threw \(String(describing: met))")
+        return
+      }
+      #expect(failure.extendedCode == wanted)
+      #expect(its.extendedCode == wanted)
+      #expect(known.list.last == "it is known", "at each end of a read: \(known.list)")
+      await db.closeGivingUpLostFiles()
+      if let file { close(file) }
+    }
+  }
+
+  // iOS starts no other program.
+  #if !os(iOS)
+    /// In a process of its own, for its standard error.
+    @Test func aDatabaseThatIsLetGoAfterDamageWasMetStaysOpenAndSaysSo() async throws {
+      let ended = try await #require(
+        processExitsWith: .success, observing: [\.standardErrorContent]
+      ) {
+        try await withScratch { folder in
+          let (db, path) = try await Self.database(folder)
+          try Self.cut(path)
+          let there = Self.atThePath(path)
+          try await Self.readMeetsTheDamage(of: db)
+          // as the end of a SQLiteDatabase closes the two, and waited for
+          await db.readers.closeAndWait()
+          await db.writer.closeAndWait()
+          let open = try openPaths().count {
+            $0.contains(folder.lastPathComponent + "/test.db-wal")
+          }
+          try #require(open == 1, "the writer has it open")
+          try #require(Self.atThePath(path) == there)
+        }
+      }
+      let line = String(decoding: ended.standardErrorContent, as: UTF8.self)
+      #expect(
+        line.contains(
+          "OneSQLite: a SQLiteDatabase was let go, or closed, after a call on it had met a damaged file. Nothing was copied or deleted."
+        ), "\(line)")
+      #expect(
+        line.contains(
+          "What was met: SQLite failed (11): nothing was closed, copied or deleted, as a call on this database has met a damaged file"
+        ), "\(line)")
+    }
+  #endif
+}

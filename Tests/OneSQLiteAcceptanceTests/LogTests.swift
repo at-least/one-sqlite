@@ -198,7 +198,8 @@ extension FileTests {
     }
   }
 
-  /// The read has the newest rows, so the log is copied at once and only its cut waits.
+  /// The read has the newest rows, by which SQLite alone would copy the log at once and wait with the cut. What the read meets decides whether
+  /// the log may be copied at all.
   @Test(.timeLimit(.minutes(testLimitInMinutes)))
   func emptyingTheLogWaitsForAReadUnderWayAndTheNextWriteWaitsForItWhileReadsGoOn() async throws {
     try await withScratch { folder in
@@ -215,8 +216,8 @@ extension FileTests {
       let emptying = try await callWaitingForALock { try await db.emptyWriteAheadLog() }
       #expect(
         try filesHolding("copied-by-now", ofDatabaseAt: folder.appending(path: "test.db").path)
-          .contains("test.db"),
-        "emptyWriteAheadLog() waits for the read and has not copied the log into test.db before")
+          == ["test.db-wal"],
+        "emptyWriteAheadLog() waits for the read before it copies the log into test.db")
       let logPath = folder.appending(path: "test.db-wal")
       let logAtTheWrite = Task {
         try await db.write { tx in

@@ -60,7 +60,7 @@ import Testing
         #expect(
           refused?.description.contains(
             "#read-the-rows-out-of-a-damaged-file; the path they call F is ") == true)
-        try await damaged.closeWithEveryFileThere()
+        await damaged.closeGivingUpLostFiles()
 
         let statements = folder.appending(path: "recovered.sql")
         let said = try await sqlite3(reading(folder), ".recover")

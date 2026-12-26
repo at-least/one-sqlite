@@ -854,7 +854,7 @@ private func notADatabase(_ file: String) -> String {
       try log.write(to: URL(filePath: path + "-wal"))
       let cut = try SQLiteDatabase(path: path, file: .mustExist)
       let refused = await #expect(throws: SQLiteError.self) { _ = try await rowCountOfT(in: cut) }
-      try await cut.closeWithEveryFileThere()
+      await cut.closeGivingUpLostFiles()
       guard case .failed(let failure) = refused else {
         Issue.record(
           "SELECT count(*) of t in a copy of \(size) bytes of \(whole.count) threw \(refused.map { "\($0)" } ?? "no SQLiteError"), want SQLiteError.failed"

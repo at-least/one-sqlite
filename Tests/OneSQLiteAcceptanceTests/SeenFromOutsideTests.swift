@@ -289,7 +289,7 @@ extension FileTests {
       }
       #expect(failure.isCorrupt, "the code is \(failure.code)")
       #expect(!failure.isNotADatabase)
-      try await damaged.closeWithEveryFileThere()
+      await damaged.closeGivingUpLostFiles()
     }
   }
 }

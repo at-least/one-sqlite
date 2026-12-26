@@ -18,6 +18,8 @@ public enum SQLiteFailingCall: Hashable, Sendable {
   case emptyWriteAheadLog
   case lostFiles
   case writeCopy(to: String)
+  /// `db.close()`, which throws nothing: the error in its answer `SQLiteClose.stillOpenAsAFileIsDamaged`.
+  case close
 }
 
 /// The codes of SQLite, each with the number of its extended ones: 10 has 266, which is 10 | 1 << 8, and so on. `ErrorsOfNoCallTests` holds
@@ -42,6 +44,7 @@ extension SQLiteFailingCall {
     case .emptyWriteAheadLog: .emptyWriteAheadLog
     case .lostFiles: .lostFiles
     case .writeCopy: .writeCopy
+    case .close: .close
     }
   }
 
@@ -57,6 +60,7 @@ extension SQLiteFailingCall {
     case .vacuumCheckpoint: codesOfTheFile
     case .lostFiles: [10]
     case .writeCopy: codesOfTheFile.union([1, 5, 15])
+    case .close: [10, 11, 26]
     }
   }
 }
@@ -82,6 +86,12 @@ public func errorOfACall(
     throw SQLiteTestingError(
       description:
         "\(name) was asked for a commit that is refused with the code \(extendedCode), and SQLite refuses one for a foreign key alone: give 787, or give the statement that met the other constraint as .statement(sql)"
+    )
+  }
+  if call == .close, !DamageMet.isOfTheFile(extendedCode) {
+    throw SQLiteTestingError(
+      description:
+        "\(name) was asked for a close that names the code \(extendedCode), and one names damage of the file alone: give 11, 26 or 522"
     )
   }
   let (sql, copy): (String, String?) =

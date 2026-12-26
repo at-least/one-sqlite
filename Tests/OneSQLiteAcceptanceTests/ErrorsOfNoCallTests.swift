@@ -25,7 +25,15 @@ import Testing
       #expect(thrown == made)
       #expect(thrown?.description == made.description)
       #expect(made.openAgain == .notBeforeTheSteps)
-      try await db.closeWithEveryFileThere()
+      let emptied = await #expect(throws: SQLiteError.self) { try await db.emptyWriteAheadLog() }
+      #expect(
+        try emptied == errorOfACall(.emptyWriteAheadLog, extendedCode: 11, onDatabaseAt: path))
+      let closing = try errorOfACall(.close, extendedCode: 11, onDatabaseAt: path)
+      #expect(await db.close() == .stillOpenAsAFileIsDamaged(closing))
+      #expect(throws: SQLiteTestingError.self) {
+        try errorOfACall(.close, extendedCode: 267, onDatabaseAt: path)
+      }
+      await db.closeGivingUpLostFiles()
     }
   }
 

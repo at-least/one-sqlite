@@ -134,7 +134,10 @@ enum VFSByFileName {
   /// at the path then.
   static let actedOnOnceOpenedAndAtEachPragma = "acted-on-once-opened-and-" + actedOnAtEachPragma
 
-  fileprivate static func actAtAPragma(_ path: String) -> Int32 {
+  /// The same, but run each time right before a connection lets go of the lock that a read has on the log. What it answers changes nothing.
+  static let actedOnBeforeEachEndOfARead = "acted-on-before-each-end-of-a-read.db"
+
+  fileprivate static func actEachTime(_ path: String) -> Int32 {
     acts.withLock { $0[folderName(path)] }?() ?? SQLITE_OK
   }
 
@@ -353,6 +356,14 @@ enum VFSByFileName {
         }
         unsafe file.pointee.pMethods = unsafe methodsActingOnceItHoldsTheWriteLock(as: methods)
       }
+      if code == SQLITE_OK, path.hasSuffix(VFSByFileName.actedOnBeforeEachEndOfARead),
+        let file = unsafe file, let methods = unsafe file.pointee.pMethods
+      {
+        VFSByFileName.watchedOpenFiles.withLock {
+          $0[UInt(bitPattern: file)] = unsafe WatchedFile(path: path, methods: methods)
+        }
+        unsafe file.pointee.pMethods = unsafe methodsActingBeforeEachEndOfARead(as: methods)
+      }
       if code == SQLITE_OK, path.hasSuffix(VFSByFileName.actedOnOnceItsSizeIsAsked),
         let file = unsafe file, let methods = unsafe file.pointee.pMethods
       {
@@ -369,7 +380,7 @@ enum VFSByFileName {
         }
         unsafe file.pointee.pMethods = unsafe methodsActingAtEachPragma(as: methods)
         if path.hasSuffix(VFSByFileName.actedOnOnceOpenedAndAtEachPragma) {
-          let answer = VFSByFileName.actAtAPragma(path)
+          let answer = VFSByFileName.actEachTime(path)
           guard answer == SQLITE_OK else { return answer }
         }
       }
@@ -508,7 +519,7 @@ private func methodsActingAtEachPragma(as methods: UnsafePointer<sqlite3_io_meth
   unsafe acting.pointee.xFileControl = { file, question, answer in
     guard let watched = unsafe watched(file) else { return SQLITE_IOERR }
     if question == SQLITE_FCNTL_PRAGMA {
-      let acted = VFSByFileName.actAtAPragma(watched.path)
+      let acted = VFSByFileName.actEachTime(watched.path)
       guard acted == SQLITE_OK else { return acted }
     }
     return unsafe watched.methods.pointee.xFileControl(file, question, answer)
@@ -546,6 +557,23 @@ private func methodsActingOnceItHoldsTheWriteLock(as methods: UnsafePointer<sqli
       let act = VFSByFileName.takeAct(for: watched.path)
     else { return code }
     return act()
+  }
+  return unsafe UnsafePointer(acting)
+}
+
+/// `methods`, but for the end of a lock that several connections can have at once, which a read has on the log: the act of
+/// `VFSByFileName.once(in:_:)` is run before each.
+private func methodsActingBeforeEachEndOfARead(as methods: UnsafePointer<sqlite3_io_methods>)
+  -> UnsafePointer<sqlite3_io_methods>
+{
+  let acting = UnsafeMutablePointer<sqlite3_io_methods>.allocate(capacity: 1)
+  unsafe acting.initialize(to: methods.pointee)
+  unsafe acting.pointee.xShmLock = { file, first, count, flags in
+    guard let watched = unsafe watched(file) else { return SQLITE_IOERR }
+    if flags == SQLITE_SHM_UNLOCK | SQLITE_SHM_SHARED {
+      _ = VFSByFileName.actEachTime(watched.path)
+    }
+    return unsafe watched.methods.pointee.xShmLock(file, first, count, flags)
   }
   return unsafe UnsafePointer(acting)
 }

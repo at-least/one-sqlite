@@ -176,8 +176,9 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   reads no row and waits for no write, and looks only when it is called. It waits where all four readers have a read under
   way. `tx.lostFiles()` says the same inside a body, on the connection that the body has, and waits for nothing: it is for a
   program that looks before it confirms a write ("Watch the files of an open database" below).
-- `db.emptyWriteAheadLog()` copies the log into the file and cuts the log to no bytes, with the database open: what a
-  program calls after a write that removed a text nobody is to read any more ("Remove a text from the file and its log" below).
+- `db.emptyWriteAheadLog()` copies the log into the file and cuts the log to no bytes, with the database open: what a program
+  calls after a write that removed a text nobody is to read any more ("Remove a text from the file and its log" below). It
+  waits for the reads that have begun, and does neither where a file is lost or a call has met a damaged one.
 - What a write cost, for a test that bounds it, is the difference of two counts taken before and after it:
   `db.pagesWritten()`, the pages written to the log since the file was opened, each `page_size` + 24 bytes there; and,
   inside a `write`, `SELECT total_changes()`, the rows changed, those of triggers and of a full-text index's own tables
@@ -196,15 +197,17 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   the files that `db.lostFiles()` would name: the program may be the last to have the rows, and goes by "Watch the files of an
   open database" below. Where the system does not say whether a file is lost, it closes nothing either, and returns
   `.stillOpenAsTheLookFailed(error)`: the program calls it again. That a file was written over in its place, as by `cp`, no
-  close sees: it returns `.closed` then. The compiler warns of a call that drops the answer. `db.closeGivingUpLostFiles()`
-  closes in every case, for a program that a person has told that its rows are saved, and for a test that has lost a file.
-  Neither of the two calls writes into what is at the path of a lost file, or deletes it. A database never closed closes some
-  time after its last reference goes, by the same look: where a file is lost it keeps its lost files open to the end of the
-  process, and says so on the standard error. Where one of the two is called while a close is under way, it waits for that
-  one, and the calls end together: `closeGivingUpLostFiles()` then gives up the lost files for the one under way too, so a
-  program does not call it before a person has said so. `close()` is awaited, so a `deinit` cannot call it, and there is none
-  that blocks: inside a body it would wait for its own thread for ever. A test opens, runs, closes and deletes the file in one
-  async function that takes the test as a closure.
+  close sees by itself: it returns `.closed` then, but where a read or a write came upon the damage before. **Once a call has
+  met a damaged file it closes nothing either**, and returns `.stillOpenAsAFileIsDamaged(error)`. The compiler warns of a call
+  that drops the answer. `db.closeGivingUpLostFiles()` closes in every case, for a program that a person has told that its
+  rows are saved, and for a test that has lost a file. Neither of the two calls writes into what is at the path of a lost
+  file, or deletes it, nor copies the log into a file that is known to be damaged. A database never closed closes some time
+  after its last reference goes, by the same look: where a file is lost, or a call has met a damaged one, it keeps its files
+  open to the end of the process, and says so on the standard error. Where one of the two is called while a close is under
+  way, it waits for that one, and the calls end together: `closeGivingUpLostFiles()` then gives up the lost files for the one
+  under way too, so a program does not call it before a person has said so. `close()` is awaited, so a `deinit` cannot call
+  it, and there is none that blocks: inside a body it would wait for its own thread for ever. A test opens, runs, closes and
+  deletes the file in one async function that takes the test as a closure.
 - Until `close()` a committed write may be in the log file (`-wal`) alone, so the database is the file and its log
   together: a copy of the file without its log lacks those writes, a new table included. `close()` can leave the log
   there too, and tells nobody: its documentation says when it copies the log into the file and removes it, and what to
@@ -635,17 +638,39 @@ func saveIfAFileIsLost(from db: SQLiteDatabase, into folder: String) async throw
   person looks at the folder first, by step 1 below, before anything is moved or copied. Once they say that nothing was lost,
   and `db.lostFiles()` gives no file any more, the program counts as one that never lost any: it works again, calls the code
   above again each second, and ends by `db.close()`.
-- **`db.lostFiles()` does not see everything.** It stays empty where the file or its log was written over in its place, as
-  by `cp`, where the log was cut or emptied, and where a file that was emptied or cut has bytes again, as an ordinary write
-  can copy the log into it within a tenth of a second. So never copy a backup over the file of a database that a program has
-  open, but end every program that has it open first. And where a read, a write or `writeCopy(to:)` fails with "malformed",
-  with "not a database" or with a disk I/O error of the code 522 (`isOfDamagedFiles` of the error's `SQLiteFailure` is true for
-  each of the three), let the program stop its work, tell a person, and not end, as for a lost file, but write no copy: that can
-  cost rows which its memory alone has. From then on it does not call the code above any more either, which would write one. Nor
-  does `db.lostFiles()` name a loss from before the program opened the database. The open
-  itself is refused there, with the code 522, where another program has pages in a log that is not the one at the path. Where
-  that log had just been emptied, by `db.emptyWriteAheadLog()` or by SQLite, there is no page to tell it by, and the open
-  succeeds.
+- **`db.lostFiles()` does not see everything.** It stays empty where the file or its log was written over in its place, as by
+  `cp`, where the log was cut or emptied, and where a file that was emptied or cut has bytes again, as an ordinary write can
+  copy the log into it within a tenth of a second. So never copy a backup over the file of a database that a program has open,
+  but end every program that has it open first. And where a read, a write or `writeCopy(to:)` fails with "malformed", with
+  "not a database" or with a disk I/O error of the code 522 (`isOfDamagedFiles` of the error's `SQLiteFailure` is true for
+  each of the three), let the program stop its work, tell a person, and not end, as for a lost file, but write no copy: that
+  can cost rows which its memory alone has. From then on it does not call the code above any more either, which would write
+  one. The next point says what the database does by itself then. Nor does `db.lostFiles()` name a loss from before the
+  program opened the database. The open itself is refused there, with the code 522, where another program has pages in a log
+  that is not the one at the path. Where that log had just been emptied, by `db.emptyWriteAheadLog()` or by SQLite, there is
+  no page to tell it by, and the open succeeds.
+- **Once a read, a write or `writeCopy(to:)` has failed so, the database keeps its log as it is by itself**, until it is
+  closed, as the log can be the last place where rows are:
+  - `db.emptyWriteAheadLog()` copies nothing, cuts nothing and throws, and `db.vacuum()` rebuilds nothing and throws, each
+    with an error whose `isOfDamagedFiles` is true. `db.close()` returns `.stillOpenAsAFileIsDamaged(error)`, and closes
+    nothing. After a commit SQLite copies no log into the file any more, and no write begins the log anew over what it has: it
+    only grows.
+  - `db.emptyWriteAheadLog()` waits for the reads of this database that have begun, for no longer than the `busyTimeout`, and
+    looks at what they met before it copies, at each try of a wait for another program's lock, and right before it cuts the
+    log. So a program does not hold back or gather its reads around that call or around `db.close()`, and does not ask them
+    what they met.
+  - The program still does the rest by itself, at the first error for which `isOfDamagedFiles` is true and whose
+    `extendedCode` is not 267, whichever call gave it, and at the answer `.stillOpenAsAFileIsDamaged` too: it stops its work,
+    its reads as well, as each can let go of rows that its memory alone has, tells a person, writes no copy at first, and does
+    not end. It calls `db.closeGivingUpLostFiles()` only once a person says that the rows are saved: that closes the database,
+    and copies and deletes nothing.
+  - The database does not know what another program alone has met, nor of damage that no call has come upon yet. Nor may it
+    know by a line of `PRAGMA integrity_check` that says that the file is damaged, as that is an answer and no failure: a
+    program that is given such a line does what it does at such an error, and calls neither `db.emptyWriteAheadLog()` nor
+    `db.close()`.
+  - The code 267 is of a full-text index that does not fit its table. The file may be whole, so none of this is done for it:
+    once the program has written the index anew, as the words of the error say, it goes on, empties the log and closes as
+    before. Where the file is damaged as well, the check that those words ask for tells it.
 - Give the program a way to be told five things by a person while it runs, before that is needed, as the code above gives it
   none: to stop its work, to write another copy to a new path, to do the reads of "Have a running program give its rows" below
   in a `write` each, to do them by `askEachReader` below, and to begin its work again where nothing was lost, as is said above
@@ -735,12 +760,13 @@ of a machine that shuts down. It gives what it still has first, as all of that i
 - Have it catch SIGTERM from its start on, with `signal(SIGTERM, SIG_IGN)` and a `DispatchSource.makeSignalSource`, whose handler
   in a `main.swift` is written `{ @Sendable in … }`: without that word it belongs to the main actor, and ends the program by a
   trap. A program that does not catch it is ended by the signal at once, and gives nothing.
-- Where it has met no loss and no damage, it stops its work and calls `db.close()`, and ends where that returns `.closed`. Where it
-  returns `.stillOpen(lostFiles:)` a file was lost since the last look, and it ends by `end` below, as is said here of a program
-  that lost a file: it gives those files to `aCopyCanLackRows(after:)` below, as it does with an answer of `db.lostFiles()`. Where
-  it returns `.stillOpenAsTheLookFailed(error)` it calls `db.close()` again, and ends by `end` too where the third answer is that
-  one still. **`.closed` does not show that no file was written over by `cp`**: the close then writes the log into it, and
-  rows that the memory alone had are gone. Nothing here tells the program so, but a read or a write that failed before.
+- Where it has met no loss and no damage, it stops its work and calls `db.close()`, and ends where that returns `.closed`.
+  Where it returns `.stillOpen(lostFiles:)` a file was lost since the last look, and it ends by `end` below, as is said here
+  of a program that lost a file: it gives those files to `aCopyCanLackRows(after:)` below, as it does with an answer of
+  `db.lostFiles()`. Where it returns `.stillOpenAsAFileIsDamaged(error)` a call has met a damaged file, and it ends by `end`,
+  as the first of the cases below. Where it returns `.stillOpenAsTheLookFailed(error)` it calls `db.close()` again, and ends
+  by `end` too where the third answer is that one still. **`.closed` does not show that no file was written over by `cp`**:
+  where no read or write has come upon that, the close writes the log into it, and rows that the memory alone had are gone.
 - A SIGKILL follows, which no program can catch: systemd sends it after the unit's `TimeoutStopSec=`, by the manual
   systemd.service(5), and `systemctl show -p TimeoutStopUSec <unit>` prints how long that is. Set that time before it is
   needed. How long the reads and a copy of your database last nobody can say but by trying it there.
@@ -765,14 +791,15 @@ of a machine that shuts down. It gives what it still has first, as all of that i
       can have written over rows in the log.
   - *It lost a file, and its copy failed.* The same: a disk that was full then can have room now, or the next folder has.
 - It ends by `exit` once it has given what it has, and does not call `db.vacuum()`. A return from the function that holds the
-  database before that costs the rows that its memory alone has, and no call can write a copy any more. It costs no more than that: a
-  `SQLiteDatabase` that is let go while a file of it is lost copies nothing and deletes nothing, keeps the lost files open until
-  the program ends, and says so in one line on the standard error. On Linux "Take a deleted file out of a program on Linux" below
-  gets them back. So a program needs no reference of its own that keeps the database from being let go. By `exit` the file
-  and the log at the path stay byte for byte as they were. A file or a log that was deleted is gone with the end of the last
-  program that has it open, and what the program gave is then all there is of it. `exit` waits for a thread that is inside
-  `readLine()`, on Linux for as long as no line comes, and the program then neither ends nor gives up its database. A program
-  that reads its standard input does so by `FileHandle.standardInput.availableData`, which holds up no `exit`.
+  database before that costs the rows that its memory alone has, and no call can write a copy any more. It costs no more than
+  that: a `SQLiteDatabase` that is let go while a file of it is lost, or after a call on it has met a damaged one, copies
+  nothing and deletes nothing, keeps its files open until the program ends, and says so in one line on the standard error. On
+  Linux "Take a deleted file out of a program on Linux" below gets them back. So a program needs no reference of its own that
+  keeps the database from being let go. By `exit` the file and the log at the path stay byte for byte as they were. A file or
+  a log that was deleted is gone with the end of the last program that has it open, and what the program gave is then all
+  there is of it. `exit` waits for a thread that is inside `readLine()`, on Linux for as long as no line comes, and the
+  program then neither ends nor gives up its database. A program that reads its standard input does so by
+  `FileHandle.standardInput.availableData`, which holds up no `exit`.
 
 This is that way out. Before it is called, `stopWork()` has returned, and so has every read, and a copy that was under way.
 For that `stopWork()` cancels the tasks of the writes and reads that still wait, and awaits them: left to themselves the
