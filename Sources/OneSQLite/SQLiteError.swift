@@ -81,7 +81,7 @@ public struct SQLiteFailure: Hashable, Sendable {
   ///
   /// **A program that meets true opens nothing at that path again by itself**, neither at once nor when it is started the next
   /// time, and puts no file there: the next open can succeed, by another file or without the last writes, and what is written
-  /// then can cost rows that could still be saved. It tells a person, who takes the steps of README's "A file that was replaced
+  /// then can cost rows that could still be saved. `SQLiteError.openAgain` is `.notBeforeTheSteps` for it. It tells a person, who takes the steps of README's "A file that was replaced
   /// during the open". Those begin with what a program that runs on may have open.
   ///
   /// False does not say that nothing changed, but that the open did not see it:
@@ -157,11 +157,16 @@ public struct SQLiteFailure: Hashable, Sendable {
   /// Whether the words of an open that was refused say what to do by themselves, so that none is added by the code.
   fileprivate private(set) var sayWhatToDo = false
 
+  /// Of an open that was refused: what a refusal of the package's own says of the next open, or the system's reason. Nil where the
+  /// code alone tells.
+  private var openAgain: SQLiteOpenAgain?
+
   /// `busyTimeout` is the connection's wait, whatever the code, so that none of the code SQLITE_BUSY is made without it.
   init(
     code: Int32, extendedCode: Int32, message: String, sql: String, step: SQLiteStep,
     busyTimeout: Duration, log: String?, lostLog: SQLiteLostLog? = nil,
-    filesChangedDuringTheOpen: Bool = false, stepsOfTheMessage: ReadmeSteps? = nil
+    filesChangedDuringTheOpen: Bool = false, stepsOfTheMessage: ReadmeSteps? = nil,
+    openAgain: SQLiteOpenAgain? = nil
   ) {
     self.code = code
     self.extendedCode = extendedCode
@@ -171,6 +176,7 @@ public struct SQLiteFailure: Hashable, Sendable {
     self.busyTimeout = code == SQLITE_BUSY ? busyTimeout : nil
     self.log = log
     self.stepsOfTheMessage = stepsOfTheMessage
+    self.openAgain = openAgain
     self.lostLog = lostLog
     self.filesChangedDuringTheOpen = filesChangedDuringTheOpen || lostLog != nil
   }
@@ -207,6 +213,12 @@ public struct SQLiteFailure: Hashable, Sendable {
 
   func adding(_ lostLog: SQLiteLostLog) -> SQLiteFailure {
     ofAnOpenWhoseFilesChanged(saying: lostLog.words, lostLog: lostLog)
+  }
+
+  func refusingAnOpen(openAgain: SQLiteOpenAgain?) -> SQLiteFailure {
+    var told = self
+    told.openAgain = openAgain
+    return told
   }
 
   func withWordsThatSayWhatToDo() -> SQLiteFailure {
@@ -746,6 +758,35 @@ extension SQLiteFailure {
             : "the file and what else has it open") + " against them")
     }
     return ways.reduce("") { "\($0); \($1)" }
+  }
+
+  /// For `SQLiteError.openAgain`, of an open that was refused.
+  var openAgainOnceRefused: SQLiteOpenAgain {
+    if filesChangedDuringTheOpen || stepsOnOpening != nil { return .notBeforeTheSteps }
+    if let openAgain { return openAgain }
+    return switch code {
+    case SQLITE_BUSY, SQLITE_PROTOCOL, SQLITE_NOMEM: .canGoThroughByItself
+    default: .notBeforeSomethingIsMended
+    }
+  }
+
+  /// For `SQLiteError.openAgain`, of `SQLiteError.failed`: that `wayOutsideTheStatement` has a way out by which this program does not
+  /// end. RefusalsOfTheNextOpenTests holds it against the words of each code.
+  var wordsOfACallSayNotToEnd: Bool {
+    switch code {
+    case SQLITE_CORRUPT, SQLITE_NOTADB: true
+    case SQLITE_IOERR: step != .vacuumCheckpoint
+    default: false
+    }
+  }
+
+  /// The same of `SQLiteError.cannotWriteCopy` and `adviceOnCopying`.
+  var wordsOfACopySayNotToEnd: Bool {
+    switch code {
+    case SQLITE_CORRUPT, SQLITE_NOTADB, SQLITE_ERROR: true
+    case SQLITE_IOERR: extendedCode == SQLITE_IOERR | (2 << 8)
+    default: false
+    }
   }
 
   /// For a result that comes from the file, its disk or the memory, whatever the statement.

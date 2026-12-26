@@ -481,6 +481,16 @@ func words(of error: SQLiteError, setting: String, newOne: String) -> String? {
 }
 ```
 
+- **Whether it may be started again, `error.openAgain` says**, for every error and with no look at the words. A server that its
+  supervisor starts again and again goes by it as it ends:
+  - `.notBeforeTheSteps`: a later start can go through and cost the rows that could still be saved, so nothing starts it before a
+    person has taken the steps. It ends with a status after which the supervisor leaves it, as with `RestartPreventExitStatus=75` in a
+    unit of systemd, and is started by hand once the steps are taken. The next start of the machine starts it too, unless it leaves
+    itself a mark: "Watch the files of an open database" below has one.
+  - `.notBeforeSomethingIsMended`: no start goes through until a person has mended what the words name, as a folder at the path, a
+    wrong path or a right that is lacking. No row is lost by a start, and none is of use: it ends with that status too.
+  - `.canGoThroughByItself`: another connection's lock, too many open files, no thread, another journal mode for a moment. It ends with
+    another status, and is started again.
 - They name the program's own option, setting or command in the place of the call in Swift.
 - They keep what is not to be done now, and give the address of the steps: `error.addressOfTheSteps` is the very one that the
   error's words have, for a `cannotOpen` too, and nil where they lead to no steps.

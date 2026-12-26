@@ -352,6 +352,7 @@ private func notADatabase(_ file: String) -> String {
                 refusedAs:
                   "this process has as many files open as it may: have it close some, or give it a higher limit (ulimit -n)"
               ))
+          #expect(refused?.openAgain == .canGoThroughByItself)
         }
       }
     }
@@ -428,6 +429,7 @@ private func notADatabase(_ file: String) -> String {
               continue
             }
             #expect(failure.step == .openCheck)
+            #expect(refused?.openAgain == .notBeforeTheSteps)
           }
           try await SQLiteDatabase(path: app.path + "/app.db", file: .mustExist)
             .closeWithEveryFileThere()

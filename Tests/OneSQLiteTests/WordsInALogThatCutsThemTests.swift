@@ -129,11 +129,11 @@ import Testing
 
   private func failure(
     _ code: Int32, _ message: String, _ step: SQLiteStep, at path: String,
-    steps: ReadmeSteps? = nil
+    steps: ReadmeSteps? = nil, openAgain: SQLiteOpenAgain? = nil
   ) -> SQLiteFailure {
     SQLiteFailure(
       code: code & 0xff, extendedCode: code, message: message, sql: "", step: step,
-      busyTimeout: .seconds(10), log: path + "-wal", stepsOfTheMessage: steps)
+      busyTimeout: .seconds(10), log: path + "-wal", stepsOfTheMessage: steps, openAgain: openAgain)
   }
 
   /// SQLite's words can have the name of a table out of the file, which nothing bounds.
@@ -175,9 +175,12 @@ import Testing
       try Data("a page of text".utf8).write(to: URL(filePath: path))
       return (path, try self.refusal(ofTheOpenOf: path))
     case .deletedFolder:
-      // that an open throws it a process of its own shows, in TroubleTests
+      // that an open throws it, with this answer to openAgain, a process of its own shows, in ExpectedFileTests
       let words = FileLayer.wordsOfAnOpenInADeletedFolder
-      return atTheOpen(failure(SQLITE_MISUSE, words.text, .openCheck, at: path, steps: words.steps))
+      return atTheOpen(
+        failure(
+          SQLITE_MISUSE, words.text, .openCheck, at: path, steps: words.steps,
+          openAgain: .notBeforeTheSteps))
     case .emptyFileWithATooLongName, .tooLongName:
       let long = try realPath(folder) + "/" + String(repeating: "n", count: 248)
       if refusal == .emptyFileWithATooLongName { try Data().write(to: URL(filePath: long)) }
@@ -298,6 +301,9 @@ import Testing
       #expect(
         ReadmeSteps.allCases.contains { $0.address == error.addressOfTheSteps },
         "ReadmeHeadingsTests holds the heading of each of these")
+      #expect(
+        (error.openAgain == .notBeforeTheSteps) == !refusal.prohibitions.isEmpty,
+        "SQLiteError.openAgain is \(error.openAgain), and the words say: \(words)")
       let paths = words.firstRange(of: Self.paths)
       #expect((paths != nil) == refusal.namesThePaths, "\(words)")
       // both links of a damaged file, where one is for a program that has it open and one for none
@@ -414,6 +420,12 @@ import Testing
           String(words[link.lowerBound...].prefix { !" ;)".contains($0) })
         }
         #expect(error.addressOfTheSteps == first, "\(words)")
+        let forbidsTheEnd = ["not end it", "not end this program", "end no program"].contains {
+          words.contains($0)
+        }
+        #expect(
+          (error.openAgain == .notBeforeTheSteps) == forbidsTheEnd,
+          "SQLiteError.openAgain is \(error.openAgain), and the words say: \(words)")
         addresses.insert(error.addressOfTheSteps)
       }
     }

@@ -746,14 +746,16 @@ struct ReadLimit: Sendable {
 
   private static func refusedToOpen(
     _ path: String, log: String?, code: Int32 = SQLITE_MISUSE, saying words: Words,
-    busyTimeout: Duration, lostLog: SQLiteLostLog? = nil, filesChangedDuringTheOpen: Bool = false
+    openAgain: SQLiteOpenAgain, busyTimeout: Duration, lostLog: SQLiteLostLog? = nil,
+    filesChangedDuringTheOpen: Bool = false
   ) -> SQLiteError {
     .cannotOpen(
       path: path, log: log,
       SQLiteFailure(
         code: code, extendedCode: code, message: words.text, sql: "", step: .openCheck,
         busyTimeout: busyTimeout, log: log, lostLog: lostLog,
-        filesChangedDuringTheOpen: filesChangedDuringTheOpen, stepsOfTheMessage: words.steps))
+        filesChangedDuringTheOpen: filesChangedDuringTheOpen, stepsOfTheMessage: words.steps,
+        openAgain: openAgain))
   }
 
   private static let whatLimitsThreads: String = {
@@ -771,7 +773,7 @@ struct ReadLimit: Sendable {
       path, log: log(ofDatabaseAt: path), code: SQLITE_CANTOPEN,
       saying:
         "the system did not start one of the \(threads) threads that an open database has: \(unsafe String(cString: strerror(reason))) (errno \(reason)): close the databases that are no longer used, end threads of this program, or raise what limits its threads or its address space\(whatLimitsThreads)",
-      busyTimeout: busyTimeout)
+      openAgain: .canGoThroughByItself, busyTimeout: busyTimeout)
   }
 
   convenience init(writing path: String, file: SQLiteFile, busyTimeout: Duration)
@@ -807,13 +809,15 @@ struct ReadLimit: Sendable {
     throws(SQLiteError)
   {
     if let words = wordsOfNoFile(path) {
-      throw Self.refusedToOpen(path, log: nil, saying: Words(words), busyTimeout: busyTimeout)
+      throw Self.refusedToOpen(
+        path, log: nil, saying: Words(words), openAgain: .notBeforeSomethingIsMended,
+        busyTimeout: busyTimeout)
     }
     if FileLayer.isRelativeToADeletedFolder(path) {
       throw Self.refusedToOpen(
         path, log: nil,
         saying: FileLayer.wordsOfAnOpenInADeletedFolder,
-        busyTimeout: busyTimeout)
+        openAgain: .notBeforeTheSteps, busyTimeout: busyTimeout)
     }
     // before a file is made that no open would take
     if let words = FileLayer.wordsOfAPathTooLong(path) {
@@ -852,7 +856,7 @@ struct ReadLimit: Sendable {
       path, log: log,
       saying:
         "an empty file is at the path, and can be what is left of a database: if one was there, or if you do not know, a program may still have it open, and a wrong step now loses rows. Delete nothing, do not rename the file before the steps have been taken, let no program start that opens this path, end none that may still have that database open, and go by the steps of \(ReadmeSteps.anEmptyFileWithoutALog) in their order\(pathsOfTheSteps(log: log)). Once they are taken, or where no database ever was at this path, give a path whose last name is shorter, \(FileLayer.shorterNameThatIsEnough): no database can be made at this one, as \(why)",
-      busyTimeout: busyTimeout)
+      openAgain: .notBeforeTheSteps, busyTimeout: busyTimeout)
   }
 
   /// Before a file is made beside which SQLite could not make a database: it would be left there, and the next open as .mustExist would
@@ -880,7 +884,7 @@ struct ReadLimit: Sendable {
       path, log: log,
       saying:
         "\(words). Where a database is there already, move or rename it by the steps of \(ReadmeSteps.beforeYouOpenADatabaseThatWasMoved)",
-      busyTimeout: busyTimeout)
+      openAgain: .notBeforeSomethingIsMended, busyTimeout: busyTimeout)
   }
 
   /// Nil for a path that SQLite takes for that of a file.
@@ -1205,7 +1209,8 @@ struct ReadLimit: Sendable {
         path: path, log: log, other.ofAnOpenWhoseFilesChanged(saying: words, lostLog: lostLog))
     }
     return Self.refusedToOpen(
-      path, log: log, saying: words, busyTimeout: busyTimeout, lostLog: lostLog,
+      path, log: log, saying: words, openAgain: .notBeforeTheSteps, busyTimeout: busyTimeout,
+      lostLog: lostLog,
       filesChangedDuringTheOpen: true)
   }
 
@@ -1333,7 +1338,12 @@ struct ReadLimit: Sendable {
       SQLiteFailure(
         code: SQLITE_CANTOPEN, extendedCode: SQLITE_CANTOPEN,
         message: unsafe String(cString: strerror(reason)), sql: "", step: .open,
-        busyTimeout: busyTimeout, log: log))
+        busyTimeout: busyTimeout, log: log, openAgain: openAgain(refusedFor: reason)))
+  }
+
+  /// By the system's reason, an `errno`: nil where it does not say that it passes by itself, and the code tells.
+  private static func openAgain(refusedFor reason: Int32) -> SQLiteOpenAgain? {
+    [EMFILE, ENFILE, ENOMEM, EAGAIN, EINTR].contains(reason) ? .canGoThroughByItself : nil
   }
 
   private static func isOfNoFile(_ errno: Int32) -> Bool { errno == ENOENT || errno == ENOTDIR }
@@ -1346,7 +1356,7 @@ struct ReadLimit: Sendable {
       throw Self.refusedToOpen(
         path, log: Self.log(ofDatabaseAt: path),
         saying: "\(there) is there, which holds no database: give the path of a file on disk",
-        busyTimeout: busyTimeout)
+        openAgain: .notBeforeSomethingIsMended, busyTimeout: busyTimeout)
     }
   }
 
@@ -1391,7 +1401,7 @@ struct ReadLimit: Sendable {
       path, log: ownLog, code: SQLITE_NOTADB,
       saying:
         "file is not a database: if one was ever at this path, or if you do not know, a wrong step now can lose rows. Delete nothing, put nothing at the path, let no program start that opens it, end none that may still have that database open, and look at it with no other tool (sqlite3 can write a journal beside it into the file). Then go by the steps of \(ReadmeSteps.aFileThatIsNoDatabase) in their order\(pathsOfTheSteps(log: ownLog)), and the journal's is `\(unsafe String(cString: sqlite3_filename_journal(ownName)))`. If no database was ever at this path, give the path the database is at, by the steps of \(ReadmeSteps.beforeYouOpenADatabaseThatWasMoved) where it was moved or renamed, or open a path where nothing is as .madeIfMissing to make one there",
-      busyTimeout: busyWait.timeout)
+      openAgain: .notBeforeTheSteps, busyTimeout: busyWait.timeout)
     // SQLite takes a file of any one byte for one with no pages
     if found.st_size == 1, !isEmpty { throw notADatabase }
     if found.st_size > 1 {
@@ -1408,11 +1418,13 @@ struct ReadLimit: Sendable {
     // `-shm` file beside it: they get the permissions of the file, and would refuse the next open once this one was mended
     guard unsafe sqlite3_db_readonly(handle, "main") == 0 else {
       // by now nothing may hinder it any more
-      let why =
-        FileLayer.hindrance(atTheDatabase: pathOfItsFile)
-        ?? "this process could read the file and not write it as SQLite opened it: open it again"
+      let hindrance = FileLayer.hindrance(atTheDatabase: pathOfItsFile)
       throw Self.refusedToOpen(
-        path, log: ownLog, saying: Words(why),
+        path, log: ownLog,
+        saying: Words(
+          hindrance
+            ?? "this process could read the file and not write it as SQLite opened it: open it again"
+        ), openAgain: hindrance == nil ? .canGoThroughByItself : .notBeforeSomethingIsMended,
         busyTimeout: busyWait.timeout)
     }
     // before SQLite opens the log and the `-shm` file, or puts the database into WAL, which it does in the next statements
@@ -1532,7 +1544,7 @@ struct ReadLimit: Sendable {
       let log = Self.log(ofDatabaseAt: path)
       let failure = SQLiteFailure(
         code: code & 0xff, extendedCode: code, message: message, sql: "", step: .open,
-        busyTimeout: busyTimeout, log: log)
+        busyTimeout: busyTimeout, log: log, openAgain: Self.openAgain(refusedFor: reason))
       if reason == EACCES || reason == EPERM,
         let why = FileLayer.resolved(path).flatMap(FileLayer.hindrance(atTheDatabase:))
       {
@@ -1557,7 +1569,7 @@ struct ReadLimit: Sendable {
             path, log: ownLog,
             saying:
               "the file stays in journal mode \(mode) after asking for WAL: give a writable file on a local disk",
-            busyTimeout: busyTimeout)
+            openAgain: .notBeforeSomethingIsMended, busyTimeout: busyTimeout)
         }
         try openLog()
         // SQLite has held no lock since its answer above, and another program can have changed the mode in that moment. From its
@@ -1569,7 +1581,7 @@ struct ReadLimit: Sendable {
             path, log: ownLog,
             saying:
               "another program put the file into journal mode \(modeOnceRead) while this open was under way, after it had put it into WAL: have every program that uses the file leave it in WAL, and open it again",
-            busyTimeout: busyTimeout)
+            openAgain: .canGoThroughByItself, busyTimeout: busyTimeout)
         }
         try refuseWhereNothingCanBeWritten(to: path)
         // of a -shm file that it may only read SQLite may keep a copy of its own, and that open is refused by now
@@ -1605,7 +1617,7 @@ struct ReadLimit: Sendable {
         path, log: ownLog,
         saying:
           "this process may read the database and can write nothing to it. No row was changed, in the database's own file or in its log. Do not delete the -wal for this, as it can have rows that are in no other file: \(FileLayer.whyNoneIsWritten(beside: pathOfItsFile))",
-        busyTimeout: busyTimeout)
+        openAgain: .notBeforeSomethingIsMended, busyTimeout: busyTimeout)
     }
     rollbackIfOpen()
   }
@@ -1663,7 +1675,8 @@ struct ReadLimit: Sendable {
         return Self.refusedAsTooLong(path, log: ownLog, saying: words, busyTimeout: busyTimeout)
       }
       return refusedForWhatIsBeside(
-        path, why: FileLayer.whyNoneIsOpened(beside: pathOfItsFile, reason: reason), cause: cause)
+        path, why: FileLayer.whyNoneIsOpened(beside: pathOfItsFile, reason: reason),
+        cause: cause.refusingAnOpen(openAgain: Self.openAgain(refusedFor: reason)))
     case .failed(let cause), .busy(let cause):
       return .cannotOpen(path: path, log: ownLog, cause)
     default: return error
