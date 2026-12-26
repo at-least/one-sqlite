@@ -1706,7 +1706,10 @@ mounted, the database is whole on it, and these steps would make another one in 
       - the log that you took out of the program that had this file open;
       - the log that this program was shown to have open under another name, or that stands beside the file where you found it,
         with that file's name and `-wal` after it. Look there also where no program had the database open: a log is often moved
-        or renamed together with its file;
+        or renamed together with its file. Where no log with bytes is there, and none at `L`, ask who moved the file what else
+        they moved or deleted, and look on the whole machine for the old name of the file with `-wal` after it, as by
+        `sudo find / -name 'app.db-wal'`. Another database can have that name too: take "See whose a log is" below with this
+        file and each that you find;
       - the log at `L`, where the program had it open together with this file. Where no program had the database open,
         nothing tells whose it is: take "See whose a log is" below with this file and this log, unless you did so when you
         found the file. Where it says that the log is the file's own, it is of this third kind. Where it says that the log
@@ -1717,8 +1720,8 @@ mounted, the database is whole on it, and these steps would make another one in 
       Where it is one of the first two, move the log that is at `L`, if one is there, to a new folder, and copy the file's
       own log to `L`, also one of no bytes. Where it is the third, and is gone by now or has no bytes, and no program wrote
       to the database after you copied it in step 1, copy that copy to `L`. Where a program did write after that, or you do
-      not know, or there is none of the three, go on to step 5 with this file, which is not damaged by that: without its log
-      it opens as a sound database that lacks the last writes. Do all this before the file is at `F`: an old log that is put
+      not know, or there is none of the three, go on to step 5 with this file. Without its log it lacks the last
+      writes, and it can be damaged, which step 5 has you look for. Do all this before the file is at `F`: an old log that is put
       under a database in use damages it.
    2. Copy the file to `F`. Where one is there by now, such as an empty one, move that to a new folder first. But where the
       very file itself is at `F` already, as somebody put it back, or mounted its disk again, copy nothing, and move nothing
@@ -1731,16 +1734,34 @@ mounted, the database is whole on it, and these steps would make another one in 
    - Move what is at `F` and what is at `L` to a new folder, and never put the log of step 1 back.
    - Where you have a file in which you joined two databases, to which you added the rows of a log that does not fit it, or
      into which its own log was written and that says `ok` by `PRAGMA integrity_check`, copy it to `F` as it is, without a
-     log, and add no backup to it. Of the next four points take none. **But where a program gave rows by reads that this file
+     log, and add no backup to it. Of the next five points take none. **But where a program gave rows by reads that this file
      lacks**, take the next point first, with this file as the backup there, and copy the file that you have then.
    - Where a program gave rows by reads, take "Write copied rows into a backup" below, also where it gave a copy too, and
      copy the file that you have then to `F`.
    - Where a program gave a copy by `db.writeCopy(to:)`, and none gave rows by reads, that copy is the newest file that you
      have: copy it to `F`.
+   - **Where no program gave a copy or rows, and you have a file with bytes, look whether it is whole before you copy it to
+     `F`**, also one that opens without an error, and one that no log was found for anywhere. SQLite copies the log into the
+     file page by page, and a program that was killed in the middle of that, or a machine that lost its power, leaves a file
+     that is damaged without its log. Copy the file to a new folder, under the name of `F`, with the log and the journal that
+     were kept together with it as a backup, where there are any, and with no other. Open that copy with `sqlite3`, and give
+     it `PRAGMA integrity_check`:
+     - *It answers `ok` and nothing else.* That says that no page is damaged, and not that no row is missing: where the log
+       was lost, nothing in the file tells of the writes that were in it. So show the owner of the data how many rows each
+       table has and which is the last, and, where there is a backup, how the two differ, by the `EXCEPT` of "Write copied rows
+       into a backup" below in both directions. The keys show no gap where the last rows are missing: ask what the last key was,
+       and name every key after the last one that the file has. The file is whole, and the next point is not for it, but where it
+       is known that something cut it or wrote over it.
+     - *It answers an error, or anything else* but the lines that step 5 of "A file that was replaced during the open" below
+       excuses. The file is damaged. Do not copy it to `F`, and take the next point with it.
+     - *Rows are missing, by either answer, and somebody deleted the log.* No step here gets it back. A snapshot of the disk
+       can have it, or a program that looks for deleted files, but each byte written to that disk can take the place of the
+       log's: before you write more there, ask who runs the machine, and the owner of the data, whether it is to be tried.
    - Where no program gave a copy or rows, and the file was emptied, cut, written over or damaged, take "Read the rows out
-     of a damaged file" below before you take a backup, with that file and its log. Take it with the log alone where the
-     file is nowhere to be found and a log with bytes was at `L`. Copy the file that it ends with to `F`.
-   - Where nothing gave rows so and you have a file, copy the newest to `F`: one that was renamed, or that you took out
+     of a damaged file" below before you take a backup, with that file and its log, or with the file alone where no log is its
+     own. Take it with the log alone where the file is nowhere to be found and a log with bytes was at `L`. Copy the file that
+     it ends with to `F`, without a log, and take the last two points here.
+   - Where nothing gave rows so and you have a whole file, copy the newest to `F`: one that was renamed, or that you took out
      of a program, is newer than every backup. Where a log and a journal were kept together with it, copy them before it, to
      `L` and to `F` with `-journal` after its name, as SQLite finds them by these names alone. In this order an open between
      the two is refused. In the other it would find a sound database that lacks the last writes.
@@ -1791,9 +1812,9 @@ there, no file is at the path or an empty one, and the database is whole on that
    file stands in the place of a folder on the way to `F`, as one at `/data/app` where `F` is `/data/app/stats.db`, leave that
    file as it is, as it can be anything's, and ask who runs the machine what it is. Where step 2 needs the folder, they move
    the file away first, and nobody else does.
-   - Where the database is at another path, and the owner of the data says that it belongs there, make no database at `F`, and
-     give the program that path: where the database was moved or renamed, by the steps of "Before you open a database that was
-     moved" above. You are done, and do not take step 2.
+   - Where the database is at another path, and the owner of the data says that it is to stay at that other one, make no
+     database at `F`, and give the program that path: where the database was moved or renamed, by the steps of "Before you
+     open a database that was moved" above. You are done, and do not take step 2.
    - Where no database was ever at `F`, and there is none yet, make a new, empty one, as "A log without its database" says
      above its steps, also of a folder that is missing. Where a file stands in the place of that folder, give the program
      another path instead, in a folder that who runs the machine names, and make the new one there: that path is `F` from then
@@ -1807,7 +1828,8 @@ there, no file is at the path or an empty one, and the database is whole on that
      and do not take step 2.
    - In every other case, and where you cannot find it out, go on to step 2.
 
-2. **Take the steps of "A log without its database", from its first on.** They hold here too, though no log is at `L`: its
+2. **Take the steps of "A log without its database", from its step 1 on**, and not the cases that stand above them, which are
+   for who comes from the words of an error. The steps hold here too, though no log is at `L`: its
    step 1 has a file with bytes copied all the same, where one is at `F` by now, and `lsof 'L'` names a program only where a
    log of no bytes is there. A program can still have the log, deleted, or it was renamed with the file: steps 2 and 4 there
    look for it. A program that has the database open can also have written a log at `L` since, or another one a file at `F`,

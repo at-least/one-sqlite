@@ -1384,6 +1384,51 @@ private let refusedForTheLog = everyKind.flatMap { file in
     }
   }
 
+  /// Why step 5 of README's "A log without its database" has a file looked at before it goes to the path, also one for which no log
+  /// is found anywhere: a program that was killed as SQLite copied its log into the file had copied the page of the table, and not
+  /// yet that of the index, and the log was deleted since. The commands are those of the step and of "Read the rows out of a
+  /// damaged file".
+  @Test func aFileWhoseLogWasLostHalfCopiedOpensAndIsDamagedAndRecoverHasItsRows() async throws {
+    try await withScratch { folder in
+      let path = try newPath(folder)
+      let db = try SQLiteDatabase(path: path, file: .mustBeNew)
+      try await db.write { tx in
+        try tx.execute(
+          "CREATE TABLE \"t\" (\"id\" INTEGER PRIMARY KEY, \"x\" INTEGER NOT NULL) STRICT")
+        try tx.execute("CREATE INDEX \"t_x\" ON \"t\" (\"x\")")
+        try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)")
+      }
+      try await db.emptyWriteAheadLog()
+      let tableRoot: Int = try await db.write { tx in
+        try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)")
+        return try tx.oneValue("SELECT \"rootpage\" FROM \"sqlite_schema\" WHERE \"name\" = 't'")
+      }
+      var file = try Data(contentsOf: URL(filePath: path))
+      let log = try Data(contentsOf: URL(filePath: path + "-wal"))
+      try await db.closeWithEveryFileThere()
+      // the log is a header of 32 bytes, and then each page with 24 bytes before it, of which the first four are its number
+      let frames = stride(from: 32, to: log.count, by: 24 + 4096).map { log[$0..<($0 + 24 + 4096)] }
+      let page = try #require(
+        frames.last { $0.prefix(4).reduce(0) { $0 * 256 + Int($1) } == tableRoot })
+      file.replaceSubrange(((tableRoot - 1) * 4096)..<(tableRoot * 4096), with: page.dropFirst(24))
+
+      let kept = folder.appending(path: "copy")
+      try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: false)
+      try file.write(to: kept.appending(path: "app.db"))
+      let opened = try SQLiteDatabase(path: kept.appending(path: "app.db").path, file: .mustExist)
+      try await opened.closeWithEveryFileThere()
+      let answer = try await shell("sqlite3 copy/app.db 'PRAGMA integrity_check'", in: folder)
+      #expect(answer == "wrong # of entries in index t_x\nrow 2 missing from index t_x\n")
+      let read = try await shell(
+        """
+        sqlite3 copy/app.db .recover > rows.sql
+        sqlite3 -cmd 'PRAGMA foreign_keys = OFF' rows.db < rows.sql > printed
+        sqlite3 rows.db 'PRAGMA integrity_check; SELECT "x" FROM "t" ORDER BY "x"'
+        """, in: folder)
+      #expect(read == "ok\n1\n2\n")
+    }
+  }
+
   /// As a program that was killed leaves the two, of which a person renamed the file alone, and the log once rows were missing.
   /// Of the renamed file, `aRenamedFileThatWasReadUnderItsNewNameIsStillTheVeryFile` shows that it opens without the row 2.
   @Test func theLogPutBesideItsRenamedFileAfterNewWritesDamagesTheDatabase() async throws {
