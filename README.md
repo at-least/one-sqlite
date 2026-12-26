@@ -193,13 +193,16 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   see "Ask a statement's plan" below.
 - `close()` returns `.closed` once the file is no longer open here: the calls already made run first, a call after it throws
   `SQLiteError.closed`. **Where a file of the database is lost it closes nothing and returns `.stillOpen(lostFiles:)`**, with
-  the files that `db.lostFiles()` would name: the program may be the last to have the rows, and does not end ("Watch the files of
-  an open database" below). The compiler warns of a call that drops the answer. `db.closeGivingUpLostFiles()` closes in every
-  case, for a program that has saved its rows, and for a test that has lost a file; neither writes into what is at the path of a
-  lost file, or deletes it. A database never closed closes some time after its last reference goes, by the same look: where a file
-  is lost it keeps its lost files open to the end of the process, and says so on the standard error. `close()` is awaited, so
-  a `deinit` cannot call it, and there is none that blocks: inside a body it would wait for its own thread for ever. A
-  test opens, runs, closes and deletes the file in one async function that takes the test as a closure.
+  the files that `db.lostFiles()` would name: the program may be the last to have the rows, and goes by "Watch the files of an
+  open database" below. Where the system does not say whether a file is lost, it closes nothing either, and returns
+  `.stillOpenAsTheLookFailed(error)`: the program calls it again. That a file was written over in its place, as by `cp`, no
+  close sees: it returns `.closed` then. The compiler warns of a call that drops the answer. `db.closeGivingUpLostFiles()`
+  closes in every case, for a program that a person has told that its rows are saved, and for a test that has lost a file.
+  Neither of the two calls writes into what is at the path of a lost file, or deletes it. A database never closed closes some
+  time after its last reference goes, by the same look: where a file is lost it keeps its lost files open to the end of the
+  process, and says so on the standard error. `close()` is awaited, so a `deinit` cannot call it, and there is none that blocks:
+  inside a body it would wait for its own thread for ever. A test opens, runs, closes and deletes the file in one async function
+  that takes the test as a closure.
 - Until `close()` a committed write may be in the log file (`-wal`) alone, so the database is the file and its log
   together: a copy of the file without its log lacks those writes, a new table included. `close()` can leave the log
   there too, and tells nobody: its documentation says when it copies the log into the file and removes it, and what to
@@ -490,7 +493,9 @@ func words(of error: SQLiteError, setting: String, newOne: String) -> String? {
   - `.notBeforeTheSteps`: a later start can go through and cost the rows that could still be saved, so nothing starts it before a
     person has taken the steps. It ends with a status after which the supervisor leaves it, as with `RestartPreventExitStatus=75` in a
     unit of systemd, and is started by hand once the steps are taken. The next start of the machine starts it too, unless it leaves
-    itself a mark: "Watch the files of an open database" below has one.
+    itself a mark: before it ends it writes the error's words into a file whose name begins with `do-not-open`, in one of the folders in
+    which `mayOpenTheDatabase` of "Watch the files of an open database" below looks before each open. The steps say when a person
+    moves it away.
   - `.notBeforeSomethingIsMended`: no start goes through until a person has mended what the words name, as a folder at the path, a
     wrong path or a right that is lacking. No row is lost by a start, and none is of use: it ends with that status too.
   - `.canGoThroughByItself`: another connection's lock, too many open files, no thread, another journal mode for a moment. It ends with
@@ -615,15 +620,20 @@ func saveIfAFileIsLost(from db: SQLiteDatabase, into folder: String) async throw
 - The program runs on after that, and does not call `db.vacuum()`, which can write the log into a file that was emptied, nor
   `db.closeGivingUpLostFiles()`, by which what it alone has is gone. `db.close()` and `db.emptyWriteAheadLog()` look for a lost
   file first, and do nothing where one is: the first returns `.stillOpen(lostFiles:)`, and the second throws
-  `SQLiteError.filesAreLost`. A program that meets either by its own call does what the code above does. It does not end itself: a supervisor would start it again, and it would open what is at the path now. What it does where it is told
-  to end all the same stands below.
+  `SQLiteError.filesAreLost`, each with the files. A program that meets either by its own call does what the code above does
+  once `lost` is not empty, with the files that it was given, and does not ask again: a later answer can be empty, as is said
+  below. It does not end itself: a supervisor would start it again, and it would open what is at the path now. What it does
+  where it is told to end all the same stands below.
+- `db.lostFiles()` throws where the system does not say whether a file is lost, as for a folder that the program may not look into any
+  more. That does not say that none is: the loop catches the error, tells a person once, runs on, and asks again a second later.
 - **`db.lostFiles()` does not see everything.** It stays empty where the file or its log was written over in its place, as
   by `cp`, where the log was cut or emptied, and where a file that was emptied or cut has bytes again, as an ordinary write
   can copy the log into it within a tenth of a second. So never copy a backup over the file of a database that a program has
   open, but end every program that has it open first. And where a read, a write or `writeCopy(to:)` fails with "malformed",
   with "not a database" or with a disk I/O error of the code 522 (`isOfDamagedFiles` of the error's `SQLiteFailure` is true for
   each of the three), let the program stop its work, tell a person, and not end, as for a lost file, but write no copy: that can
-  cost rows which its memory alone has. Nor does it name a loss from before the program opened the database. The open
+  cost rows which its memory alone has. From then on it does not call the code above any more either, which would write one. Nor
+  does `db.lostFiles()` name a loss from before the program opened the database. The open
   itself is refused there, with the code 522, where another program has pages in a log that is not the one at the path. Where
   that log had just been emptied, by `db.emptyWriteAheadLog()` or by SQLite, there is no page to tell it by, and the open
   succeeds.
@@ -717,7 +727,9 @@ of a machine that shuts down. It gives what it still has first, as all of that i
   trap. A program that does not catch it is ended by the signal at once, and gives nothing.
 - Where it has met no loss and no damage, it stops its work and calls `db.close()`, and ends where that returns `.closed`. Where it
   returns `.stillOpen(lostFiles:)` a file was lost since the last look, and it ends by `end` below, as is said here of a program
-  that lost a file. **`.closed` does not show that no file was written over by `cp`**: the close then writes the log into it, and
+  that lost a file: it gives those files to `aCopyCanLackRows(after:)` below, as it does with an answer of `db.lostFiles()`. Where
+  it returns `.stillOpenAsTheLookFailed(error)` it calls `db.close()` again, and ends by `end` too where the third answer is that
+  one still. **`.closed` does not show that no file was written over by `cp`**: the close then writes the log into it, and
   rows that the memory alone had are gone. Nothing here tells the program so, but a read or a write that failed before.
 - A SIGKILL follows, which no program can catch: systemd sends it after the unit's `TimeoutStopSec=`, by the manual
   systemd.service(5), and `systemctl show -p TimeoutStopUSec <unit>` prints how long that is. Set that time before it is
@@ -2930,7 +2942,7 @@ func whatDeletingTenRuns(besideNotes count: Int) async throws -> [StatementThatR
   let db = try SQLiteDatabase(path: folder.appending(path: "test.db").path, file: .mustBeNew)
   try await makeNotes(old: 10, new: count, in: db)
   let statements = try await statementsThatRan(on: db) { try await deleteOldNotes(in: db) }
-  await db.close()
+  _ = await db.close()
   return statements
 }
 
