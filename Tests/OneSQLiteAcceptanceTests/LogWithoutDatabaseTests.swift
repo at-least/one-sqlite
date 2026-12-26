@@ -555,6 +555,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
         || self == .deletedBesideALateLog
     }
     var isRefusedAtFirst: Bool { self == .otherBytes || self == .textBesideALateLog }
+    var leavesThePagesBehindTheHeader: Bool { self == .zeros || self == .otherBytes }
 
     func harm(_ file: Data) -> Data? {
       switch self {
@@ -588,6 +589,20 @@ private let refusedForTheLog = everyKind.flatMap { file in
     }
   }
 
+  /// Of README, for a file whose first 100 bytes are lost.
+  private func linesOfREADMEThatGiveAHeader(pageSize: Int, _ encoding: TextEncoding) throws
+    -> String
+  {
+    let ofTheUsual = try commandOfREADME(
+      "sqlite3 header.db \"PRAGMA page_size = 4096; PRAGMA encoding = 'UTF-8'; CREATE TABLE t (x)\""
+    )
+    return try [
+      ofTheUsual.replacing("4096", with: "\(pageSize)").replacing("UTF-8", with: encoding.rawValue),
+      commandOfREADME("dd if=header.db of=copy/app.db bs=100 count=1 conv=notrunc"),
+      commandOfREADME("dd if=/dev/zero of=copy/app.db bs=1 count=4 seek=92 conv=notrunc"),
+    ].joined(separator: "\n")
+  }
+
   /// By the very commands of README, under "Read the rows out of a damaged file", in the order in which its step 2 gives them.
   @Test(arguments: Harm.allCases, TextEncoding.allCases)
   func theCommandsOfREADMEReadEveryRowOutOfADamagedFileAndItsLog(
@@ -598,8 +613,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
     if let writeTheEncoding { makeAFileOfTheLog.insert(writeTheEncoding, at: 3) }
     let recover = try commandOfREADME(Self.takeTheRowsOut)
     let write = try commandOfREADME(Self.writeTheRows)
-    let beginningOfZeros = try commandOfREADME(
-      "dd if=/dev/zero of=copy/app.db bs=100 count=1 conv=notrunc")
+    let giveAHeader = try linesOfREADMEThatGiveAHeader(pageSize: 4096, encoding)
     try await withScratch { folder in
       let path = folder.appending(path: "test.db").path
       let begun = try await shell(
@@ -643,19 +657,16 @@ private let refusedForTheLog = everyKind.flatMap { file in
         said = try await shell(recover, in: folder)
         #expect(
           said.contains("file is not a database") == harm.isRefusedAtFirst, "it said: \(said)")
-        if harm.isRefusedAtFirst {
-          try makeTheCopy()
-          _ = try await shell(beginningOfZeros, in: folder)
-          if let writeTheEncoding { _ = try await shell(writeTheEncoding, in: folder) }
-          said = try await shell(recover, in: folder)
-        } else if harm == .zeros, let writeTheEncoding {
+        if harm == .zeros, encoding != .utf8 {
           _ = try await shell(write, in: folder)
           #expect(
             try await shell("sqlite3 rows.db .tables", in: folder) == "",
             "without its encoding the file gives no table, of which README tells")
           try FileManager.default.removeItem(at: folder.appending(path: "rows.db"))
+        }
+        if harm.leavesThePagesBehindTheHeader {
           try makeTheCopy()
-          _ = try await shell(writeTheEncoding, in: folder)
+          _ = try await shell(giveAHeader, in: folder)
           said = try await shell(recover, in: folder)
         }
       }
@@ -1434,8 +1445,76 @@ private let refusedForTheLog = everyKind.flatMap { file in
     }
   }
 
-  /// As README says in step 2 of "Read the rows out of a damaged file": `.recover` gives the row 2 only once the first page is zeros.
-  @Test func aRowThatItsTableHasLostIsInItsIndexStillAndCommandsOfREADMEGiveIt() async throws {
+  /// The file and its log, in the folder `kept`, of a database whose table is damaged in the file: the row 1 is in the
+  /// index there, and the row 2 in the index in the log alone.
+  private func leaveAnIndexOfALostTable(_ folder: URL, pageSize: Int, _ encoding: TextEncoding)
+    async throws
+  {
+    let printed = try await shell(
+      """
+      mkdir kept copy
+      sqlite3 app.db "PRAGMA page_size = \(pageSize)" "PRAGMA encoding = '\(encoding.rawValue)'" "PRAGMA journal_mode = WAL" \
+        'CREATE TABLE "t" ("id" INTEGER PRIMARY KEY, "x" TEXT)' 'CREATE INDEX "t_x" ON "t" ("x")' \
+        "INSERT INTO \"t\" VALUES (1, 'the é of 𝄞')" "PRAGMA wal_checkpoint(TRUNCATE)" \
+        "INSERT INTO \"t\" VALUES (2, 'a later one')" ".shell cp app.db app.db-wal kept"
+      """, in: folder)
+    try #require(printed == "wal\n0|0|0\n")
+    let kept = folder.appending(path: "kept")
+    var file = try Data(contentsOf: kept.appending(path: "app.db"))
+    try #require(file.count == 3 * pageSize)
+    // the table is the page 2. In the log it is whole: what is asked here is what the index gives
+    file.replaceSubrange(pageSize..<(2 * pageSize), with: Data(repeating: 0xA5, count: pageSize))
+    try file.write(to: kept.appending(path: "app.db"))
+  }
+
+  /// As README says in step 2 of "Read the rows out of a damaged file": a small file and a large one, in each encoding, with the header of the file and
+  /// without, of which an entry stands in the log alone.
+  @Test(arguments: [512, 1024, 4096, 65536], TextEncoding.allCases)
+  func anIndexGivesTheRowsOfTheFileAndThoseOfTheLogByTheCommandsOfREADME(
+    _ pageSize: Int, _ encoding: TextEncoding
+  ) async throws {
+    let header = try linesOfREADMEThatGiveAHeader(pageSize: pageSize, encoding)
+    let zeros = try commandOfREADME(
+      "dd if=/dev/zero of=copy/app.db bs=1 seek=100 count=3996 conv=notrunc")
+    let commands = try [
+      commandOfREADME("sqlite3 copy/app.db \"PRAGMA wal_checkpoint\""),
+      zeros.replacing("3996", with: "\(pageSize - 100)"),
+      commandOfREADME("sqlite3 copy/app.db .recover > pages.sql"),
+      commandOfREADME("sqlite3 -cmd \"PRAGMA foreign_keys = OFF\" pages.db < pages.sql"),
+    ].joined(separator: "\n")
+    let entries = try commandOfREADME(
+      "sqlite3 pages.db \"SELECT * FROM lost_and_found WHERE id IS NULL\"")
+    try await withScratch { folder in
+      try await leaveAnIndexOfALostTable(folder, pageSize: pageSize, encoding)
+      let size = try await shell(
+        commandOfREADME("od -An -tu1 -j16 -N2 app.db"), in: folder.appending(path: "kept"))
+      let numbers = size.split(whereSeparator: \.isWhitespace).compactMap { Int($0) }
+      #expect(numbers == [pageSize / 256 % 256, pageSize / 65536])
+      func given(_ copied: String, losingTheHeader: Bool) async throws -> [String] {
+        _ = try await shell("rm -f copy/* pages.* header.db; cp \(copied) copy", in: folder)
+        if losingTheHeader {
+          let file = try FileHandle(forUpdating: folder.appending(path: "copy/app.db"))
+          try file.write(contentsOf: Data(repeating: 0xA7, count: 100))
+          try file.close()
+          _ = try await shell(header, in: folder)
+        }
+        _ = try await shell(commands, in: folder)
+        return try await shell(entries, in: folder).split(separator: "\n").map {
+          $0.split(separator: "|", omittingEmptySubsequences: false).suffix(2)
+            .joined(separator: "|")
+        }.sorted()
+      }
+      for losingTheHeader in [false, true] {
+        #expect(
+          try await given("kept/app.db", losingTheHeader: losingTheHeader) == ["the é of 𝄞|1"])
+        #expect(
+          try await given("kept/app.db kept/app.db-wal", losingTheHeader: losingTheHeader)
+            == ["a later one|2", "the é of 𝄞|1"])
+      }
+    }
+  }
+
+  @Test func theRowsThatOnlyAnIndexHasAreNamedByTheStatementOfREADME() async throws {
     try await withScratch { folder in
       try await leaveAFileWhoseLogWasLostHalfCopied(folder, copied: "t_x")
       let read = try await shell(
@@ -1443,21 +1522,11 @@ private let refusedForTheLog = everyKind.flatMap { file in
         sqlite3 copy/app.db .recover > rows.sql
         sqlite3 -cmd 'PRAGMA foreign_keys = OFF' rows.db < rows.sql > printed
         sqlite3 rows.db .tables 'SELECT * FROM "t"'
+        dd if=/dev/zero of=copy/app.db bs=1 seek=100 count=3996 conv=notrunc 2> printed
+        sqlite3 copy/app.db .recover > pages.sql
+        sqlite3 -cmd 'PRAGMA foreign_keys = OFF' pages.db < pages.sql > printed
         """, in: folder)
       #expect(read == "t\n1|10\n", "the row 2 is lost by .recover alone, which says nothing of it")
-      let commands = [
-        "dd if=/dev/zero of=copy/app.db bs=4096 count=1 conv=notrunc",
-        "sqlite3 copy/app.db .recover > pages.sql",
-        "sqlite3 -cmd \"PRAGMA foreign_keys = OFF\" pages.db < pages.sql",
-        "sqlite3 pages.db \"SELECT * FROM lost_and_found WHERE id IS NULL\"",
-      ]
-      for command in commands { _ = try commandOfREADME(command) }
-      _ = try await shell(commands.dropLast().joined(separator: "\n"), in: folder)
-      let entries = try await shell(commands[3], in: folder)
-      let ofTheIndex = entries.split(separator: "\n").map {
-        $0.split(separator: "|", omittingEmptySubsequences: false).suffix(2).joined(separator: "|")
-      }
-      #expect(ofTheIndex == ["10|1", "20|2"])
       let ofLostRows = try commandOfREADME(
         "SELECT * FROM lost_and_found WHERE id IS NULL AND rootpgno = 3 AND c1 NOT IN (SELECT \"id\" FROM \"read\".\"t\");"
       )

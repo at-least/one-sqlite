@@ -2501,19 +2501,30 @@ row after the last one that you have can be missing.
    prints alone, as the second leaves out a row without a word where its key is taken or it breaks another rule of its table.
    A damaged page can give one key twice. `check.db` is not used after that.
 
-   - Where the first command says "file is not a database", make a new copy again, and write zeros over the first 100 bytes
-     of its file, which hold no row: `dd if=/dev/zero of=copy/app.db bs=100 count=1 conv=notrunc`. They hold the encoding of
-     the texts: for a database in UTF-16 give the line of the next point after this one. Then give the commands again, with new
-     names for all that they write. Where the first says so again, as of a file of a few bytes, nothing of the database is
-     left in the file: count it as lost, and begin with the first point of this step, with the log. Without a log it gives no
-     row.
-   - **Write the encoding of a database in UTF-16 into the file** where the first 100 bytes were lost, by your zeros or by the
-     damage, and where you make the file out of a log. Where the log has the first page the line is not needed, and does no
-     harm. The encoding stands in the bytes 56 to 59, and SQLite reads zeros there as UTF-8. No command says an error then:
-     `rows.db` has no table and no row, though the file has pages, or the texts in `lost_and_found` are empty, cut after a
-     letter, or of wrong letters. `PRAGMA encoding` in the backup says the encoding, or whoever wrote the program knows it.
-     For `UTF-16le` give this line in a new copy, after the zeros where you write them, or after the third line of those that
-     make a file out of a log, and then the commands that follow:
+   - **Where the first command says "file is not a database", or `head -c 15` of the file prints something else than
+     `SQLite format 3`, the first 100 bytes of the file are lost.** They hold no row, but the size of its pages and the encoding
+     of its texts. Make a new copy again, with new names for all that the commands write, and give its file those of a new
+     database before the first command:
+
+     ```sh
+     sqlite3 header.db "PRAGMA page_size = 4096; PRAGMA encoding = 'UTF-8'; CREATE TABLE t (x)"
+     dd if=header.db of=copy/app.db bs=100 count=1 conv=notrunc
+     dd if=/dev/zero of=copy/app.db bs=1 count=4 seek=92 conv=notrunc
+     ```
+
+     - 4096 is the usual size of a page. The log has that of its database, as is said under the lines above that make a file out
+       of one, and `PRAGMA page_size` in the backup says it too. `PRAGMA encoding` in the backup says the encoding, or whoever
+       wrote the program knows it: `UTF-8`, `UTF-16le` or `UTF-16be`.
+     - By a wrong size or a wrong encoding no command says an error: `rows.db` has no table and no row, though the file has pages,
+       or the texts in `lost_and_found` are empty, cut after a letter, or of wrong letters. Where nobody knows the two, take the
+       lines with each size from 512 to 65536, each twice the one before, and with each encoding, in a new copy and with new
+       names. The right ones are those with which the tables come, or the texts can be read.
+     - Where the file has fewer bytes than one page, as where a text of a few bytes was copied over it, nothing of the database is
+       left in it: count it as lost, and begin with the first point of this step, with the log. Without a log it gives no row.
+   - **Write the encoding of a database in UTF-16 into the file that you make out of a log**, as SQLite reads zeros there as
+     UTF-8, and the texts are lost or wrong as is said in the point before. Where the log has the first page the line is not
+     needed, and does no harm. For `UTF-16le` give it after the third line of those that make the file, and then the commands
+     that follow:
 
      ```sh
      printf '\002' | dd of=copy/app.db bs=1 seek=59 conv=notrunc
@@ -2523,7 +2534,7 @@ row after the last one that you have can be missing.
      - A `PRAGMA encoding` in the first line of those that make a file out of a log does not do it: SQLite writes the encoding
        into a file with its first table.
      - Where nobody knows the encoding, take the commands without the line, with `'\002'` and with `'\003'`, each in a new
-       copy and with new names. The right one is that with which the tables come, or the texts can be read.
+       copy and with new names, as is said in the point before.
    - The second and the third command each print `defensive off`, or nothing at all, as with `sqlite3` 3.46.1: that goes by
      the version, and neither is an error. **Any other line of theirs says that a statement of `rows.sql` did not do its
      work**, which writes a row, or makes a table, an index or a trigger. The line names its first line, as
@@ -2558,8 +2569,7 @@ row after the last one that you have can be missing.
      - **Where `id` is NULL, it is a row of a table WITHOUT ROWID, or an entry of an index.** An entry repeats columns of a
        row of a table, and has the rowid of that row last, or the key of a table WITHOUT ROWID. Write no entry into a table.
        Where the row that it repeats is nowhere, the entry is what is left of it, and the point on indexes after these says
-       what becomes of it. SQLite makes an
-       index also for each UNIQUE, and for a PRIMARY KEY that is no INTEGER one.
+       what becomes of it. SQLite makes an index also for each UNIQUE, and for a PRIMARY KEY that is no INTEGER one.
      - `c0`, `c1` and so on are the columns in the order in which the row has them, which is that of the definition, but
        WITHOUT ROWID the columns of the key come first. `nfield` says how many the row has. A generated column that is
        VIRTUAL, as one is that is not called STORED, is not among them, and each column after it stands one place earlier
@@ -2567,23 +2577,34 @@ row after the last one that you have can be missing.
        was written is not among them either: it has its default value.
    - **An index can have rows still that its table has lost**, as the two are on pages of their own, and `.recover` says no word
      of them where it could read the definitions. Look for them wherever a table has an index, a UNIQUE or a PRIMARY KEY that is
-     no INTEGER one, also where no row seems to be missing: rows that are lost at the end leave no gap in the keys. In a new copy,
-     of the file alone and without its log, write zeros over the whole first page, so that no definition is read and every page
-     comes out as rows of `lost_and_found`:
+     no INTEGER one, also where no row seems to be missing: rows that are lost at the end leave no gap in the keys. Take these
+     commands twice, each time in a new folder with new names for what they write: once with a copy of the file alone, and once
+     with a copy of the file and its own log, but never with another log. The entries of the last writes are in the log alone, and
+     one that is whole in the file can be on a page that is damaged in the log, so neither gives all. Where no log of its own is
+     there, once is enough.
 
      ```sh
-     dd if=/dev/zero of=copy/app.db bs=4096 count=1 conv=notrunc
+     sqlite3 copy/app.db "PRAGMA wal_checkpoint"
+     dd if=/dev/zero of=copy/app.db bs=1 seek=100 count=3996 conv=notrunc
      sqlite3 copy/app.db .recover > pages.sql
      sqlite3 -cmd "PRAGMA foreign_keys = OFF" pages.db < pages.sql
      sqlite3 pages.db "SELECT * FROM lost_and_found WHERE id IS NULL"
      ```
 
-     - 4096 is the usual size of a page. That of the file is in the file from which you made the copy, unless its first 100
-       bytes were lost: `od -An -tu1 -j16 -N2 app.db` prints it as two numbers, of which it is the first times 256, as 4096 is of
-       `16 0`, or 65536 of `0 1`. For a database in UTF-16 the line on the encoding above goes after the first one here.
+     - The first writes the log into the copy, and prints three numbers. Where it says "malformed" the first page is damaged:
+       go on all the same, as the log is written into the copy too. Look that no log is beside it then.
+     - The second writes zeros over the first page behind its first 100 bytes, so that no definition is read and every page
+       comes out as rows of `lost_and_found`. The `count` is the size of a page less 100, and 3996 is for the usual 4096.
+       `od -An -tu1 -j16 -N2 app.db`, given to the file from which you made the copy, prints the size as two numbers, of which
+       it is the first times 256, as 4096 is of `16 0`, 1024 of `4 0`, or 65536 of `0 1`.
+     - Where the first 100 bytes of the file are lost, give the three lines above that begin with `sqlite3 header.db` before
+       these, in both copies, with the page's size and the encoding that you found there. Otherwise the file has both, and
+       nothing is to be written for the encoding.
+     - Where you made the file out of a log, take the commands once, with a copy of the file so made: the log is in it.
      - The last command prints the entries. The columns of an entry are those of its index, in the order of its definition, and
        after them the rowid of the row in the table, or the key of a table WITHOUT ROWID. Compare that with the keys in
-       `rows.db`: one that is not there is of a row that is lost, or of one that was deleted, and the owner says which. For the
+       `rows.db`: one that is not there is of a row that is lost, or of one that was deleted, and the owner says which. One that
+       only the file alone gives can be of a row that the last writes deleted or changed: say so to the owner. For the
        index of one column, whose number in `rootpgno` is 3 here, and a table `"t"` with the key `"id"`, this gives those alone,
        after `ATTACH 'rows.db' AS "read";` in `sqlite3 pages.db`:
        `SELECT * FROM lost_and_found WHERE id IS NULL AND rootpgno = 3 AND c1 NOT IN (SELECT "id" FROM "read"."t");`
