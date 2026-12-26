@@ -1594,6 +1594,30 @@ private let refusedForTheLog = everyKind.flatMap { file in
     }
   }
 
+  /// As step 8 of README's "Have a running program give its rows" says of a program that takes SQL, whose log is deleted while it runs.
+  /// The transaction is that of step 1, with the change of step 7.
+  @Test(arguments: [false, true])
+  func aProgramThatTakesSQLWritesTheCopyOfStep8OnlyOnceItsTransactionIsRolledBack(
+    _ rollsBack: Bool
+  ) async throws {
+    try await withScratch { folder in
+      let end = try commandOfREADME("ROLLBACK;")
+      _ = try commandOfREADME("VACUUM INTO '<new path>';")
+      let printed = try await shell(
+        """
+        sqlite3 app.db 'PRAGMA journal_mode = WAL' 'CREATE TABLE "t" ("x" INTEGER NOT NULL)' > made
+        sqlite3 app.db 'INSERT INTO "t" VALUES (1)' '.shell rm app.db-wal' 'BEGIN IMMEDIATE' 'PRAGMA user_version = 0' \
+          'SELECT "x" FROM "t"' \(rollsBack ? "'\(end)'" : "") "VACUUM INTO 'copy.db';" || true
+        test -e copy.db && sqlite3 copy.db 'SELECT "x" FROM "t"'
+        """, in: folder)
+      if rollsBack {
+        #expect(printed == "1\n1\n")
+      } else {
+        #expect(printed.contains("cannot VACUUM from within a transaction"), "\(printed)")
+      }
+    }
+  }
+
   /// A copy by `VACUUM INTO` has every row, those of the log too, but on other pages than the log has them: so many rows were
   /// deleted here before that the pages lie otherwise in it. README's steps, under "A log without its database", take it as
   /// any other file, for which the log is moved away.

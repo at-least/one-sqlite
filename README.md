@@ -1269,8 +1269,10 @@ other programs that have the database open and keeps the rest out. Then go by th
      in the folder that it has now, or where nobody can say, have each program that has the database open give both before
      you end it, also where a step there would end it without**: every key and then a copy to a new path, by the steps 1 to 8
      of "Have a running program give its rows" below, up to where step 8 ends the program. The copy is asked for where step 8
-     says so, and not before. Where its log was deleted, take that out of it before you ask, and once more after, as step 2
-     of "A log without its database" and step 8 there say. Write the rows that the owner of the data chose there into the
+     says so, and not before. Where its log was deleted, take that out of it before you ask, as step 2 of "A log without its
+     database" says, and run `sudo kill -CONT <pid>` then, as the program is stopped by that and answers nothing. Take it out
+     once more after the copy, as step 8 there says, and leave the program stopped: the end of which step 8 speaks there is
+     not for you, as it comes later here. Write the rows that the owner of the data chose there into the
      database of the rows alone, and keep that. The program's file, though it was renamed or deleted since, can lack rows
      that the program's memory still has. Then go on with that section where you were in it, or from the step named above
      where you had not begun it: it says when the program is ended.
@@ -1292,6 +1294,9 @@ other programs that have the database open and keeps the rest out. Then go by th
      **The file to which you added rows has its log in it already. An old log or a journal beside it takes the added rows out
      again, or damages it, without a word.** So put that file at the path in this one way, whichever step you came from, and in
      place of what that step says of a file and a log at the path:
+     - See that every program that had the database open is ended. Where the step from which you came has not had you end one
+       yet, end it now, as each has given every key and a copy: by `sudo kill -KILL <pid>` where it is stopped, and otherwise
+       by its own way or by `sudo kill <pid>`. One that runs on can write its log over the file that you put there.
      - Move what is at `F`, at `L`, and at `F` with `-journal` after it to a new folder, also what you have put there yourself,
        as by step 4 of "A log without its database". Put none of them back.
      - Copy the file to `F`, with nothing beside it.
@@ -2299,9 +2304,11 @@ without one. Then ask it for its rows as any other.
    they have answered, however long that is, as what it still has can be asked for only while it runs. Ask it for each row
    that they name and that you have not asked for yet, as in the steps 3 to 6 and then 7. Where it answers "file is not a
    database" to each by now, it gives nothing more. Where you were to ask for no copy before this step, have it write one
-   after that, and not earlier, to a new path. Such a copy takes the place of no row that you read: where it has another value
-   for one, show the owner both. Where it has no way to, or that fails, or gives without an error no more than the backup has,
-   the rows that you read are all that it gives.
+   after that, and not earlier, to a new path. A program that takes SQL has the transaction of step 1 or of step 7 open still,
+   and SQLite makes no copy inside one: give it `ROLLBACK;` first, which you were not to give before, as nothing is read after
+   it but this copy, and then `VACUUM INTO '<new path>';`. Such a copy takes the place of no row that you read: where it has
+   another value for one, show the owner both. Where it has no way to, or that fails, or gives without an error no more than
+   the backup has, the rows that you read are all that it gives.
 
    **Then end the program**, unless the step that sent you here says only to go this far: go back to that one then, which says when
    it is ended. What it writes after your reads is lost. Where you took a deleted log out of it before, do not
