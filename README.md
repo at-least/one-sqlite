@@ -634,10 +634,11 @@ func saveIfAFileIsLost(from db: SQLiteDatabase, into folder: String) async throw
 - The program runs on after that, and does not call `db.vacuum()`, which can write the log into a file that was emptied, nor
   `db.closeGivingUpLostFiles()`, by which what it alone has is gone. `db.close()` and `db.emptyWriteAheadLog()` look for a
   lost file first, and do nothing where one is: the first returns `.stillOpen(lostFiles:)`, and the second throws
-  `SQLiteError.filesAreLost`, each with the files. A program that meets either by its own call does what the code above does
-  once `lost` is not empty, with the files that it was given, and does not ask first whether they are lost still: a later
-  answer can be empty, as is said below. It does not end itself: a supervisor would start it again, and it would open what is
-  at the path now. What it does where it is told to end all the same stands below.
+  `SQLiteError.filesAreLost` (caught as `SQLiteError.filesAreLost(let files, _)`), each with the files. A program that meets
+  either by its own call does what the code above does once `lost` is not empty, with the files that it was given, and does
+  not ask first whether they are lost still: a later answer can be empty, as is said below. It does not end itself: a
+  supervisor would start it again, and it would open what is at the path now. What it does where it is told to end all the
+  same stands below.
 - `db.lostFiles()` throws where the system does not answer how long the database's file is that the program has open. That
   does not say that no file is lost: the loop catches the error, tells a person once, runs on, and asks again a second later.
 - **Three files that are told as `.missing` can stand at their paths unharmed**: the program may not search their folder any
@@ -777,10 +778,21 @@ of a machine that shuts down. It gives what it still has first, as all of that i
 - Where it has met no loss and no damage, it stops its work and calls `db.close()`, and ends where that returns `.closed`.
   Where it returns `.stillOpen(lostFiles:)` a file was lost since the last look, and it ends by `end` below, as is said here
   of a program that lost a file: it gives those files to `aCopyCanLackRows(after:)` below, as it does with an answer of
-  `db.lostFiles()`. Where it returns `.stillOpenAsAFileIsDamaged(error)` a call has met a damaged file, and it ends by `end`,
-  as the first of the cases below. Where it returns `.stillOpenAsTheLookFailed(error)` it calls `db.close()` again, and ends
-  by `end` too where the third answer is that one still. **`.closed` does not show that no file was written over by `cp`**:
-  where no read or write has come upon that, the close writes the log into it, and rows that the memory alone had are gone.
+  `db.lostFiles()`. Where it returns `.stillOpenAsAFileIsDamaged(error)` a call has met a damaged file, and it ends by
+  `end`, as the first of the cases below. Where it returns `.stillOpenAsTheLookFailed(error)` it calls `db.close()` again,
+  and ends by `end` too where the third answer is that one still. **`.closed` does not show that no file was written over by
+  `cp`**: where no read or write has failed by that, the close writes the log into it, and rows that the memory alone had
+  are gone. A read can also give the older rows of that file with no error. So a program asks two things in one `db.read`
+  before it calls `db.close()`:
+  - the highest key of each table whose highest rows it never deletes. One that is lower than the one that it noted, as is
+    said of `rows` below, shows that an older file was copied over this one;
+  - `SELECT "quick_check" FROM pragma_quick_check`, as rows that were written after such a copy make the highest key look
+    right. It reads the whole file, so try how long that takes, and set the stop time for it: the time comes off `within`
+    too.
+
+  Where a key is lower, the read fails, or the check gives a line that is neither `ok` nor one of the two kinds that step 5
+  of "A file that was replaced during the open" below excuses, it does not close, but ends by `end` as after a damaged file.
+  This does not prove that nothing was copied over the file: an older copy that has the same keys shows neither.
 - A SIGKILL follows, which no program can catch: systemd sends it after the unit's `TimeoutStopSec=`, by the manual
   systemd.service(5), and `systemctl show -p TimeoutStopUSec <unit>` prints how long that is. Set that time before it is
   needed. How long the reads and a copy of your database last nobody can say but by trying it there.
@@ -817,11 +829,13 @@ of a machine that shuts down. It gives what it still has first, as all of that i
 
 This is that way out. Before it is called, `stopWork()` has returned, and so has every read, and a copy that was under way.
 For that `stopWork()` cancels the tasks of the writes and reads that still wait, and awaits them: left to themselves the
-writes wait the whole `busyTimeout` for a lock of another program, one after the other, and the SIGKILL can come before `end`
-has begun. The task of a write that is cancelled ends before the write has let go of its wait for a lock, and no call is there for
-that wait alone: `stopWork()` calls `db.pagesWritten()` last, from a task that is not cancelled, which returns once every write
-called before it has ended, one that threw or was cancelled too. It waits for no read. The time that all this takes comes off
-`within`.
+writes wait the whole `busyTimeout` for a lock of another program, one after the other, and the SIGKILL can come before
+`end` has begun. The task of a write that is cancelled ends before the write has let go of its wait for a lock, and no call
+is there for that wait alone: `stopWork()` calls `db.pagesWritten()` last, from a task that is not cancelled, which returns
+once every write called before it has ended, one that threw or was cancelled too. It waits for no read. None of the tasks
+that it cancels calls `stopWork()` itself, also not the one whose read or write has met the damage: it would wait for its
+own end. That one gives its error to a task apart, the one that also hears of the SIGTERM, which calls `stopWork()` and then
+does the rest. The time that all this takes comes off `within`.
 
 - `whoseCopyCanLackRows` is true in the first of the three cases, and once `aCopyCanLackRows(after:)`, which stands before
   `end` below, was true of an answer of `db.lostFiles()`. It is true of one that says of the database's own file that it is
@@ -838,50 +852,57 @@ called before it has ended, one that threw or was cancelled too. It waits for no
   looks, or the log went first and the file before the next look, no answer may tell of it, and none ever tells that a program
   opened the file under a new name and changed it there: `end` then takes the copy alone for enough, and it can lack rows. The
   steps below have the person ask about that.
-- `rows` has the statement of step 3 of "Have a running program give its rows" below for each key of its step 4, each written
-  on one line. Nobody gives the program a key then, so it makes them by itself. The keys that the last backup lacks come
-  first, of all tables, those of the table with the fewest rows before the others, and in each from the highest down. For that
-  the program notes the highest key of each table (the highest `"rowid"`, where the key is a text) right before each backup is
-  begun, and again each time it asks `db.lostFiles()`, as the question can fail later. **It keeps the highest number that it
-  ever noted for a table, and never puts a lower one in its place**: once another file was at the path, the question can give
-  the highest key of an older state, with no error. Once its work has stopped, its reads too, it notes no more, and the keys
-  that it noted last stand from then on: it writes no row after that. It begins past that highest one by as many keys as can
-  be written between two notes, and no more, as each takes time too. You choose that number for each table, by what the
-  program does: the most rows that it adds there in the time from one note to the next, an import counted in, and twice that
-  for room, as a note can come late. For one that adds up to 50 rows in a second and notes each second that is 100. Rows that
-  were changed since the backup come next, where the program can name them, and then all others. Without that a changed row
-  that is not reached is lost, though the backup has its older one. All these statements are in its memory at once, so give it
-  of the last kind no more than the time lasts for, at some 2,000 for each second, which one busy machine read. Give it all of
-  the first two kinds however short the time is. **Where there is no backup, every key is one that it lacks**: give then those
-  of the last days, or as many as you choose, as the first kind, and the older ones as the last. And tell the person which
-  keys were left out, as no file names them. One message right before `end` does so, whose time comes off `within`. It also
-  says the highest key that was noted of each table, as a key above that may never have been written, and which keys `rows`
-  has, in their order, as "t 900 to 500, then notes 80 to 1": where the time is over first, `-writer.sql` has only the first
-  statement that was not asked, and the number of all that were not. The readers are asked in another order: the keys that are
-  missing in the end are those of `rows` that no file has an `INSERT` for. Those that `-readers.sql` alone has an `INSERT` for
-  are in doubt too: it can be an older row.
+- `rows` has the statement of step 3 of "Have a running program give its rows" below for each key of its step 4, each
+  written on one line. Nobody gives the program a key then, so it makes them by itself. The keys that the last backup lacks
+  come first, of all tables, those of the table with the fewest rows before the others, and in each from the highest down.
+  For that the program notes the highest key of each table (the highest `"rowid"`, where the key is a text) right before
+  each backup is begun, and again each time it asks `db.lostFiles()`, as the question can fail later. **It keeps the highest
+  number that it ever noted for a table, and never puts a lower one in its place**: once another file was at the path, the
+  question can give the highest key of an older state, with no error. Once its work has stopped, its reads too, it notes no
+  more, and the keys that it noted last stand from then on: it writes no row after that. It begins past that highest one by
+  as many keys as can be written between two notes, and no more, as each takes time too. You choose that number for each
+  table, by what the program does: the most rows that it adds there in the time from one note to the next, an import counted
+  in, and twice that for room, as a note can come late. For one that adds up to 50 rows in a second and notes each second
+  that is 100. Rows that were changed since the backup come next, where the program can name them, and then all others.
+  Without that a changed row that is not reached is lost, though the backup has its older one. All these statements are in
+  its memory at once, so give it of the last kind no more than the time lasts for. That time is a quarter of `within`, from
+  which quarter one `busyTimeout` is taken off, as each of the three turns reads them all, at some 2,000 for each second,
+  which one busy machine read. Give it all of the first two kinds however short the time is. **Where there is no backup,
+  every key is one that it lacks**: give then those of the last days, or as many as you choose, as the first kind, and the
+  older ones as the last. And tell the person which keys were left out, as no file names them. One message right before
+  `end` does so, whose time comes off `within`: so choose the keys by a first reckoning of `within`, send the message, and
+  reckon `within` anew right before `end`. It also says the highest key that was noted of each table, as a key above that
+  may never have been written, and which keys `rows` has, in their order, as "t 900 to 500, then notes 80 to 1": where the
+  time is over first, `-writer.sql` has only the first statement that was not asked, and the number of all that were not.
+  The readers are asked in another order: the keys that are missing in the end are those of `rows` that no file has an
+  `INSERT` for. Those that `-readers.sql` alone has an `INSERT` for are in doubt too: it can be an older row.
 - `within` is the time for the reads: that which is left until the SIGKILL as `end` is called, less what a copy lasts, less
   once the `busyTimeout` that the database was opened with, which `db.busyTimeout` reads, and less ten seconds more. So the
   program notes the moment of the SIGTERM, and takes off the stop time what has passed since then. With a stop time of 120
   seconds, of which `stopWork()` took 8, a copy that lasts 5 and a `busyTimeout` of 10, `within` is 120 - 8 - 5 - 10 - 10,
-  which is 87 seconds. The `busyTimeout` comes off once, as the time is looked at before each read, and the last one by the
-  connection that writes can begin right before it is over and wait that long for a lock of another program. No other wait
-  for a lock goes past `within`. The write that `stopWork()` cancelled has let go of its wait by then, and what it waited is
-  in the time that has passed. The ten seconds are for the messages, and for `askEachReader`, which asks for so long where a
-  reader cannot begin. **With nothing left, or less, no row is read**, and only a copy is written. The connection that
-  writes has the first half, the readers a quarter, and a last read by the connection that writes has the rest. That one
-  asks again for every row that this connection was not asked for, did not give, or gave with so many bytes that a part of
-  it can stand in another page. **It does so also where a reader gave the row**: that can be the older, shorter one of a
-  file that was copied over yours, while the newer one is in the memory of the connection that writes, and is read from
-  there only then. First come the rows that no reader gave whole, and at the end those of which this connection had said,
-  without an error, that there is none. Where another program holds its lock all the while, what the connection that writes
-  alone has in its memory is not read, and the readers have a turn for sure only where `within` is more than four times the
-  `busyTimeout`. That turn, and the last read's too, can be as short as a quarter of `within` less one `busyTimeout`, so add
-  four times the seconds that reading all of `rows` takes. The last read has less only where the last question to the
-  readers went past their turn; `-last.sql` then says how many statements were not asked. The unit then has a stop time of
-  more than six times the `busyTimeout`: more than four are in `within`, one is what `stopWork()` can last for the write
-  that it cancelled, and one is that of the last read, past `within`. Beside these six it has the four times the seconds of
-  the reading, the copy's and the ten. A database that was opened with a shorter `busyTimeout` needs less.
+  which is 87 seconds. What a copy lasts is the longest that one took of the database at the size that it has now, written
+  to the disk of the folder: the program notes it at each copy, and takes as many times more off as the database has more
+  rows since. Where the folder of the first copy fails, as by a full disk, the next one gets its turn from what is left. The
+  `busyTimeout` comes off once, as the time is looked at before each read, and the last one by the connection that writes
+  can begin right before it is over and wait that long for a lock of another program. No other wait for a lock goes past
+  `within`. The write that `stopWork()` cancelled has let go of its wait by then, and what it waited is in the time that has
+  passed. The ten seconds are for the messages, and for `askEachReader`, which asks for so long where a reader cannot begin.
+  **With nothing left, or less, no row is read**, and only a copy is written. The connection that writes has the first half,
+  the readers a quarter, and a last read by the connection that writes has the rest. That one asks again for every row that
+  this connection was not asked for, did not give, or gave with so many bytes that a part of it can stand in another page.
+  **It does so also where a reader gave the row**: that can be the older, shorter one of a file that was copied over yours,
+  while the newer one is in the memory of the connection that writes, and is read from there only then. First come the rows
+  that no reader gave whole, and at the end those of which this connection had said, without an error, that there is none.
+  Where another program holds its lock all the while, what the connection that writes alone has in its memory is not read,
+  and the readers have a turn for sure only where `within` is more than four times the `busyTimeout`. That turn, and the
+  last read's too, can be as short as a quarter of `within`, from which quarter one `busyTimeout` is taken off, so add four
+  times the seconds that reading all of `rows` takes. The last read has less only where the last question to the readers
+  went past their turn; `-last.sql` then says how many statements were not asked. Where another program holds its lock
+  through the whole last turn, there is no `-last.sql`, and a message says "Not all rows were given", with the lock as the
+  reason. The unit then has a stop time of more than six times the `busyTimeout`: more than four are in `within`, one is
+  what `stopWork()` can last for the write that it cancelled, and one is that of the last read, past `within`. Beside these
+  six it has the four times the seconds of the reading, the copy's and the ten. A database that was opened with a shorter
+  `busyTimeout` needs less.
 - `into` has two folders at least, on two disks, each there and writable: where the first cannot be written, as nobody may
   have seen before, or its disk is full, the next one is taken. Give a folder that was made inside the disk, and never the one
   that the disk is mounted at: that one is there, and empty, also while the disk is not mounted, and a start would then find
@@ -1189,14 +1210,18 @@ database" or a disk I/O error of the code 522, as it runs or as it opens the dat
 wrote over the file or the log of a database in use, though no program said a word. `L`, `F` and the three rules are those
 of "A log without its database" below.
 
-**Where a program has ended by itself in the way above**, its messages and each file whose name begins with `do-not-open` name
-what it gave, in each of its folders. Several programs of the database can have ended so, each with a file of its own: what
-stands in such a file, and in its name after `do-not-open-`, is what the names of that program's files begin with. Leave each
-such file where it is until a step has you open the database again, and move them all away then, out of each folder: the
-program opens nothing before. Where a message says that the file could not be written into a folder, see first that it is in
-another one. Where it is in none, make one by hand in a folder where the program looks, under a name that begins with
-`do-not-open`: it can hold anything, or nothing, as a program goes by the name alone. Take step 1 here first, which finds the
-other programs that have the database open and keeps the rest out. Then go by the files of each program that has ended so.
+**Where a program has ended by itself in the way above**, its messages and each file whose name begins with `do-not-open`
+name what it gave, in each of its folders. Several programs of the database can have ended so, each with a file of its own:
+what stands in such a file, and in its name after `do-not-open-`, is what the names of that program's files begin with.
+Leave each such file where it is until a step has you open the database again, and move them all away then, out of each
+folder: the program opens nothing before. A program that told of a copy, and whose messages do not say "This program was
+told to end", did not end so, but at once, as by `kill -9`. Count one that has ended and told nothing the same way. For
+both, take no point that stands before step 1 but the case "nothing is at" of all three, also not the one of a `.db` file
+with no `.sql` file: where that case does not hold, go on to step 1, and count the copy as an answer. Where a message says
+that the file could not be written into a folder, see first that it is in another one. Where it is in none, make one by hand
+in a folder where the program looks, under a name that begins with `do-not-open`: it can hold anything, or nothing, as a
+program goes by the name alone. Take step 1 here first, which finds the other programs that have the database open and keeps
+the rest out. Then go by the files of each program that has ended so.
 
 But **where its messages say "nothing is at" of all three, `F`, `L`, and `F` with `-shm` after it, and `sudo ls -l` shows a
 file with bytes at `F`**, the program may only have been shut out of the folder, and its files be the ones that are there: its
@@ -1206,12 +1231,14 @@ none has the database open:
 - Copy `F`, with `L` where that is there, to a new folder, and make a second copy of that, and one of the copy that the
   program told of. The folder is shut to you too, so each copy is made with `sudo`, and then given to you by `sudo chown`.
 - Open the second copy with `sqlite3`, and compare it with that of the program, by both statements of step 2 of "See whose a
-  log is" below, with the program's in the place of `"alone"`. Where a statement gives a row, or the program told of no copy,
-  this is not so, and the file at `F` can be another one: go by the points after these. Before the database is opened again by
-  them, give a folder that is shut back what it had all the same, as step 1 says.
-- Where neither gives a row, nothing was lost. Ask who runs the machine what the folder had, what changed it, and as whom the
-  program runs, and see that it does not come again. Give the folder back what it had, as step 1 says. Move each file
-  `do-not-open…` to a new folder, tell the owner of the data, keep the copies, and start the program. You are done.
+  log is" below, with the program's in the place of `"alone"`. Where a statement gives a row or an error, or the program
+  told of no copy, this is not so, and the file at `F` can be another or a damaged one: go by the points after these, or to
+  step 1 for a program that ended at once. Before the database is opened again by them, give a folder that is shut back what
+  it had all the same, as step 1 says.
+- Where both end without an error, and neither gives a row, nothing was lost. Ask who runs the machine what the folder had,
+  what changed it, and as whom the program runs, and see that it does not come again. Give the folder back what it had, as
+  step 1 says. Move each file `do-not-open…` to a new folder, tell the owner of the data, keep the copies, and start the
+  program. You are done.
 
 In every other case:
 
@@ -1219,8 +1246,7 @@ In every other case:
   as it ended, and which had seen neither another file there nor its log or its `-shm` file lost before the file. Take step 2
   for the other programs, with the ended one as one whose copy is there and that cannot be told anything, and go on as it
   says. In step 4 no program is left to end, and the owner and the permissions are those of a program's file or of the log,
-  as the third rule says. Where all of these are gone too, nothing shows them any more: take the user that the program runs
-  as, and `600` until the owner of the data says otherwise.
+  as the third rule says, also where all of these are gone.
 - *There are `.sql` files.* They are the answers of steps 2 to 7 of "Have a running program give its rows" below. Where
   another program has the database open, have that one give its rows by those steps too, before it is ended. Then take step 8
   there, up to its database of the rows alone, and come back here with that before you go on to "Write copied rows into a
@@ -1251,8 +1277,9 @@ In every other case:
      before you copy or move anything.** `sudo ls -l` with each of the three paths shows it, as root may search every folder.
      Where they are, run `sudo lsof 'F'`, `sudo lsof 'L'`, and `sudo lsof` with the path of the `-shm` file. Nothing was lost,
      and the program may only not search a folder any more, where all of this is so:
-     - all three are there, and at least one program has the database open. Where none has, as the one that said so has ended,
-       go back to what is said above these steps of a program that has ended;
+     - all three are there, and at least one program has the database open. Where none has, as the one that said so has
+       ended, go back to what is said above these steps of a program that has ended, but where that has sent you here
+       already: go on to the next point of this step, which begins with "Then keep every other program out", then;
      - each of the three commands names each program that has the database open: these are its own files;
      - no program says "malformed", "not a database" or a disk I/O error of the code 522, and whoever runs the programs and
        the machine says, once you have asked, that nothing emptied, cut or wrote over one of the three, as `cp` does.
@@ -1369,12 +1396,23 @@ In every other case:
        after the owner of the data has named the rows that are missing, and not before. Keep all the answers, the copy that a
        program told of too. Ask the owner now which rows are in none of them, as nobody can be asked for more once the programs
        are ended.
-     - Write down the owner and the permissions as step 4 says, and end them all.
-     - Take the copy that lacks the fewest rows as the backup in "Write copied rows into a backup" below, and add to it from
-       each other copy and from the rows that were read. Make its database of step 1 for each program apart, as the statements
-       of one replace a row of the other that has the same key. Then join the rows of all of them and of the other copies by
-       `UNION`, so that a row that is in several is written once. The programs can have given one key to two rows, which both
-       hold: its step 2 says what to do with them. It also brings back a row that one of the programs had deleted.
+     - Write the rows that the owner chose there into the database of the rows alone of that program. Write down the owner
+       and the permissions as step 4 says, and end them all. What one of them writes at its end is one more answer. Of a
+       program that had ended before and gave nothing, the copy of `F` and `L` is the answer. Where `sqlite3` says
+       "malformed" of that copy, or its `PRAGMA integrity_check` says anything but `ok` and the lines that step 5 of "A file
+       that was replaced during the open" excuses, take step 2 of "Read the rows out of a damaged file" below with a new
+       copy of the two, but for its last point, which begins with "Where there is a backup": the `rows.db` that you then
+       have is the answer, and that copy is not taken as the backup.
+     - Take the copy that lacks the fewest rows as the backup in "Write copied rows into a backup" below. That of `F` and
+       `L`, with its log, is one of those to choose from. Make its database of step 1 for each program apart, as the
+       statements of one replace a row of the other that has the same key. Then take its step 2 with one of these databases,
+       or one of the other copies, and once more with the next one and with the file that came out as the backup, until each
+       row of every answer is in that file, under its own key or under the new one that it was given. The programs can have
+       given one key to two rows, which both hold: that step says what to do with them. A row that has a new key by then is
+       the same row in the next answer, though a comparison by the old key names it: do not write it again. So keep the list
+       of the old and the new keys of each time, with the program whose rows they are, and give each column of a row of that
+       program which you write in a later time, and which refers to an old key on that list, the new one. It also brings
+       back a row that one of the programs had deleted.
      - Tell the owner which rows are in none of the answers, and go on to step 5 with the result.
    - *Anything else.* Another program can have rows that the copy lacks, or the rows are in the running programs alone. Go by
      what `ls -l` says is at the path now, and take the steps of another section to their end, in place of steps 3 to 5 here.
@@ -1404,10 +1442,12 @@ In every other case:
      the file without it. Take the second point of step 4 of "A log without its database" with the two first, and compare the
      file with which that ends.
 
-     Where it lacks one of their rows, or has another value for one that the owner has not chosen yet, open that copy with
-     `sqlite3`, and give it `PRAGMA journal_mode = DELETE`, which writes the log into it. Then take "Write copied rows into a
-     backup" below, with that copy as the backup. A copy that a program wrote is the database of step 1 there as it is: take a
-     copy of it, and begin with step 2.
+     A row that was given a new key by a step is not lacking: look for it under that key. Where it lacks one of their rows,
+     or has another value for one that the owner has not chosen yet, open that copy with `sqlite3`, and give it `PRAGMA
+     journal_mode = DELETE`, which writes the log into it. Then take "Write copied rows into a backup" below, with that copy
+     as the backup. Its step 2 begins with the case of two programs that had different files, or different `-shm` files:
+     look whether it is yours. A copy that a program wrote is the database of step 1 there as it is: take a copy of it, and
+     begin with step 2.
 
      **Where it lacks none, and you have added no row, go on with the step there as it stands**, with the file and with the log
      that it has you put beside it: that log can have rows that the file alone lacks. What follows is not for you then.
@@ -1420,18 +1460,21 @@ In every other case:
        by its own way or by `sudo kill <pid>`. One that runs on can write its log over the file that you put there.
      - Move what is at `F`, at `L`, and at `F` with `-journal` after it to a new folder, also what you have put there yourself,
        as by step 4 of "A log without its database". Put none of them back.
-     - Copy the file to `F`, with nothing beside it.
+     - Copy the file to `F`, with no log and no journal beside it (an old `-shm` file may stay), and give it the owner and
+       the permissions, as the third rule says.
      - Open the database again, once the last paragraph of this case was done and the owner of the data was told, as is said
        above the steps of "A log without its database". Then you are done, and take no further step of the section that you
        came from.
 
-     One thing comes before the database is opened again, by that step or by another. Two programs that had different files can each
-     have rows that the other lacks, also under the same keys, and a backup lacks what came after it. So compare what you
-     are about to open with each copy and with what the owner of the data knows of, and tell them which rows it lacks. Tell
-     them too that a log which you keep, or a file which the end of a program left, may still hold some. Have them say
-     whether it is opened so: once it is open, new rows take the keys of those that are missing. Where they want the rows of
-     two programs that had different files in one database, take "Join two databases that each have rows" below before that.
-     Keep every file.
+     One thing comes before the database is opened again, by that step or by another. Two programs that had different files
+     can each have rows that the other lacks, also under the same keys, and a backup lacks what came after it. So compare
+     what you are about to open with each copy and with what the owner of the data knows of, and tell them which rows it
+     lacks. Look in what the programs told and confirmed, too: a row that no file has can stand there whole, and the owner
+     says whether it is written in: under its key, or, where another row has that key by now, which of the two gets a new
+     one. Tell them too that a log which you keep, or a file which the end of a program left, may still hold some. Have them
+     say whether it is opened so: once it is open, new rows take the keys of those that are missing. Where they want the
+     rows of two programs that had different files in one database, take "Join two databases that each have rows" below
+     before that. Keep every file.
 3. **Look at the copy** as "Have a running program give its rows" below says. Where the owner of the data misses a row in it,
    take the steps there before you end the program.
 4. **Write down the owner and the permissions of the lost file, and then end the program.** The third rule asks for them, as
@@ -1630,11 +1673,13 @@ Three rules hold for all of them:
 - Where a folder on the way to `F` is missing, make it again before you put a file there, but never before its disk was seen
   to be there, as is said right above the steps: on another disk it is the wrong folder. Give each such folder, each file
   that you put at `F` or at `L`, and a database that is newly made at `F`, the owner and the permissions that the lost one
-  had, with `sudo chown <user>:<group> <file>` and `sudo chmod <mode> <file>`. An open that may not write a file is refused,
-  and a copy made with `sudo` belongs to root. `ls -l` shows what the lost file had where it was renamed or emptied. Where
-  it was deleted, look while a program still has it open, as "Take a deleted file out of a program on Linux" below says.
-  Where none has, take those of its log: SQLite gives a log the permissions of its file. A folder that was deleted no
-  program shows: give it those of the folder above it, and see that the program may make files in it.
+  had, with `sudo chown <user>:<group> <file>` and `sudo chmod <mode> <file>`. A file that somebody put there since does not
+  show them. An open that may not write a file is refused, and a copy made with `sudo` belongs to root. `ls -l` shows what
+  the lost file had where it was renamed or emptied. Where it was deleted, look while a program still has it open, as "Take
+  a deleted file out of a program on Linux" below says. Where none has, take those of its log: SQLite gives a log the
+  permissions of its file. Where that is gone too, nothing shows them any more: take the user that the program runs as, and
+  `600` until the owner of the data says otherwise. A folder that was deleted no program shows: give it those of the folder
+  above it, and see that the program may make files in it.
 
 A database is its file, with the log and the journal that stood beside it at the same moment. Pieces of two moments give a
 damaged database, or one that lacks rows and that `PRAGMA integrity_check` still calls `ok`. A file at `F` with `-shm` after
@@ -1864,8 +1909,9 @@ mounted, the database is whole on it, and these steps would make another one in 
      make the copies of the steps on another disk where you can.
    - Where you have a file in which you joined two databases, to which you added the rows of a log that does not fit it, or
      into which its own log was written and that says `ok` by `PRAGMA integrity_check`, copy it to `F` as it is, without a
-     log, and add no backup to it. Of the next five points take none. **But where a program gave rows by reads that this file
-     lacks**, take the next point first, with this file as the backup there, and copy the file that you have then.
+     log, and add no backup to it. Of the next five points take none. **But where a program gave rows by reads that this
+     file lacks**, take the next point first, with this file as the backup there, and copy the file that you have then. A
+     row that this file has under a new key is not lacking.
    - Where a program gave rows by reads, take "Write copied rows into a backup" below, also where it gave a copy too, and
      copy the file that you have then to `F`.
    - Where a program gave a copy by `db.writeCopy(to:)`, and none gave rows by reads, that copy is the newest file that you
@@ -2071,12 +2117,12 @@ the steps here. Otherwise look with `ls -l 'F'` what is there now:
      was put there in place of another, and the owner wants the rows of both: take "Join two databases that each have rows"
      below with the two, each with its own log. The file that it ends with is the right one.
    - *No copy of the file is right*, with a log or without, as where a page of it is damaged on its disk. A sound backup is
-     not the right one then: it lacks what came after it. Nor is a copy that a program wrote, where rows can have been written
-     after it. Where a running program had the file open, it gives its rows first, as step 6 says. Otherwise take "Read the
-     rows out of a damaged file" below from its step 2, with the file and its own log. The file that it ends with is the right
-     one, **once it was compared with each copy and each answer that a program gave**, and has the rows that it lacked of
-     them: *Anything else* in step 2 of "Watch the files of an open database" above says how, from "Before you open the
-     database again" on.
+     not the right one then: it lacks what came after it. Nor is a copy that a program wrote, where rows can have been
+     written after it. Where a running program had the file open, it gives its rows first, as step 6 says. Otherwise take
+     "Read the rows out of a damaged file" below from its step 2, with the file and its own log. The file that it ends with
+     is the right one, **once it was compared with each copy and each answer that a program gave**, and has the rows that it
+     lacked of them: *Anything else* in step 2 of "Watch the files of an open database" above says how, from "Before you
+     open the database again" on. That can have you take "Write copied rows into a backup" once more, with a program's copy.
 6. **Make `F` like the right one.**
    - Move `F` to a new folder, with all that has its name and `-wal`, `-shm` or `-journal` after it.
    - End each program that is stopped still. Where the file and the log that it has open were copied, and the owner misses
@@ -2344,6 +2390,7 @@ without one. Then ask it for its rows as any other.
    - The error does not name the key, so have the program print it before each read, as `SELECT '-- 1000';` does. Where the
      program takes a text alone for an answer, as with `[String]` in this package, a number is refused: write
      `CAST(max("id") AS TEXT)`, and read the version with `SELECT CAST("user_version" AS TEXT) FROM pragma_user_version`.
+     For the `page_size` it is the same.
    - After a disk I/O error SQLite has ended the transaction: give `BEGIN IMMEDIATE` again before the next read. After any
      other error it is still open.
    - With this package read each key in a `write` of its own, from the highest key down, and catch the error outside of it: a
@@ -2354,9 +2401,9 @@ without one. Then ask it for its rows as any other.
    and in each the keys that the backup lacks before the others: what is read takes the place of other rows in the memory of
    the connection.
    - In a table with an INTEGER PRIMARY KEY, read each number from `SELECT max("id") FROM "t"` down to the `min`, which can
-     be below 0, and each key of the backup. Where one of the two fails, or the last key that anybody knows of is past it,
-     as it can be that of the file that was copied over yours, begin or end past that key, by a thousand or more, and tell
-     the owner of the data where.
+     be below 0, and each key of the backup. Where one of the two fails, or the last key that anybody knows of, also one
+     that another program confirmed, is past it, as it can be that of the file that was copied over yours, begin or end past
+     that key, by a thousand or more, and tell the owner of the data where.
    - In a table with another key, read by number first in the same way, with `"rowid"` in the `WHERE`, the `max` and the
      `min`: that gives the new rows too. Then read each key of the backup that no row came with by the key itself, as
      `WHERE "code" = 'k050'`.
@@ -2403,12 +2450,13 @@ without one. Then ask it for its rows as any other.
      ten rounds gave nothing, while other readers had 1299 of the rows. So have it begin many `read`s at once where it can,
      and go on until none is missing or fifty rounds in a row gave no new answer. Even that does not prove that all four
      were asked: tell the owner so where a row is missing still.
-   - Where the program also changes rows, or you do not know that it only adds them, read every key of step 4 so, those past
-     the last one too, **but those of step 5 before all others**: what a reader reads takes the place of other rows in its
-     memory. Where ten calls for each of these take more than an hour in all, ask for each once, and tell the owner for
-     which keys that was so. Keep each different answer: a row that the `write` gave can be the older one of the file that
-     was copied over yours. Keep these answers in a file of their own, as a statement replaces the row that has its key:
-     step 8 says what becomes of them.
+   - Where the program also changes rows, or you do not know that it only adds them, or programs with different `-shm` files
+     wrote into one log, read every key of step 4 so, those past the last one too, **but those of step 5 before all
+     others**: what a reader reads takes the place of other rows in its memory. Where ten calls for each of these take more
+     than an hour in all, ask for each once, and tell the owner for which keys that was so. Keep each different answer: a
+     row that the `write` gave can be the older one of the file that was copied over yours, and of programs with different
+     `-shm` files the one can be a row of this program and the other one of the other program under the same key. Keep these
+     answers in a file of their own, as a statement replaces the row that has its key: step 8 says what becomes of them.
 7. **Read each key of step 5 once more, when all else of this program is read, whatever step 6 gave for it.** A long value that
    is in its memory alone is read from there only once the transaction has changed something. So a row of a reader takes no key
    off: it can be the older, shorter one of the file that was copied over yours, while the connection that writes has the newer
@@ -2429,10 +2477,15 @@ without one. Then ask it for its rows as any other.
    line out that neither begins with `--` nor is one that begins with `INSERT` and ends in `);`, as an error that the
    program printed: `sqlite3` takes such a line and the next one for one statement, and writes neither. Compare the answers
    for each key: **where two differ by more than such zeros, those in the file of step 6 too, run none of them, and show the
-   owner of the data each**, who says which row stays. Of a key that step 5 has noted, show the answer of step 7
-   first, and tell them that each can be the older row of the file that was copied over yours, and each but that of step 7 have
-   a part of another row in it. Where only step 6 gave a row, run that one, and tell the owner that it can be an older one: the
-   connection that writes can have had a newer one, of which each read failed.
+   owner of the data each**, who says which row stays. Where they say that both hold, as two programs gave one key to a row
+   each, write that of this program into the database of the rows alone. Which one that is shows by what each program
+   confirmed to its users, or the owner knows it; where nobody can say, keep both, each in a database of the rows alone of
+   its own. Otherwise see that the other one is in another copy or answer, such as the copy of `F` and `L`: where it is in
+   none, make a second database of the rows alone for it. The step that joins them gives one of the two a new key. Of a key
+   that step 5 has noted, show the answer of step 7 first, and tell them that each can be the older row of the file that was
+   copied over yours, and each but that of step 7 have a part of another row in it. Where only step 6 gave a row, run that
+   one, and tell the owner that it can be an older one: the connection that writes can have had a newer one, of which each
+   read failed.
 
    **Then ask the owner which rows are missing in all that the program gave, or have zeros still**, by a database of the rows
    alone as step 1 of "Write copied rows into a backup" below makes it, without the rows that differ. A missing row that the
@@ -2806,23 +2859,27 @@ each have rows" below.
    a backup would bring back deleted ones: go on to step 3 with this database. They are not known to be whole where another
    file was at the path since, where the log or the `-shm` file was lost before the file, or where a program opened the file
    under its new name: take step 2 then.
-2. **Look first whether two programs with different `-shm` files wrote, or one wrote to the file while the log that was read
-   was not beside it. Where one of these is so, or nobody knows, add nothing by the points of this step.** Nothing in the
-   files says it: ask the owner, and whoever runs the programs, which of them wrote to the database since the log was begun,
-   or, where no log was read, since the backup was made, and under which path. It is so of a file that was found under
-   another name than its log and has a row or a value that was written after it had that name. Both can have given one key
-   to a row of their own, and one of the two would be lost, and a row that the log deleted would come back without a word.
-   Take the steps 2 to 5 of "Join two databases that each have rows" below in place of this step, with the backup as A, the
-   database of step 1 as B, and as the backup from before they parted one from before the second `-shm` file was made, or
-   before the log was taken away, where there is one. Where nobody knows whether one of these is so, nobody knows when they
-   parted: count no backup and no file as one from before, and ask the owner of each key that both have, as is said there.
-   In place of step 1 there, do this: copy the backup to a new folder, with the log and the journal that were kept with it,
-   but never with the log whose rows are in the database of step 1 here. Where the backup is a copy into which a step has had you
-   write its own log, it is right as it is. Open the copy, give it
-   `PRAGMA journal_mode = DELETE`, which answers `delete`, and end `sqlite3`. That copy is A. The database of step 1 here is
-   one file already, and is B as it is. What the next paragraph says of zeros holds for the rows of B there too. Then go on
-   to step 3. The backup is here also the file that the step which sent you names as one, whether or not the owner has
-   another. Only where there is neither, the last paragraph of this step holds in place of all this.
+2. **Look first whether two programs with different files or different `-shm` files wrote, or one wrote to the file while
+   the log that was read was not beside it. Where one of these is so, or nobody knows, add nothing by the points of this
+   step.** Nothing in the files says it: ask the owner, and whoever runs the programs, which of them wrote to the database
+   since the log was begun, or, where no log was read, since the backup was made, and under which path. It is so of a file
+   that was found under another name than its log and has a row or a value that was written after it had that name. Both can
+   have given one key to a row of their own, and one of the two would be lost, and a row that the log deleted would come
+   back without a word. Take the steps 2 to 5 of "Join two databases that each have rows" below in place of this step, with
+   the backup as A, the database of step 1 as B, and as the backup from before they parted one from before the second file
+   or `-shm` file was there, or before the log was taken away, where there is one. **Where both can have given one key to a
+   row of their own, ask the owner first whose rows keep their keys**, as somebody can hold their numbers. The database that
+   has those rows is A, and the other is B, whichever of the two is called the backup here. Where nobody knows whether one
+   of these is so, nobody knows when they parted: count no backup and no file as one from before, and ask the owner of each
+   key that both have, as is said there. In place of step 1 there, do this: copy the backup to a new folder, with the log
+   and the journal that were kept with it, but for one log: that out of which the rows of the database of step 1 here were
+   read, as by `.recover`, stays out. Where a running program gave these rows, they were read out of no log, and the copy of
+   `F` and `L` that you made as two programs had different `-shm` files is taken with its log. Where the backup is a copy
+   into which a step has had you write its own log, it is right as it is. Open the copy, give it `PRAGMA journal_mode =
+   DELETE`, which answers `delete`, and end `sqlite3`. The database of step 1 here is one file already, and is taken as it
+   is. What the next paragraph says of zeros holds for its rows there too. Then go on to step 3. The backup is here also the
+   file that the step which sent you names as one, whether or not the owner has another. Only where there is neither, the
+   last paragraph of this step holds in place of all this.
 
    **In every other case, of a file or a log that was emptied, cut, written over or damaged, or of a log that does not fit its
    file, add to a copy of the backup the rows that it lacks, and change no other row there.** SQLite can read a missing page
@@ -2872,9 +2929,9 @@ each have rows" below.
    out what is compared with a backup.
 3. **Look at the result**: `PRAGMA integrity_check` says `ok`, and with a second copy of the backup attached as `"old"`,
    `SELECT * FROM "old"."t" EXCEPT SELECT * FROM "main"."t"` gives no row after step 2, but those that the owner had changed
-   or deleted there. Compare the result with the other backups of the owner in the same way, and tell them of each row that
-   it lacks. Then give `PRAGMA journal_mode = DELETE`, which answers `delete` when all is in the one file, end `sqlite3`,
-   and go back to the step that sent you, with that file.
+   or deleted there, and those that have a new key now. Compare the result with the other backups of the owner in the same
+   way, and tell them of each row that it lacks. Then give `PRAGMA journal_mode = DELETE`, which answers `delete` when all
+   is in the one file, end `sqlite3`, and go back to the step that sent you, with that file.
 
 ## Join two databases that each have rows
 
@@ -2937,9 +2994,12 @@ mistake.
      its inner tables alone, here and in the next steps: SQLite writes them. A table without any key has no row on the list:
      step 4 says which of its rows are written.
    - Leave out those that are one row by step 2. Of every other one both rows hold. Put it on the list, with its table, its
-     old key and a new one that neither database has: above the last key of both, as somebody can still hold the number of a
-     row that was deleted. Where the key is no number that the programs counted, such as a name, the owner says what the new
-     one is.
+     old key and a new one that neither database has: above the last key of both, and above every key that a program
+     confirmed, by its messages and lists, also one that has ended, or that the owner knows of, as somebody can still hold
+     the number of a row that was deleted, or that is lost. Where the key is no number that the programs counted, such as a
+     name, the owner says what the new one is.
+   - **Put on the list too each row of B whose key a program confirmed for another row, though A lacks that row**, unless the
+     owner says that the row of B keeps the number.
    - **Then put on the list each row of B that refers to a row on the list, and whose key A has too**, but for one that is
      one row by step 2, and go on until none is added. Such a row can be the same in both to the letter, and still be
      another one: the row of A refers to that of A. What refers to what is in the `REFERENCES` of the definitions, and in
@@ -2947,8 +3007,8 @@ mistake.
      tell the owner so.
    - In a table with a key, what is the same in both and not on the list is written once. `INTERSECT` in the place of
      `EXCEPT`, without the `WHERE`, shows these rows. Leave out those that are one row by step 2, and ask the owner of the
-     others: both programs can have written the same, and mean two rows. Put on the list those that they say are two, and
-     then again what refers to them.
+     others: both programs can have written the same, and mean two rows. A row that only one of the programs confirmed is
+     one row. Put on the list those that they say are two, and then again what refers to them.
 4. **Write the rows of B into that copy of A, in one transaction.** Write each row whose key A lacks under its own key,
    unless the owner wants it to stay deleted, and each row on the list under its new key. In every row that you write, give
    each column that refers to a row on the list the new key of that row. Without this it refers to the row of A that has the

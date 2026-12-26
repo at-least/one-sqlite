@@ -665,6 +665,48 @@ import Testing
     }
   }
 
+  /// By what README has a program ask before it closes: with many rows since the copy the highest key alone looks right.
+  @Test(arguments: [0, 1, 5, 30, 200])
+  func theHighestKeyOrTheCheckBeforeACloseTellsOfAnOlderCopyOverTheFile(_ rowsSince: Int)
+    async throws
+  {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      let text = String(repeating: "x", count: 60)
+      func add(_ keys: ClosedRange<Int>) async throws {
+        for key in keys {
+          try await db.write { tx in
+            try tx.execute("INSERT INTO \"n\" (\"id\", \"body\") VALUES (\(key), \(text))")
+          }
+        }
+      }
+      try await db.write { tx in
+        try tx.execute(
+          "CREATE TABLE \"n\" (\"id\" INTEGER PRIMARY KEY, \"body\" TEXT NOT NULL) STRICT")
+      }
+      try await add(1...200)
+      let backup = folder.appending(path: "backup.db")
+      try await db.writeCopy(to: backup.path)
+      try await add(201...600)
+      try await db.emptyWriteAheadLog()
+      let file = try FileHandle(forWritingTo: folder.appending(path: "test.db"))
+      defer { try? file.close() }
+      try file.truncate(atOffset: 0)
+      try file.write(contentsOf: Data(contentsOf: backup))
+      if rowsSince > 0 { try await add(601...600 + rowsSince) }
+      let isTold: Bool
+      do {
+        isTold = try await db.read { tx in
+          let highest = try tx.oneValue("SELECT max(\"id\") FROM \"n\"") as Int
+          let lines = try tx.values("SELECT \"quick_check\" FROM pragma_quick_check") as [String]
+          return highest < 600 + rowsSince || lines != ["ok"]
+        }
+      } catch SQLiteError.failed(let failure) { isTold = failure.isOfDamagedFiles }
+      #expect(isTold)
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
   /// README's steps for a person read a program's messages by the same table, under "One copy has everything".
   @Test func aCopyIsWholeOnlyWhereTheFileAloneTheFileAndItsLogOrAllThreeAreMissing() {
     let wholeAfter: Set<[SQLiteLostFile.Loss?]> = [
