@@ -29,12 +29,23 @@ import Testing
     }
 
     /// Called until it returns true, each time a second after the last call has returned, and never twice at once: a file is
-    /// lost then, and a person was told.
-    func saveIfAFileIsLost(from db: SQLiteDatabase, into folder: String) async throws -> Bool {
+    /// lost then, and a person was told. `whoseCopyCanLackRows`: whether `aCopyCanLackRows(after:)` below was true of an earlier
+    /// answer, as of one in a write.
+    func saveIfAFileIsLost(
+      from db: SQLiteDatabase, whoseCopyCanLackRows canLackRows: Bool, into folder: String
+    ) async throws -> Bool {
       let lost = try await db.lostFiles()
       if lost.isEmpty { return false }
-      // the program's own: it takes no more work, and this returns when no write is under way
+      // the program's own: it takes no more work, also no reads, and this returns when none is under way
       await stopWork()
+      // a copy lets go of rows in the memory first, and can lack them then, with no error
+      if canLackRows || aCopyCanLackRows(after: lost) {
+        await tellAPerson(
+          "\(lost). No copy was written: it could lack rows that the memory of this program alone has, and would take them out of there. Do not end this program, and have it write no copy before a step says so: "
+            + "take the steps of \(lost[0].addressOfTheSteps)"
+        )
+        return true
+      }
       let copy = "\(folder)/saved-\(UUID().uuidString).db"
       do {
         try await db.writeCopy(to: copy)
@@ -387,7 +398,6 @@ import Testing
     case fileDeleted = "the file was deleted"
     case allDeleted = "the file, the log and the -shm file were deleted"
     case renamed = "the file was renamed"
-    case emptied = "the file was emptied"
     var testDescription: String { rawValue }
 
     func befall(_ path: String) throws {
@@ -397,7 +407,6 @@ import Testing
       case .allDeleted:
         for end in ["", "-wal", "-shm"] { try files.removeItem(atPath: path + end) }
       case .renamed: try files.moveItem(atPath: path, toPath: path + ".renamed")
-      case .emptied: try #require(unsafe truncate(path, 0) == 0)
       }
     }
   }
@@ -415,12 +424,16 @@ import Testing
       let db = try await freshDatabase(folder)
       try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)") }
       let program = Program()
-      #expect(try await !program.saveIfAFileIsLost(from: db, into: saved.path))
+      #expect(
+        try await !program.saveIfAFileIsLost(
+          from: db, whoseCopyCanLackRows: false, into: saved.path))
       #expect(await program.seen.did == [])
       try fate.befall(path)
       try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)") }
 
-      #expect(try await program.saveIfAFileIsLost(from: db, into: saved.path))
+      #expect(
+        try await program.saveIfAFileIsLost(
+          from: db, whoseCopyCanLackRows: false, into: saved.path))
       let copies = try FileManager.default.contentsOfDirectory(atPath: saved.path)
       let copy = saved.appending(path: try #require(copies.first)).path
       #expect(copies.count == 1)
@@ -763,6 +776,73 @@ import Testing
             "mkdir \(new) && cp last/test.db \(new) && \(log) sqlite3 \(new)/test.db \(rows) 'PRAGMA integrity_check'",
             in: folder)
           #expect(read == "\(wanted)\nok\n", "the file with the row 7 added, \(new)")
+        }
+        await db.closeGivingUpLostFiles()
+      }
+    }
+
+    /// What befell the files of a program while one reader alone has a row in its memory.
+    enum WhileARowIsInAMemoryAlone: String, CaseIterable, CustomTestStringConvertible {
+      case logLost =
+        "the log and the -shm file were deleted, and another program deleted the row in the file"
+      case allMovedAwaySince =
+        "the same, which the program had seen, and then all three were moved away"
+      case replaced = "another file was moved to the path"
+      case emptied = "the file was emptied"
+      var testDescription: String { rawValue }
+    }
+
+    /// The copy lets go of the pages of the connection that writes it. Three readers are held, so that the fourth has the row in its
+    /// memory, and is the one by which a copy would be written.
+    @Test(arguments: WhileARowIsInAMemoryAlone.allCases)
+    func aProgramWhoseCopyCanLackRowsWritesNoneAndKeepsWhatItsMemoryAloneHas(
+      _ befell: WhileARowIsInAMemoryAlone
+    ) async throws {
+      try await withScratch { folder in
+        let (path, saved) = (
+          folder.appending(path: "test.db").path, folder.appending(path: "saved")
+        )
+        try FileManager.default.createDirectory(at: saved, withIntermediateDirectories: false)
+        let db = try await freshDatabase(folder)
+        let backup = folder.appending(path: "old").path
+        try await db.writeCopy(to: backup)
+        try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (7)") }
+        try await db.emptyWriteAheadLog()
+
+        try await withReadersHeld(db.readerCount - 1, of: db) {
+          let row: SQL = "SELECT \"x\" FROM \"t\""
+          #expect(try await db.read { tx in try tx.values(row) as [Int] } == [7])
+          let program = Program()
+          var canLackRows = false
+          switch befell {
+          case .logLost, .allMovedAwaySince:
+            for end in ["-wal", "-shm"] {
+              try FileManager.default.removeItem(atPath: path + end)
+            }
+            let deleted = try await shell(
+              "sqlite3 test.db 'DELETE FROM \"t\" WHERE \"x\" = 7; PRAGMA wal_checkpoint(TRUNCATE)'",
+              in: folder)
+            #expect(!deleted.contains("rror"), "sqlite3 printed \(deleted)")
+            if befell == .allMovedAwaySince {
+              canLackRows = program.aCopyCanLackRows(after: try await db.lostFiles())
+              for end in ["", "-wal", "-shm"]
+              where FileManager.default.fileExists(atPath: path + end) {
+                try FileManager.default.moveItem(
+                  atPath: path + end, toPath: path + ".moved" + end)
+              }
+            }
+          case .replaced: try #require(unsafe rename(backup, path) == 0)
+          case .emptied: try #require(unsafe truncate(path, 0) == 0)
+          }
+          #expect(
+            try await program.saveIfAFileIsLost(
+              from: db, whoseCopyCanLackRows: canLackRows, into: saved.path))
+          #expect(try await db.read { tx in try tx.values(row) as [Int] } == [7])
+          #expect(try FileManager.default.contentsOfDirectory(atPath: saved.path) == [])
+          let did = await program.seen.did
+          try #require(did.count == 2)
+          #expect(did[0] == "stopped the work")
+          #expect(did[1].contains("No copy was written"), "it told: \(did[1])")
         }
         await db.closeGivingUpLostFiles()
       }

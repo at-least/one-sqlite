@@ -81,11 +81,17 @@ import Testing
       let db = try! SQLiteDatabase(path: "app.db", file: .mustExist)
       """
 
-    /// Of README itself, for its block that calls what another one has.
+    /// This one and the next are of README itself, for its blocks that call what another one has.
     private static let asking = """
       import OneSQLite
 
       func askEachReader(of db: SQLiteDatabase, _ statement: String) async -> [String] { [] }
+      """
+
+    private static let telling = """
+      import OneSQLite
+
+      func aCopyCanLackRows(after lost: [SQLiteLostFile]) -> Bool { false }
       """
 
     private struct Toolchain: Decodable {
@@ -148,6 +154,9 @@ import Testing
                 if !block.code.contains("let db = ") { files["database.swift"] = Self.database }
                 if !block.code.contains("func askEachReader(") {
                   files["asking.swift"] = Self.asking
+                }
+                if !block.code.contains("func aCopyCanLackRows(") {
+                  files["telling.swift"] = Self.telling
                 }
                 compiled = try await compile(files: files, flags: testing, in: folder)
               }

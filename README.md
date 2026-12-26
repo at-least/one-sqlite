@@ -596,19 +596,32 @@ That program's reads and writes go on without an error, but for some of an empti
 this database, and what is written can be gone with the end of the last program that has the lost file or log open. The `-shm`
 file counts as well: it holds no rows, but by it alone the programs that have the database open know of each other. Where it is
 lost, one that opens the path makes another, and the two write over each other's rows in the one log. So a program that runs
-for long asks `db.lostFiles()`, each second for one, and saves its rows while it still has them:
+for long asks `db.lostFiles()`, each second for one, and saves its rows in a copy while it still has them. Where the copy
+could lack rows, and cost the program those that its memory alone has, it writes none, tells a person, and runs on until
+they have its rows read:
 
 ```swift
 import Foundation
 import OneSQLite
 
 /// Called until it returns true, each time a second after the last call has returned, and never twice at once: a file is
-/// lost then, and a person was told.
-func saveIfAFileIsLost(from db: SQLiteDatabase, into folder: String) async throws -> Bool {
+/// lost then, and a person was told. `whoseCopyCanLackRows`: whether `aCopyCanLackRows(after:)` below was true of an earlier
+/// answer, as of one in a write.
+func saveIfAFileIsLost(
+  from db: SQLiteDatabase, whoseCopyCanLackRows canLackRows: Bool, into folder: String
+) async throws -> Bool {
   let lost = try await db.lostFiles()
   if lost.isEmpty { return false }
-  // the program's own: it takes no more work, and this returns when no write is under way
+  // the program's own: it takes no more work, also no reads, and this returns when none is under way
   await stopWork()
+  // a copy lets go of rows in the memory first, and can lack them then, with no error
+  if canLackRows || aCopyCanLackRows(after: lost) {
+    await tellAPerson(
+      "\(lost). No copy was written: it could lack rows that the memory of this program alone has, and would take them out of there. Do not end this program, and have it write no copy before a step says so: "
+        + "take the steps of \(lost[0].addressOfTheSteps)"
+    )
+    return true
+  }
   let copy = "\(folder)/saved-\(UUID().uuidString).db"
   do {
     try await db.writeCopy(to: copy)
@@ -625,7 +638,14 @@ func saveIfAFileIsLost(from db: SQLiteDatabase, into folder: String) async throw
 }
 ```
 
-- The copy lacks what is written after the call, so the work stops first.
+- The copy lacks what is written after the call, so the work stops first, and the reads too: each can take the place of rows
+  that the memory alone has.
+- **No copy is written where `aCopyCanLackRows(after:)`, which stands before `end` below, is true**, of this answer or of an
+  earlier one, as where the log or the `-shm` file is lost and the file is at its path still. Another program can have
+  written over rows then, which are in the memory of one connection of this one alone. `db.writeCopy(to:)` lets go of the
+  memory of the connection that writes the copy before it reads, so the copy would lack such a row with no error, and the
+  row be gone from the memory too. The rows are read first, by the steps below, and the copy comes after that. The program
+  counts as one that has lost a file all the same: all that is said here of such a program is for it too.
 - `folder` is another one than the database's, best on another disk: what took the files can take the copy too.
 - Where the call for the copy throws, a file can be at the path all the same, as said under "Use" of
   `copyIsThereAlthoughTheCallThrew`, and the words of the error say so then. The program leaves that file there and tells the
@@ -683,12 +703,13 @@ func saveIfAFileIsLost(from db: SQLiteDatabase, into folder: String) async throw
   - The code 267 is of a full-text index that does not fit its table. The file may be whole, so none of this is done for it:
     once the program has written the index anew, as the words of the error say, it goes on, empties the log and closes as
     before. Where the file is damaged as well, the check that those words ask for tells it.
-- Give the program a way to be told five things by a person while it runs, before that is needed, as the code above gives it
-  none: to stop its work, to write another copy to a new path, to do the reads of "Have a running program give its rows" below
-  in a `write` each, but those of its step 7 all in one as that step says, to do them by `askEachReader` below, and to begin
-  its work again where nothing was lost, as is said above of three files. The first copy lacks what another program wrote
-  after it, one fails where a disk is full, and one of a file or a log that was emptied, cut or written over can fail or lack
-  rows, which reads alone still give. Without a way, what only the program has is gone with its end.
+- Give the program a way to be told five things by a person while it runs, before that is needed, as the code above gives
+  it none: to stop its work, to write another copy to a new path, to do the reads of "Have a running program give its
+  rows" below in a `write` each, but those of its step 7 all in one as that step says, to do them by `askEachReader`
+  below, and to begin its work again where nothing was lost, as is said above of three files. The first copy lacks what
+  another program wrote after it, none is written where one could lack rows, one fails where a disk is full, and one of a
+  file or a log that was emptied, cut or written over can fail or lack rows, which reads alone still give. Without a way,
+  what only the program has is gone with its end.
 
   ```swift
   import Dispatch
@@ -803,10 +824,10 @@ of a machine that shuts down. It gives what it still has first, as all of that i
   - *A read, a write or a copy failed as by a damaged file* (`isOfDamagedFiles`), or an answer of
     `db.lostFiles()` said of the database's own file that it is `.emptied`: first the rows, then the copy. Of a file that was
     written over the copy can be written with no error and lack rows that the reads gave, so both are kept.
-  - *It lost a file and has written its copy.* It keeps that one, and writes another to a new path, as another program can
-    have written since. Where nothing is at the path of the database's own file any more, that copy comes first, and the rows
-    are read only where it fails. In each other case the rows come first, as the copy can lack some that this program has in
-    its memory alone, and no error says so:
+  - *It lost a file, and has written its copy, or none as one could lack rows.* It keeps the one that it has, and writes
+    another to a new path, as another program can have written since. Where nothing is at the path of the database's own
+    file any more, that copy comes first, and the rows are read only where it fails. In each other case the rows come
+    first, as the copy can lack some that this program has in its memory alone, and no error says so:
     - Another file is at that path, or was. A program that opened it can have met the log beside it, have written the log into
       that other file, and have marked the log as written. From then on this program takes those rows from its own file, which
       never got them.
@@ -838,20 +859,22 @@ own end. That one gives its error to a task apart, the one that also hears of th
 does the rest. The time that all this takes comes off `within`.
 
 - `whoseCopyCanLackRows` is true in the first of the three cases, and once `aCopyCanLackRows(after:)`, which stands before
-  `end` below, was true of an answer of `db.lostFiles()`. It is true of one that says of the database's own file that it is
-  `.emptied` or `.replaced`, of one that names the log or the `-shm` file and not the database's own, which was at its path
-  still, of one that says of the log or of the `-shm` file that it is `.replaced`, and of one that names the database's own
-  file and the `-shm` file and not the log. It stays true once it was: a file that was emptied can have bytes again, and a
-  file that was at the path, another one or the database's own, can be gone from there later, while what a program did there
-  with the rows and the log stays. So the program remembers each such failure, for which a line of `askEachReader` that begins
-  with `-- a reader failed` counts too, and gives that function each answer, of `tx.lostFiles()` in a write as well, and
-  remembers each `true`: in `saveIfAFileIsLost` too, where that asks `db.lostFiles()`, and where it catches the error of the
-  copy. That one is not called any more once it returned true, so from then on the program asks `db.lostFiles()` itself, each
-  second still, and gives the function each answer. An answer that names the file alone, the file and its log, or all three,
-  each as `.missing`, leaves it false: they went all together. Where another file came to the path and went again between two
-  looks, or the log went first and the file before the next look, no answer may tell of it, and none ever tells that a program
-  opened the file under a new name and changed it there: `end` then takes the copy alone for enough, and it can lack rows. The
-  steps below have the person ask about that.
+  `end` below, was true of an answer of `db.lostFiles()`. It is true of one that says of the database's own file that it
+  is `.emptied` or `.replaced`, of one that names the log or the `-shm` file and not the database's own, which was at its
+  path still, of one that says of the log or of the `-shm` file that it is `.replaced`, and of one that names the
+  database's own file and the `-shm` file and not the log. It stays true once it was: a file that was emptied can have
+  bytes again, and a file that was at the path, another one or the database's own, can be gone from there later, while
+  what a program did there with the rows and the log stays. So the program remembers each such failure, for which a line
+  of `askEachReader` that begins with `-- a reader failed` counts too, and gives that function each answer, of
+  `tx.lostFiles()` in a write as well, and remembers each `true`: in `saveIfAFileIsLost` too, where that asks
+  `db.lostFiles()`, and where it catches the error of the copy. What it remembers it gives to `saveIfAFileIsLost` under
+  the same name, as an answer in a write can have come first. A program for which that one has written no copy so gives
+  `true` here. That one is not called any more once it returned true, so from then on the program asks `db.lostFiles()`
+  itself, each second still, and gives the function each answer. An answer that names the file alone, the file and its
+  log, or all three, each as `.missing`, leaves it false: they went all together. Where another file came to the path and
+  went again between two looks, or the log went first and the file before the next look, no answer may tell of it, and
+  none ever tells that a program opened the file under a new name and changed it there: `saveIfAFileIsLost` then writes a
+  copy, and `end` takes the copy alone for enough, and it can lack rows. The steps below have the person ask about that.
 - `rows` has the statement of step 3 of "Have a running program give its rows" below for each key of its step 4, each
   written on one line. Nobody gives the program a key then, so it makes them by itself. The keys that the last backup lacks
   come first, of all tables, those of the table with the fewest rows before the others, and in each from the highest down.
@@ -1211,17 +1234,18 @@ wrote over the file or the log of a database in use, though no program said a wo
 of "A log without its database" below.
 
 **Where a program has ended by itself in the way above**, its messages and each file whose name begins with `do-not-open`
-name what it gave, in each of its folders. Several programs of the database can have ended so, each with a file of its own:
-what stands in such a file, and in its name after `do-not-open-`, is what the names of that program's files begin with.
-Leave each such file where it is until a step has you open the database again, and move them all away then, out of each
-folder: the program opens nothing before. A program that told of a copy, and whose messages do not say "This program was
-told to end", did not end so, but at once, as by `kill -9`. Count one that has ended and told nothing the same way. For
-both, take no point that stands before step 1 but the case "nothing is at" of all three, also not the one of a `.db` file
-with no `.sql` file: where that case does not hold, go on to step 1, and count the copy as an answer. Where a message says
-that the file could not be written into a folder, see first that it is in another one. Where it is in none, make one by hand
-in a folder where the program looks, under a name that begins with `do-not-open`: it can hold anything, or nothing, as a
-program goes by the name alone. Take step 1 here first, which finds the other programs that have the database open and keeps
-the rest out. Then go by the files of each program that has ended so.
+name what it gave, in each of its folders. Several programs of the database can have ended so, each with a file of its
+own: what stands in such a file, and in its name after `do-not-open-`, is what the names of that program's files begin
+with. Leave each such file where it is until a step has you open the database again, and move them all away then, out of
+each folder: the program opens nothing before. A program that told of a copy, and whose messages do not say "This program
+was told to end", did not end so, but at once, as by `kill -9`. Count one that has ended and told that no copy was
+written, or told nothing, the same way. For both, take no point that stands before step 1 but the case "nothing is at" of
+all three, also not the one of a `.db` file with no `.sql` file: where that case does not hold, go on to step 1, and count
+the copy as an answer. Where a message says that the file could not be written into a folder, see first that it is in
+another one. Where it is in none, make one by hand in a folder where the program looks, under a name that begins with
+`do-not-open`: it can hold anything, or nothing, as a program goes by the name alone. Take step 1 here first, which finds
+the other programs that have the database open and keeps the rest out. Then go by the files of each program that has ended
+so.
 
 But **where its messages say "nothing is at" of all three, `F`, `L`, and `F` with `-shm` after it, and `sudo ls -l` shows a
 file with bytes at `F`**, the program may only have been shut out of the folder, and its files be the ones that are there: its
@@ -1443,9 +1467,11 @@ In every other case:
        program which you write in a later time, and which refers to an old key on that list, the new one. It also brings
        back a row that one of the programs had deleted.
      - Tell the owner which rows are in none of the answers, and go on to step 5 with the result.
-   - *Anything else.* Another program can have rows that the copy lacks, or the rows are in the running programs alone. Go by
-     what `ls -l` says is at the path now, and take the steps of another section to their end, in place of steps 3 to 5 here.
-     The copy, where there is one, is what this program gave.
+   - *Anything else.* Another program can have rows that the copy lacks, or the rows are in the running programs alone. Go
+     by what `ls -l` says is at the path now, and take the steps of another section to their end, in place of steps 3 to 5
+     here. The copy, where there is one, is what this program gave. One whose message says "No copy was written" has given
+     nothing yet, and has rows in its memory that may be in no other place: the last part of this case, on a log or a
+     `-shm` file that was lost while the file was at `F`, is for it.
      - A file with bytes is at `F`: take "A file that was replaced during the open" below, from its step 1. Its steps hold
        here too, also where the file is the program's own and the log is lost, with the `-shm` file or without, and though no
        open failed.

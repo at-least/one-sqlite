@@ -414,7 +414,8 @@ public final class SQLiteDatabase: Sendable {
   /// It is for a program that watches its own database, as another program can delete, move, replace or empty the files at any
   /// time, and this one's reads and writes go on without an error; of an emptied file they can fail with `isCorrupt`. A
   /// program that opens the path then does not get this database, and what is written here can be gone with the end of this
-  /// program: it takes no more work, and calls `writeCopy(to:)`. README has such a program, and what a person does then, under
+  /// program: it takes no more work, and calls `writeCopy(to:)`, but not where a copy can lack rows, as after the loss of the log or of
+  /// the `-shm` file alone: the call can cost rows then that the memory alone has. README has such a program, and what a person does then, under
   /// "Watch the files of an open database".
   ///
   /// It asks the system about the files, reads no row and waits for no write and no lock, so it can be called each second. It
