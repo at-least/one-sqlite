@@ -420,7 +420,13 @@ import Testing
           String(words[link.lowerBound...].prefix { !" ;)".contains($0) })
         }
         #expect(error.addressOfTheSteps == first, "\(words)")
-        let forbidsTheEnd = ["not end it", "not end this program", "end no program"].contains {
+        if words.contains("this program") {
+          #expect(
+            words.contains("as long as it runs: while it does, "),
+            "a program can end by this error, whose words are then true of one that has ended too: \(words)"
+          )
+        }
+        let forbidsTheEnd = ["not end it", "end no program"].contains {
           words.contains($0)
         }
         #expect(

@@ -17,11 +17,11 @@ import Testing
     (8, "make the file and its folder writable for this process"),
     (
       11,
-      "if something emptied, cut or wrote over the file or its -wal while it was open here, or if you do not know, this program may have the rows still: do not end it, put no copy at the path, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database; if nothing did, the file is damaged on its disk: once no program has it open, go by the steps of https://github.com/at-least/one-sqlite#read-the-rows-out-of-a-damaged-file; the path they call F is `P`, and the path they call L is `P-wal`"
+      "if something emptied, cut or wrote over the file or its -wal while it was open here, or if you do not know, this program may have the rows as long as it runs: while it does, do not end it, put no copy at the path, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database; if nothing did, the file is damaged on its disk: once no program has it open, go by the steps of https://github.com/at-least/one-sqlite#read-the-rows-out-of-a-damaged-file; the path they call F is `P`, and the path they call L is `P-wal`"
     ),
     (
       26,
-      "if something emptied, cut or wrote over the file or its -wal while it was open here, or if you do not know, this program may have the rows still: do not end it, put no copy at the path, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database; if nothing did, the file is damaged on its disk: once no program has it open, go by the steps of https://github.com/at-least/one-sqlite#read-the-rows-out-of-a-damaged-file; the path they call F is `P`, and the path they call L is `P-wal`"
+      "if something emptied, cut or wrote over the file or its -wal while it was open here, or if you do not know, this program may have the rows as long as it runs: while it does, do not end it, put no copy at the path, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database; if nothing did, the file is damaged on its disk: once no program has it open, go by the steps of https://github.com/at-least/one-sqlite#read-the-rows-out-of-a-damaged-file; the path they call F is `P`, and the path they call L is `P-wal`"
     ),
     (
       15,
@@ -29,7 +29,7 @@ import Testing
     ),
     (
       10,
-      "look at the disk the file is on, and whether something moved or deleted the file or its -wal while it was open: this program may then have the rows still, so do not end it, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database; the path they call F is `P`, and the path they call L is `P-wal`"
+      "look at the disk the file is on, and whether something moved or deleted the file or its -wal while it was open: this program may then have the rows as long as it runs: while it does, do not end it, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database; the path they call F is `P`, and the path they call L is `P-wal`"
     ),
   ])
   func aFailureOfTheFileOrTheMemoryIsToldWhatToDoThere(_ code: Int32, _ way: String) {
@@ -47,7 +47,7 @@ import Testing
       busyTimeout: .seconds(10), log: "P-wal")
     #expect(
       SQLiteError.failed(failure).description
-        == "SQLite failed (522): M, for `S`; if something emptied, cut or wrote over the file or its -wal while it was open here, or if you do not know, this program may have the rows still: do not end it, put no copy at the path, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database; if nothing did, the file is damaged on its disk: once no program has it open, go by the steps of https://github.com/at-least/one-sqlite#read-the-rows-out-of-a-damaged-file; the path they call F is `P`, and the path they call L is `P-wal`"
+        == "SQLite failed (522): M, for `S`; if something emptied, cut or wrote over the file or its -wal while it was open here, or if you do not know, this program may have the rows as long as it runs: while it does, do not end it, put no copy at the path, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database; if nothing did, the file is damaged on its disk: once no program has it open, go by the steps of https://github.com/at-least/one-sqlite#read-the-rows-out-of-a-damaged-file; the path they call F is `P`, and the path they call L is `P-wal`"
     )
   }
 
@@ -123,7 +123,7 @@ import Testing
       busyTimeout: .seconds(10), log: "P-wal")
     #expect(
       SQLiteError.failed(failure).description
-        == "SQLite failed (1546): disk I/O error, in emptyWriteAheadLog(): the log and the file may still hold what writes removed; look at the disk the file is on, and whether something moved or deleted the file or its -wal while it was open: this program may then have the rows still, so do not end it, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database; the path they call F is `P`, and the path they call L is `P-wal`"
+        == "SQLite failed (1546): disk I/O error, in emptyWriteAheadLog(): the log and the file may still hold what writes removed; look at the disk the file is on, and whether something moved or deleted the file or its -wal while it was open: this program may then have the rows as long as it runs: while it does, do not end it, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database; the path they call F is `P`, and the path they call L is `P-wal`"
     )
   }
 
