@@ -172,6 +172,9 @@ enum VFSByFileName {
   /// open asks as it looks how long the log has to be.
   static let actedOnBeforeItsSharedMemoryIsAskedForAgain =
     "acted-on-before-its-shared-memory-is-asked-for-again.db"
+  /// The same, but right before the next read of no more than 32 bytes of its log. A page is longer: the package looks so at the first
+  /// bytes of the log and at the number of each page in it, once it has asked how much there is.
+  static let actedOnBeforeAPartOfItsLogIsRead = "acted-on-before-a-part-of-its-log-is-read.db"
   private static let filesWhoseSharedMemoryWasAskedFor = Mutex<Set<UInt>>([])
 
   fileprivate static func isAskedForAgain(theSharedMemoryOf file: UInt) -> Bool {
@@ -395,6 +398,15 @@ enum VFSByFileName {
         }
         unsafe file.pointee.pMethods = unsafe methodsActingBeforeTheLogIsLookedAt(as: methods)
       }
+      if code == SQLITE_OK,
+        path.hasSuffix(VFSByFileName.actedOnBeforeAPartOfItsLogIsRead + "-wal"),
+        let file = unsafe file, let methods = unsafe file.pointee.pMethods
+      {
+        VFSByFileName.watchedOpenFiles.withLock {
+          $0[UInt(bitPattern: file)] = unsafe WatchedFile(path: path, methods: methods)
+        }
+        unsafe file.pointee.pMethods = unsafe methodsActingBeforeAPartIsRead(as: methods)
+      }
       let isActedOnAtAWrite = path.hasSuffix(VFSByFileName.actedOnBeforeItsFirstWrite)
       if code == SQLITE_OK,
         isActedOnAtAWrite || path.hasSuffix(VFSByFileName.actedOnBeforeItsFirstLock),
@@ -617,6 +629,23 @@ private func methodsActingBeforeTheLogIsLookedAt(as methods: UnsafePointer<sqlit
       guard answer == SQLITE_OK else { return answer }
     }
     return unsafe watched.methods.pointee.xShmMap(file, piece, size, isMade, memory)
+  }
+  return unsafe UnsafePointer(acting)
+}
+
+/// `methods`, but for a read of no more than 32 bytes, before which an act of `VFSByFileName.once(in:_:)` is run.
+private func methodsActingBeforeAPartIsRead(as methods: UnsafePointer<sqlite3_io_methods>)
+  -> UnsafePointer<sqlite3_io_methods>
+{
+  let acting = UnsafeMutablePointer<sqlite3_io_methods>.allocate(capacity: 1)
+  unsafe acting.initialize(to: methods.pointee)
+  unsafe acting.pointee.xRead = { file, bytes, count, offset in
+    guard let watched = unsafe watched(file) else { return SQLITE_IOERR }
+    if count <= 32, let act = VFSByFileName.takeAct(for: watched.path) {
+      let answer = act()
+      guard answer == SQLITE_OK else { return answer }
+    }
+    return unsafe watched.methods.pointee.xRead(file, bytes, count, offset)
   }
   return unsafe UnsafePointer(acting)
 }

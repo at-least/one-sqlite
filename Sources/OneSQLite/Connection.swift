@@ -1043,9 +1043,7 @@ struct ReadLimit: Sendable {
   /// By the length of the file and its first bytes (https://sqlite.org/fileformat2.html, 4.1).
   private func holdsTheLog(of index: csqlite_log_index) throws(SQLiteError) -> Bool {
     let headerOfAFrame = 24
-    guard let log = unsafe logThatIsOpen, let methods = unsafe log.pointee.pMethods else {
-      return false
-    }
+    guard let (log, methods) = unsafe itsLogUnwatched else { return false }
     var size: Int64 = 0
     let answer = unsafe methods.pointee.xFileSize(log, &size)
     guard answer == SQLITE_OK else { throw refusalOfTheFile(answer, during: .open) }
@@ -1116,6 +1114,20 @@ struct ReadLimit: Sendable {
       )
     }
     return unsafe log?.pointee.pMethods == nil ? nil : log
+  }
+
+  /// The log that is open, and the methods that SQLite gave it: those that a `csqlite_watch` put in their place would tell a read that finds less
+  /// than it wants as damage. What the package reads of the log by itself it reads by these, in no transaction, so another connection can
+  /// have emptied the log since its length was asked. Such a read says nothing by itself, and only what the package concludes from it marks the
+  /// database.
+  private var itsLogUnwatched:
+    (UnsafeMutablePointer<sqlite3_file>, UnsafePointer<sqlite3_io_methods>)?
+  {
+    guard let log = unsafe logThatIsOpen,
+      let methods = unsafe watch.map({ unsafe $0.pointee.methods_of_the_log })
+        ?? log.pointee.pMethods
+    else { return nil }
+    return unsafe (log, methods)
   }
 
   /// As `itsLog`. SQLite deletes the file as the last connection of all closes, and so none that this one has open.
@@ -1194,9 +1206,7 @@ struct ReadLimit: Sendable {
 
   /// Of the log that this connection has open.
   private var logNow: LogNow? {
-    guard let log = unsafe logThatIsOpen, let methods = unsafe log.pointee.pMethods else {
-      return nil
-    }
+    guard let (log, methods) = unsafe itsLogUnwatched else { return nil }
     var size: Int64 = 0
     guard unsafe methods.pointee.xFileSize(log, &size) == SQLITE_OK else { return nil }
     var bytes = [UInt8](repeating: 0, count: Int(min(size, Int64(Self.headerOfALog))))
@@ -1572,10 +1582,13 @@ struct ReadLimit: Sendable {
     return size
   }
 
+  /// The database's file, and the methods that SQLite gave it, as `itsLogUnwatched` has those of the log.
   private var openFile: (UnsafeMutablePointer<sqlite3_file>, UnsafePointer<sqlite3_io_methods>) {
     var file: UnsafeMutablePointer<sqlite3_file>?
     let code = unsafe sqlite3_file_control(handle, "main", SQLITE_FCNTL_FILE_POINTER, &file)
-    guard code == SQLITE_OK, let file = unsafe file, let methods = unsafe file.pointee.pMethods
+    guard code == SQLITE_OK, let file = unsafe file,
+      let methods = unsafe watch.map({ unsafe $0.pointee.methods_of_the_file })
+        ?? file.pointee.pMethods
     else {
       fatalError(
         "a fault of OneSQLite: SQLite opened a database file and then gave no open file of it to read (code \(code)); look at what the SQLite carried answers to SQLITE_FCNTL_FILE_POINTER"
@@ -2472,9 +2485,7 @@ struct ReadLimit: Sendable {
   private func pagesOfTheLog(
     _ frames: Range<Int64>, among wanted: ClosedRange<Int64>, ofBytes pageSize: Int64
   ) -> Int64 {
-    guard let log = unsafe logThatIsOpen, let methods = unsafe log.pointee.pMethods else {
-      return 0
-    }
+    guard let (log, methods) = unsafe itsLogUnwatched else { return 0 }
     let (bytesOfTheLogsHeader, bytesOfAFramesHeader) = (Int64(32), Int64(24))
     var number = [UInt8](repeating: 0, count: 4)
     var count: Int64 = 0
@@ -2591,7 +2602,7 @@ struct ReadLimit: Sendable {
 
   /// SQLite leaves the cut of the log to the sync of a later write: a power cut before that would bring the old log back.
   private func syncLog() -> Int32 {
-    guard let log = unsafe logThatIsOpen, let sync = unsafe log.pointee.pMethods.pointee.xSync
+    guard let (log, methods) = unsafe itsLogUnwatched, let sync = unsafe methods.pointee.xSync
     else {
       fatalError(
         "a fault of OneSQLite: db.emptyWriteAheadLog() cut the write-ahead log, and SQLite then gave no open file of it to sync; look at what the SQLite carried answers to SQLITE_FCNTL_JOURNAL_POINTER"
