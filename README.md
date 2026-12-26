@@ -200,9 +200,11 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   closes in every case, for a program that a person has told that its rows are saved, and for a test that has lost a file.
   Neither of the two calls writes into what is at the path of a lost file, or deletes it. A database never closed closes some
   time after its last reference goes, by the same look: where a file is lost it keeps its lost files open to the end of the
-  process, and says so on the standard error. `close()` is awaited, so a `deinit` cannot call it, and there is none that blocks:
-  inside a body it would wait for its own thread for ever. A test opens, runs, closes and deletes the file in one async function
-  that takes the test as a closure.
+  process, and says so on the standard error. Where one of the two is called while a close is under way, it waits for that
+  one, and the calls end together: `closeGivingUpLostFiles()` then gives up the lost files for the one under way too, so a
+  program does not call it before a person has said so. `close()` is awaited, so a `deinit` cannot call it, and there is none
+  that blocks: inside a body it would wait for its own thread for ever. A test opens, runs, closes and deletes the file in one
+  async function that takes the test as a closure.
 - Until `close()` a committed write may be in the log file (`-wal`) alone, so the database is the file and its log
   together: a copy of the file without its log lacks those writes, a new table included. `close()` can leave the log
   there too, and tells nobody: its documentation says when it copies the log into the file and removes it, and what to
@@ -618,19 +620,21 @@ func saveIfAFileIsLost(from db: SQLiteDatabase, into folder: String) async throw
 - The copy lacks what is written after the call, so the work stops first.
 - `folder` is another one than the database's, best on another disk: what took the files can take the copy too.
 - The program runs on after that, and does not call `db.vacuum()`, which can write the log into a file that was emptied, nor
-  `db.closeGivingUpLostFiles()`, by which what it alone has is gone. `db.close()` and `db.emptyWriteAheadLog()` look for a lost
-  file first, and do nothing where one is: the first returns `.stillOpen(lostFiles:)`, and the second throws
+  `db.closeGivingUpLostFiles()`, by which what it alone has is gone. `db.close()` and `db.emptyWriteAheadLog()` look for a
+  lost file first, and do nothing where one is: the first returns `.stillOpen(lostFiles:)`, and the second throws
   `SQLiteError.filesAreLost`, each with the files. A program that meets either by its own call does what the code above does
-  once `lost` is not empty, with the files that it was given, and does not ask again: a later answer can be empty, as is said
-  below. It does not end itself: a supervisor would start it again, and it would open what is at the path now. What it does
-  where it is told to end all the same stands below.
+  once `lost` is not empty, with the files that it was given, and does not ask first whether they are lost still: a later
+  answer can be empty, as is said below. It does not end itself: a supervisor would start it again, and it would open what is
+  at the path now. What it does where it is told to end all the same stands below.
 - `db.lostFiles()` throws where the system does not answer how long the database's file is that the program has open. That
   does not say that no file is lost: the loop catches the error, tells a person once, runs on, and asks again a second later.
 - **Three files that are told as `.missing` can stand at their paths unharmed**: the program may not search their folder any
   more, or one above it, as after a `chmod`, and the system then shows it nothing there. It has the files open, so its reads
   and writes go on. It cannot tell this from files that are gone, and so it does what the code above does, and goes by all
   that is said here of a lost file: `db.close()` returns `.stillOpen(lostFiles:)` with the three, and closes nothing. The
-  person looks at the folder first, by step 1 below, before anything is moved or copied.
+  person looks at the folder first, by step 1 below, before anything is moved or copied. Once they say that nothing was lost,
+  and `db.lostFiles()` gives no file any more, the program counts as one that never lost any: it works again, calls the code
+  above again each second, and ends by `db.close()`.
 - **`db.lostFiles()` does not see everything.** It stays empty where the file or its log was written over in its place, as
   by `cp`, where the log was cut or emptied, and where a file that was emptied or cut has bytes again, as an ordinary write
   can copy the log into it within a tenth of a second. So never copy a backup over the file of a database that a program has
@@ -642,11 +646,12 @@ func saveIfAFileIsLost(from db: SQLiteDatabase, into folder: String) async throw
   itself is refused there, with the code 522, where another program has pages in a log that is not the one at the path. Where
   that log had just been emptied, by `db.emptyWriteAheadLog()` or by SQLite, there is no page to tell it by, and the open
   succeeds.
-- Give the program a way to be told four things by a person while it runs, before that is needed, as the code above gives it
-  none: to stop its work, to write another copy to a new path, to do the reads of "Have a running program give its rows"
-  below in a `write` each, and to do them by `askEachReader` below. The first copy lacks what another program wrote after
-  it, one fails where a disk is full, and one of a file or a log that was emptied, cut or written over can fail or lack
-  rows, which reads alone still give. Without a way, what only the program has is gone with its end.
+- Give the program a way to be told five things by a person while it runs, before that is needed, as the code above gives it
+  none: to stop its work, to write another copy to a new path, to do the reads of "Have a running program give its rows" below
+  in a `write` each, to do them by `askEachReader` below, and to begin its work again where nothing was lost, as is said above
+  of three files. The first copy lacks what another program wrote after it, one fails where a disk is full, and one of a file
+  or a log that was emptied, cut or written over can fail or lack rows, which reads alone still give. Without a way, what only
+  the program has is gone with its end.
 
   ```swift
   import Dispatch
@@ -1141,13 +1146,20 @@ another one. Where it is in none, make one by hand in a folder where the program
 other programs that have the database open and keeps the rest out. Then go by the files of each program that has ended so.
 
 But **where its messages say "nothing is at" of all three, `F`, `L`, and `F` with `-shm` after it, and `sudo ls -l` shows a
-file with bytes at `F`**, the program may only have been shut out of the folder, as step 1 says, and its files be the ones
-that are there: its end left them as they were. No number shows it any more, but the rows do. Copy `F`, with `L` where that is
-there, to a new folder, make a second copy of that, open it with `sqlite3`, and compare it with the copy that the program told
-of, by both statements of step 2 of "See whose a log is" below, with the program's in the place of `"alone"`. Where neither
-gives a row, and no other program has the database open, nothing was lost: give the folder back what it had, as step 1 says,
-move each file `do-not-open…` to a new folder, start the program, and tell the owner of the data. You are done. In every other
-case go on here:
+file with bytes at `F`**, the program may only have been shut out of the folder, and its files be the ones that are there: its
+end left them as they were. No number shows it any more, but the rows do. Where step 1 has kept every other program out, and
+none has the database open:
+
+- Copy `F`, with `L` where that is there, to a new folder, and make a second copy of that, and one of the copy that the
+  program told of. The folder is shut to you too, so each copy is made with `sudo`, and then given to you by `sudo chown`.
+- Open the second copy with `sqlite3`, and compare it with that of the program, by both statements of step 2 of "See whose a
+  log is" below, with the program's in the place of `"alone"`. Where a statement gives a row, or the program told of no copy,
+  this is not so: go by the points after these.
+- Where neither gives a row, nothing was lost. Ask who runs the machine what the folder had, what changed it, and as whom the
+  program runs, and see that it does not come again. Give the folder back what it had, as step 1 says. Move each file
+  `do-not-open…` to a new folder, tell the owner of the data, keep the copies, and start the program. You are done.
+
+In every other case:
 
 - *There is a `.db` file that the program told of, and no `.sql` file.* It is the copy of a program at whose path no file was
   as it ended, and which had seen neither another file there nor its log or its `-shm` file lost before the file. Take step 2
@@ -1183,21 +1195,28 @@ case go on here:
      deleted, and `sudo lsof -p <pid>` show which have the database open, the file at `F` or one that was there before.
    - **Where a message says "nothing is at" of all three, `F`, `L`, and `F` with `-shm` after it, look whether they are there,
      before you copy or move anything.** `sudo ls -l` with each of the three paths shows it, as root may search every folder.
-     Where one is not there, go on to the next point. Where all three are, run `sudo lsof 'F'`, `sudo lsof 'L'`, and
-     `sudo lsof` with the path of the `-shm` file. Where each of the three commands names each program that has the database
-     open, these are its own files, and nothing was lost, unless a program says "malformed", "not a database" or a disk I/O
-     error of the code 522, or somebody knows that something emptied, cut or wrote over one of them: go on to the next point
-     then, as you do where a command leaves out a program. Otherwise the program may not search a folder any more:
+     Where they are, run `sudo lsof 'F'`, `sudo lsof 'L'`, and `sudo lsof` with the path of the `-shm` file. Nothing was lost,
+     and the program may only not search a folder any more, where all of this is so:
+     - all three are there, and at least one program has the database open. Where none has, as the one that said so has ended,
+       go back to what is said above these steps of a program that has ended;
+     - each of the three commands names each program that has the database open: these are its own files;
+     - no program says "malformed", "not a database" or a disk I/O error of the code 522, and whoever runs the programs and
+       the machine says, once you have asked, that nothing emptied, cut or wrote over one of the three, as `cp` does.
+
+     Where one of these is not so, go on to the next point of this step, which begins with "Then keep every other program
+     out". Where all are, do this:
      - `ps -o user= -p <pid>` names the user as whom the program runs. `sudo -u <user> test -x '<folder>' && echo yes`, given
        for the folder of `F` and for each one above it, prints `yes` for those that the user may search.
        `sudo ls -ld '<folder>'` shows the owner and the permissions of the one for which it prints nothing. Where it prints
        `yes` for each, ask who runs the machine what else can shut a folder to this program alone.
      - Have who runs the machine say what the folder had, and what changed it, and give it that back, with `sudo chown` or
-       `sudo chmod`. Go on once the line prints `yes` for each folder.
+       `sudo chmod`. Once the line prints `yes` for each folder, give the three `sudo lsof` once more, and go on only where
+       they name the same programs still.
      - Let the programs work again: by `sudo kill -CONT <pid>` one that you held, and one that stopped its work by the way in
-       which it is told to begin it. One that has no such way you end by its own way, or by `sudo kill <pid>`, and through the
-       supervisor where it has one, and start it again. It can end as one that lost its files, with a copy and a file
-       `do-not-open…`: move each such file to a new folder before the start. The file and the log at the path have every row.
+       which it is told to begin it, where it has one. One that has no such way you end by its own way, or by
+       `sudo kill <pid>`, and through the supervisor where it has one, and start it again. It can end as one that lost its
+       files, with a copy and a file `do-not-open…`: move each such file to a new folder before the start. The file and the
+       log at the path have every row.
      - Tell the owner of the data that no row was lost, and why the program said so. Keep the copies that it wrote. You are
        done, and take no further step here.
    - Then keep every other program out, and copy the log: take step 1 of "A log without its database". Where no log is at `L`,
@@ -1311,16 +1330,16 @@ case go on here:
      - Neither is there: take "An empty file without a log" below, from its step 2.
 
      **Where the log or the `-shm` file was lost while the file was at `F`, where a program opened the file under the name or
-     in the folder that it has now, or where nobody can say, have each program that has the database open give both before
-     you end it, also where a step there would end it without**: every key and then a copy to a new path, by the steps 1 to 8
-     of "Have a running program give its rows" below, up to where step 8 ends the program. The copy is asked for where step 8
+     in the folder that it has now, or where nobody can say, have each program that has the database open give both before you
+     end it, also where a step there would end it without**: every key and then a copy to a new path, by the steps 1 to 8 of
+     "Have a running program give its rows" below, up to where step 8 ends the program. The copy is asked for where step 8
      says so, and not before. Where its log was deleted, take that out of it before you ask, as step 2 of "A log without its
      database" says, and run `sudo kill -CONT <pid>` then, as the program is stopped by that and answers nothing. Take it out
      once more after the copy, as step 8 there says, and leave the program stopped: the end of which step 8 speaks there is
-     not for you, as it comes later here. Write the rows that the owner of the data chose there into the
-     database of the rows alone, and keep that. The program's file, though it was renamed or deleted since, can lack rows
-     that the program's memory still has. Then go on with that section where you were in it, or from the step named above
-     where you had not begun it: it says when the program is ended.
+     not for you, as it comes later, by the section named above that you are in or go to. Write the rows that the owner of the
+     data chose there into the database of the rows alone, and keep that. The program's file, though it was renamed or deleted
+     since, can lack rows that the program's memory still has. Then go on with that section where you were in it, or from the
+     step named above where you had not begun it: it says when the program is ended.
 
      **Before you open the database again, compare what you are about to open with these answers too**, also where you have
      put it at the path already. Copy the file, with the log and the journal that go with it, to a new folder, and look at it
@@ -1336,9 +1355,9 @@ case go on here:
      **Where it lacks none, and you have added no row, go on with the step there as it stands**, with the file and with the log
      that it has you put beside it: that log can have rows that the file alone lacks. What follows is not for you then.
 
-     **The file to which you added rows has its log in it already. An old log or a journal beside it takes the added rows out
-     again, or damages it, without a word.** So put that file at the path in this one way, whichever step you came from, and in
-     place of what that step says of a file and a log at the path:
+     **The file to which you added rows, or in which you joined two databases, has its log in it already. An old log or a
+     journal beside it takes the added rows out again, or damages it, without a word.** So put that file at the path in this
+     one way, whichever step you came from, and in place of what that step says of a file and a log at the path:
      - See that every program that had the database open is ended. Where the step from which you came has not had you end one
        yet, end it now, as each has given every key and a copy: by `sudo kill -KILL <pid>` where it is stopped, and otherwise
        by its own way or by `sudo kill <pid>`. One that runs on can write its log over the file that you put there.
@@ -1984,6 +2003,9 @@ the steps here. Otherwise look with `ls -l 'F'` what is there now:
        out of step with its table: a search can fail, or miss a row that the table has. Who wrote the program has it write the
        index anew, by `INSERT INTO "index" ("index") VALUES ('rebuild')` with the name of that index in both places. One that
        keeps no texts, as it was made with `content=''`, refuses that: the program empties it, and gives it every text again.
+       An index that keeps its own texts, as it names no `content=`, is made anew out of these alone, and the check says `ok`
+       though it lacks a row of the table whose texts it was to have: who wrote the program compares the `rowid`s of the two,
+       and has it add what is missing.
      - One that begins with `CHECK constraint failed in` or `NULL value in` names a table that has a row which breaks a rule
        of that table. The row is there, with the value that it has, and a later change of it can be refused.
        `SELECT * FROM "t" WHERE NOT (<the rule>)`, with the rule as `.schema t` shows it after `CHECK`, or `WHERE "x" IS NULL`
@@ -2387,9 +2409,10 @@ whose the log is. The rows do, each compared whole.
    the first copy is gone once `sqlite3` has ended. That is as it should be: `sqlite3` wrote what it read of the log into the
    file of that copy, and the log from which you made the copy is where it was.
 
-   **Where the file alone says `ok`, and the file with the log does not, the log does not fit this file**, whatever it
-   brings. The file is a copy whose pages stand elsewhere, as `VACUUM INTO` writes one, or the log is another database's. Do
-   not compare the two, never put them at `F` together, and go on to step 4.
+   **Where the file alone says `ok`, and the file with the log does not, the log does not fit this file**, whatever it brings.
+   The file is a copy whose pages stand elsewhere, as `VACUUM INTO` writes one, or the log is another database's, or it is the
+   file's own and a page is damaged in it, as by faulty memory. Nothing here tells which, so do not say yet that it is
+   another's. Do not compare the two, never put them at `F` together, and go on to step 4.
 
    Where the file alone does not say `ok`, do step 2 of "Read the rows out of a damaged file" below with a new copy of each
    of the two, and compare the `rows.db` of the one with that of the other.
@@ -2435,11 +2458,13 @@ whose the log is. The rows do, each compared whole.
    can have been moved or renamed: a file with `-wal` in its name, but for your own copies, in the folder where the file was
    before, in that of `F` and in those around them. Take the steps 1 to 3 with each that you find. Where none is the file's
    own, do these in turn:
-   - *Read the rows of the log alone*: take step 2 of "Read the rows out of a damaged file" below as for a file that is
-     lost, but for its last point, which begins with "Where there is a backup", with a `sqlite3` that has `.recover`, as is
-     said above those steps. Where it needs the definitions of the tables, or the numbers of `PRAGMA user_version` and
-     `PRAGMA application_id`, take them from the file that you compared the log with. Then come back here with its
-     `rows.db`, and show the owner those of its rows that you have not shown them yet.
+   - *Read the rows of the log alone*: take step 2 of "Read the rows out of a damaged file" below as for a file that is lost,
+     but for its last point, which begins with "Where there is a backup", with a `sqlite3` that has `.recover`, as is said
+     above those steps. Where it needs the definitions of the tables, or the numbers of `PRAGMA user_version` and
+     `PRAGMA application_id`, take them from the file that you compared the log with. Take the point on indexes there too,
+     also where `rows.db` has its tables and no row, and no command said an error: a page of the log can be damaged whose rows
+     an index has still. Then come back here with its `rows.db`, and show the owner those of its rows that you have not shown
+     them yet.
    - *Where they are of this database, add them to a copy of this file*: take the steps 2 and 3 of "Write copied rows into a
      backup" below, with this file alone as the backup, and with `rows.db` as the database of its step 1. Then come back here
      with the file that you have by then, which has the rows of the log in it. Where this file alone is damaged, take the
@@ -2618,13 +2643,14 @@ row after the last one that you have can be missing.
        VIRTUAL, as one is that is not called STORED, is not among them, and each column after it stands one place earlier
        than in the definition. Write no generated column: SQLite works it out. One that was added to the table after the row
        was written is not among them either: it has its default value.
-   - **An index can have rows still that its table has lost**, as the two are on pages of their own, and `.recover` says no word
-     of them where it could read the definitions. Look for them wherever a table has an index, a UNIQUE or a PRIMARY KEY that is
-     no INTEGER one, also where no row seems to be missing: rows that are lost at the end leave no gap in the keys. Take these
-     commands twice, each time in a new folder with new names for what they write: once with a copy of the file alone, and once
-     with a copy of the file and its own log, but never with another log. The entries of the last writes are in the log alone, and
-     one that is whole in the file can be on a page that is damaged in the log, so neither gives all. Where no log of its own is
-     there, once is enough.
+   - **An index can have rows still that its table has lost**, as the two are on pages of their own, and `.recover` says no
+     word of them where it could read the definitions. Look for them wherever a table has an index, a UNIQUE or a PRIMARY KEY
+     that is no INTEGER one, also where no row seems to be missing: rows that are lost at the end leave no gap in the keys.
+     Take these commands twice, each time in a new folder with new names for what they write: once with a copy of the file
+     alone, and once with a copy of the file and its own log, but never with another log. **Before you give them, put the size
+     of the page less 100 in the place of 3996**, as the second point under them says: by a number that is too large pages
+     with rows are gone. The entries of the last writes are in the log alone, and one that is whole in the file can be on a
+     page that is damaged in the log, so neither gives all. Where no log of its own is there, once is enough.
 
      ```sh
      sqlite3 copy/app.db "PRAGMA wal_checkpoint"
@@ -2657,23 +2683,25 @@ row after the last one that you have can be missing.
    - Where there is a backup, `rows.db` is the database of the rows alone of "Write copied rows into a backup" below: take
      the steps 2 and 3 there. Where there is none, take step 3 there with a copy of `rows.db`. What you have then is what you
      end with: come back with it to step 3 here.
-3. **Tell the owner of the data what is missing.** A page that is damaged, or that a shorter text cut off the file, is in no
-   place where the log does not have it, and only an index can have something of its rows, as the point on indexes in step 2
-   says. A row that the backup has and `rows.db` has not was in
-   such a page, or was deleted since the backup: name these too. Look for gaps in the keys of each table, also between two
-   rows: a gap is a page that is lost, or rows that were deleted, and the owner says which. The last keys show no gap: say
-   which they are. Name each row that is in `rows.sql` alone, by the lines of step 2, too. `PRAGMA foreign_key_check` in
-   what you end with names the rows that refer to one that is lost: delete none of them, and name them as well.
-   Name each value too that has zeros in place of a page, by the statement with `zeroblob(500)` of "Write copied rows into a
-   backup" below, given to what you end with. Then look for texts that `.recover` cut or changed, as the points below say,
-   tell the owner all of it at once, and go on as is said above these steps.
+3. **Tell the owner of the data what is missing.** See first that what is known of the damage explains all of it: a line that
+   was written over the beginning of the file damages no page further on. What it does not explain can come from the disk or
+   the memory of the machine: have them looked at before the new file is put there, and tell the owner. A page that is
+   damaged, or that a shorter text cut off the file, is in no place where the log does not have it, and only an index can have
+   something of its rows, as the point on indexes in step 2 says. A row that the backup has and `rows.db` has not was in such
+   a page, or was deleted since the backup: name these too. Look for gaps in the keys of each table, also between two rows: a
+   gap is a page that is lost, or rows that were deleted, and the owner says which. The last keys show no gap: say which they
+   are. Name each row that is in `rows.sql` alone, by the lines of step 2, too. `PRAGMA foreign_key_check` in what you end
+   with names the rows that refer to one that is lost: delete none of them, and name them as well. Name each value too that
+   has zeros in place of a page, by the statement with `zeroblob(500)` of "Write copied rows into a backup" below, given to
+   what you end with. Then look for texts that `.recover` cut or changed, as the points below say, tell the owner all of it at
+   once, and go on as is said above these steps.
    - `.recover` says no word of it. It ends a text at its first NUL, the character 0. In a database of UTF-16 it makes one
      other character of a half of a surrogate pair without its other half and of what follows it, a NUL too. An older
      `sqlite3`, as 3.46.1, changes a U+FFFE and a U+FFFF there too, and takes away a U+FEFF that a text begins with.
-   - Where an open gives the tables, that of step 1, or that of a new copy of the file that you made out of a log with the
-     first page, a comparison names each such text. Start `sqlite3 copy/app.db` in the folder that has `rows.db`, and give it
-     this for each table `"t"` and each column `"x"` that can hold a text. `"id"` is the key of the table: `"rowid"` where it
-     has none, and each column of it, joined by `AND`, where it has several:
+   - Where an open gives the tables, that of step 1, or that of a new copy of a file whose first 100 bytes you put back, or
+     that you made out of a log with the first page, a comparison names each such text. Start `sqlite3 copy/app.db` in the
+     folder that has `rows.db`, and give it this for each table `"t"` and each column `"x"` that can hold a text. `"id"` is
+     the key of the table: `"rowid"` where it has none, and each column of it, joined by `AND`, where it has several:
 
      ```sql
      ATTACH 'rows.db' AS "read";
