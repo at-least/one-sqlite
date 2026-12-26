@@ -705,11 +705,11 @@ func saveIfAFileIsLost(
     before. Where the file is damaged as well, the check that those words ask for tells it.
 - Give the program a way to be told five things by a person while it runs, before that is needed, as the code above gives
   it none: to stop its work, to write another copy to a new path, to do the reads of "Have a running program give its
-  rows" below in a `write` each, but those of its step 7 all in one as that step says, to do them by `askEachReader`
-  below, and to begin its work again where nothing was lost, as is said above of three files. The first copy lacks what
-  another program wrote after it, none is written where one could lack rows, one fails where a disk is full, and one of a
-  file or a log that was emptied, cut or written over can fail or lack rows, which reads alone still give. Without a way,
-  what only the program has is gone with its end.
+  rows" below in a `write` each, but those of its step 7 in one, and in a new one after a disk I/O error, as that step
+  says, to do them by `askEachReader` below, and to begin its work again where nothing was lost, as is said above of three
+  files. The first copy lacks what another program wrote after it, none is written where one could lack rows, one fails
+  where a disk is full, and one of a file or a log that was emptied, cut or written over can fail or lack rows, which
+  reads alone still give. Without a way, what only the program has is gone with its end.
 
   ```swift
   import Dispatch
@@ -899,33 +899,36 @@ does the rest. The time that all this takes comes off `within`.
   time is over first, `-writer.sql` has only the first statement that was not asked, and the number of all that were not.
   The readers are asked in another order: the keys that are missing in the end are those of `rows` that no file has an
   `INSERT` for. Those that `-readers.sql` alone has an `INSERT` for are in doubt too: it can be an older row.
-- `within` is the time for the reads: that which is left until the SIGKILL as `end` is called, less what a copy lasts, less
-  once the `busyTimeout` that the database was opened with, which `db.busyTimeout` reads, and less ten seconds more. So the
-  program notes the moment of the SIGTERM, and takes off the stop time what has passed since then. With a stop time of 120
-  seconds, of which `stopWork()` took 8, a copy that lasts 5 and a `busyTimeout` of 10, `within` is 120 - 8 - 5 - 10 - 10,
-  which is 87 seconds. What a copy lasts is the longest that one took of the database at the size that it has now, written
-  to the disk of the folder: the program notes it at each copy, and takes as many times more off as the database has more
-  rows since. Where the folder of the first copy fails, as by a full disk, the next one gets its turn from what is left. The
-  `busyTimeout` comes off once, as the time is looked at before each read, and the last one by the connection that writes
-  can begin right before it is over and wait that long for a lock of another program. No other wait for a lock goes past
-  `within`. The write that `stopWork()` cancelled has let go of its wait by then, and what it waited is in the time that has
-  passed. The ten seconds are for the messages, and for `askEachReader`, which asks for so long where a reader cannot begin.
-  **With nothing left, or less, no row is read**, and only a copy is written. The connection that writes has the first half,
-  the readers a quarter, and a last read by the connection that writes has the rest. That one asks again for every row that
-  this connection was not asked for, did not give, or gave with so many bytes that a part of it can stand in another page.
-  **It does so also where a reader gave the row**: that can be the older, shorter one of a file that was copied over yours,
-  while the newer one is in the memory of the connection that writes, and is read from there only then. First come the rows
-  that no reader gave whole, and at the end those of which this connection had said, without an error, that there is none.
-  Where another program holds its lock all the while, what the connection that writes alone has in its memory is not read,
-  and the readers have a turn for sure only where `within` is more than four times the `busyTimeout`. That turn, and the
-  last read's too, can be as short as a quarter of `within`, from which quarter one `busyTimeout` is taken off, so add four
-  times the seconds that reading all of `rows` takes. The last read has less only where the last question to the readers
-  went past their turn; `-last.sql` then says how many statements were not asked. Where another program holds its lock
-  through the whole last turn, there is no `-last.sql`, and a message says "Not all rows were given", with the lock as the
-  reason. The unit then has a stop time of more than six times the `busyTimeout`: more than four are in `within`, one is
-  what `stopWork()` can last for the write that it cancelled, and one is that of the last read, past `within`. Beside these
-  six it has the four times the seconds of the reading, the copy's and the ten. A database that was opened with a shorter
-  `busyTimeout` needs less.
+- `within` is the time for the reads: that which is left until the SIGKILL as `end` is called, less what a copy lasts,
+  less once the `busyTimeout` that the database was opened with, which `db.busyTimeout` reads, and less ten seconds more.
+  So the program notes the moment of the SIGTERM, and takes off the stop time what has passed since then. With a stop time
+  of 120 seconds, of which `stopWork()` took 8, a copy that lasts 5 and a `busyTimeout` of 10, `within` is 120 - 8 - 5 -
+  10 - 10, which is 87 seconds. What a copy lasts is the longest that one took of the database at the size that it has
+  now, written to the disk of the folder: the program notes it at each copy, and takes as many times more off as the
+  database has more rows since. Where the folder of the first copy fails, as by a full disk, the next one gets its turn
+  from what is left. The `busyTimeout` comes off once, as the time is looked at before each read, and the last one by the
+  connection that writes can begin right before it is over and wait that long for a lock of another program. No other wait
+  for a lock goes past `within`. The write that `stopWork()` cancelled has let go of its wait by then, and what it waited
+  is in the time that has passed. The ten seconds are for the messages, and for `askEachReader`, which asks for so long
+  where a reader cannot begin. **With nothing left, or less, no row is read**, and only a copy is written. The connection
+  that writes has the first half, the readers a quarter, and a last read by the connection that writes has the rest. That
+  one asks again for every row that this connection was not asked for, did not give, or gave with so many bytes that a
+  part of it can stand in another page. **It does so also where a reader gave the row**: that can be the older, shorter
+  one of a file that was copied over yours, while the newer one is in the memory of the connection that writes, and is
+  read from there only then. First come the rows that this connection gave, then those whose read failed or was not begun,
+  in each of the two parts first what no reader gave whole, and at the end those of which this connection had said,
+  without an error, that there is none. A read that fails with a disk I/O error ends the transaction, and the statements
+  after it are asked in a new one. Where another program holds its lock all the while, what the connection that writes
+  alone has in its memory is not read, and the readers have a turn for sure only where `within` is more than four times
+  the `busyTimeout`. That turn, and the last read's too, can be as short as a quarter of `within`, from which quarter one
+  `busyTimeout` is taken off, so add four times the seconds that reading all of `rows` takes. The last read has less only
+  where the last question to the readers went past their turn; `-last.sql` then says how many statements were not asked.
+  Where no transaction can begin, as while another program holds its lock, or once the first page of the file is gone, a
+  line of `-last.sql` that begins with `-- no transaction could begin` says how many were not asked, and a message says
+  "Not all rows were given", with the reason. The unit then has a stop time of more than six times the `busyTimeout`: more
+  than four are in `within`, one is what `stopWork()` can last for the write that it cancelled, and one is that of the
+  last read, past `within`. Beside these six it has the four times the seconds of the reading, the copy's and the ten. A
+  database that was opened with a shorter `busyTimeout` needs less.
 - `into` has two folders at least, on two disks, each there and writable: where the first cannot be written, as nobody may
   have seen before, or its disk is full, the next one is taken. Give a folder that was made inside the disk, and never the one
   that the disk is mounted at: that one is there, and empty, also while the disk is not mounted, and a start would then find
@@ -1008,8 +1011,8 @@ func end(
     let most = ((pageSize - 12) * 64 / 255 - 23) / 2
     return answer.contains { $0.hasPrefix("INSERT") && $0.utf8.count <= most }
   }
-  @Sendable func notAsked(_ count: Int) -> [String] {
-    ["-- the time was over: the last \(count) statements were not asked here"]
+  @Sendable func notAsked(_ count: Int, as why: String = "the time was over") -> [String] {
+    ["-- \(why): the last \(count) statements were not asked here"]
   }
   @Sendable func giveRows() async throws {
     let start = ContinuousClock.now
@@ -1033,7 +1036,7 @@ func end(
     }
     // each statement by its place in `rows`: two of them are equal as Strings where they differ by the spelling of an accent alone
     var (missing, given): ([Int], [Int]) = ([], [])
-    var isNoRowToTheWriter: Set<Int> = []
+    var (isGivenByTheWriter, isNoRowToTheWriter): (Set<Int>, Set<Int>) = ([], [])
     for (place, row) in rows.enumerated() {
       // a quarter is then left for the readers, and one for the last reads
       if .now >= start + time / 2 {
@@ -1048,6 +1051,9 @@ func end(
       } else {
         missing.append(place)
         if answer.isEmpty { isNoRowToTheWriter.insert(place) }
+        if answer.contains(where: { $0.hasPrefix("INSERT") }) {
+          isGivenByTheWriter.insert(place)
+        }
       }
     }
     // those that the writer lacks first: what a reader reads takes the place of other rows in its memory
@@ -1070,37 +1076,55 @@ func end(
       toAsk = again
     }
     // step 7 of "Have a running program give its rows": no read of the writer may come after it. What a reader gave takes no row
-    // off, as it can be the older one of a file that was copied over this one, while the writer has the newer one in its memory
-    struct NothingIsCommitted: Error {}
-    // first those that no reader gave whole, and at the end those that are no row to the writer, as it says so again
-    let last = (0...2).flatMap { turn in
+    // off, as it can be the older one of a file that was copied over this one, while the writer has the newer one in its memory.
+    // First those that the writer gave, as a read that failed can end the transaction, and no other can begin where the first page
+    // is gone; then those whose read failed or was not begun. In each of these two parts first what no reader gave whole. And at
+    // the end those that are no row to the writer, as it says so again
+    var last = (0...4).flatMap { turn in
       missing.filter {
-        turn == (isNoRowToTheWriter.contains($0) ? 2 : isGivenByAReader.contains($0) ? 1 : 0)
+        let part = isGivenByTheWriter.contains($0) ? 0 : 2
+        return turn
+          == (isNoRowToTheWriter.contains($0)
+            ? 4 : part + (isGivenByAReader.contains($0) ? 1 : 0))
       }
-    }
-    if last.isEmpty { return }
-    // not begun then, as its begin can wait for a lock
-    if .now >= start + time {
-      return try add(notAsked(last.count), of: rows[last[0]], to: "-last.sql")
-    }
-    do {
-      try await db.write { tx in
-        try tx.execute("PRAGMA user_version = 0")
-        for (asked, place) in last.enumerated() {
-          let row = rows[place]
-          if .now >= start + time {
-            try add(notAsked(last.count - asked), of: row, to: "-last.sql")
-            break
+    }[...]
+    /// How many statements were asked in the transaction that ends by it.
+    struct NothingIsCommitted: Error { let asked: Int }
+    while let next = last.first {
+      // not begun then, as its begin can wait for a lock
+      if .now >= start + time {
+        return try add(notAsked(last.count), of: rows[next], to: "-last.sql")
+      }
+      do {
+        try await db.write { [last] tx in
+          try tx.execute("PRAGMA user_version = 0")
+          for (asked, place) in last.enumerated() {
+            if .now >= start + time { throw NothingIsCommitted(asked: asked) }
+            let answer: [String]
+            do {
+              answer = try tx.values(SQL(trusted: rows[place]))
+            } catch SQLiteError.rolledBack where asked > 0 {
+              // by the error of the read before this one SQLite ended the transaction. This statement was not asked: a new
+              // transaction asks it
+              throw NothingIsCommitted(asked: asked)
+            } catch {
+              answer = ["-- the writer failed: \(inOneLine("\(error)"))"]
+            }
+            try add(answer, of: rows[place], to: "-last.sql")
           }
-          let answer: [String]
-          do { answer = try tx.values(SQL(trusted: row)) } catch {
-            answer = ["-- the writer failed: \(inOneLine("\(error)"))"]
-          }
-          try add(answer, of: row, to: "-last.sql")
+          throw NothingIsCommitted(asked: last.count)
         }
-        throw NothingIsCommitted()
+      } catch let end as NothingIsCommitted {
+        last = last.dropFirst(end.asked)
+      } catch {
+        // its own error, that no folder is left, would hide this one
+        try? add(
+          ["-- the writer failed: \(inOneLine("\(error)"))"]
+            + notAsked(last.count, as: "no transaction could begin"),
+          of: rows[next], to: "-last.sql")
+        throw error
       }
-    } catch is NothingIsCommitted {}
+    }
   }
   @Sendable func writeACopy() async -> Bool {
     for folder in folders {
@@ -1146,13 +1170,16 @@ func end(
 }
 ```
 
-What it writes begins with one name, `ended-` and a number of its own, and can be in more than one of the folders. The name is
-also the end of the name of the file `do-not-open-ended-…`, which it leaves in each folder first, so two programs of one
+What it writes begins with one name, `ended-` and a number of its own, and can be in more than one of the folders. The name
+is also the end of the name of the file `do-not-open-ended-…`, which it leaves in each folder first, so two programs of one
 database each leave a file of their own. A copy ends in `.db`, and the answers of the reads are in `-definitions.sql`,
-`-writer.sql`, `-readers.sql` and `-last.sql`. The rows are in the files as they are given, so a SIGKILL costs those that were
-not asked for yet, and a copy that was not finished. Where the time was over first, a line that begins with `-- the time was
-over` says how many statements were not asked. **A copy is finished only where the program told of it**: one that the SIGKILL
-met is a part, and may open all the same.
+`-writer.sql`, `-readers.sql` and `-last.sql`. The rows are in the files as they are given, so a SIGKILL costs those that
+were not asked for yet, and a copy that was not finished. Where the time was over first, a line that begins with `-- the
+time was over` says how many statements were not asked, and in `-last.sql` one that begins with `-- no transaction could
+begin` does so where that was the reason. The statement that stands above either line is the first of them. `-last.sql` has
+another order than `rows`: a statement that no line of it names was not asked there, or did not have to be, as `-writer.sql`
+has its whole row. **A copy is finished only where the program told of it**: one that the SIGKILL met is a part, and may
+open all the same.
 
 **Keep the program from being started again on what is at the path**, as a supervisor does, and a machine at its next start:
 
@@ -2525,10 +2552,22 @@ without one. Then ask it for its rows as any other.
    - Give `BEGIN IMMEDIATE`, which is refused where a transaction is still open, and that does no harm, then
      `PRAGMA user_version = 0`, and then the reads. Give no `ROLLBACK`: after it the program can answer "file is not a
      database" to everything.
+   - **Read first the keys for which the connection that writes gave an `INSERT` in the steps 3 to 5, then those whose
+     read failed there, and at the end those of which it said, without an error, that there is no row.** In each of the
+     first two parts begin with the keys that step 6 gave no row for. A read that fails with a disk I/O error ends the
+     transaction, and a new one can begin only where the first page of the file can still be read: what stands behind such
+     a key can be lost.
+   - After a disk I/O error give `BEGIN IMMEDIATE` and `PRAGMA user_version = 0` again, and go on with the keys after the
+     one that failed. Ask for none a second time in this step. Where the `BEGIN IMMEDIATE` is refused, though no other
+     program holds a lock, none of the keys that are left can be asked: write them down as not asked, and tell the owner
+     which they are.
    - With this package it is one `write` for all these keys. Its body sets that `user_version` first, catches the error of
      each read, keeps each row outside of itself as it comes, and throws at its end, so that the change is not committed.
-     Where the program has no way to do all of this in one `write`, leave this step out and tell the owner so. Never give it
-     the `PRAGMA` alone: that would be committed.
+     A read that throws `SQLiteError.rolledBack` was not made, as the one before it had ended the transaction: the body
+     throws there, and a new `write`, which sets `user_version` first as well, goes on with this key and those after it.
+     Where that `write` throws before its first read, it is as with a `BEGIN IMMEDIATE` that is refused. Where the program
+     has no way to do all of this in one `write`, leave this step out and tell the owner so. Never give it the `PRAGMA`
+     alone: that would be committed.
 8. **Put the answers together, those of step 7 last.** First list each key that you asked for and that has no `INSERT` in
    any answer, as an error does not always name its key: these are missing. The last statement for a key is the one whose
    row stays: run before the others, a good answer of step 7 is replaced by the one with zeros, without a word. Take each

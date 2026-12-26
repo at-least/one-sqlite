@@ -237,8 +237,8 @@ import Testing
         let most = ((pageSize - 12) * 64 / 255 - 23) / 2
         return answer.contains { $0.hasPrefix("INSERT") && $0.utf8.count <= most }
       }
-      @Sendable func notAsked(_ count: Int) -> [String] {
-        ["-- the time was over: the last \(count) statements were not asked here"]
+      @Sendable func notAsked(_ count: Int, as why: String = "the time was over") -> [String] {
+        ["-- \(why): the last \(count) statements were not asked here"]
       }
       @Sendable func giveRows() async throws {
         let start = ContinuousClock.now
@@ -262,7 +262,7 @@ import Testing
         }
         // each statement by its place in `rows`: two of them are equal as Strings where they differ by the spelling of an accent alone
         var (missing, given): ([Int], [Int]) = ([], [])
-        var isNoRowToTheWriter: Set<Int> = []
+        var (isGivenByTheWriter, isNoRowToTheWriter): (Set<Int>, Set<Int>) = ([], [])
         for (place, row) in rows.enumerated() {
           // a quarter is then left for the readers, and one for the last reads
           if .now >= start + time / 2 {
@@ -277,6 +277,9 @@ import Testing
           } else {
             missing.append(place)
             if answer.isEmpty { isNoRowToTheWriter.insert(place) }
+            if answer.contains(where: { $0.hasPrefix("INSERT") }) {
+              isGivenByTheWriter.insert(place)
+            }
           }
         }
         // those that the writer lacks first: what a reader reads takes the place of other rows in its memory
@@ -299,37 +302,55 @@ import Testing
           toAsk = again
         }
         // step 7 of "Have a running program give its rows": no read of the writer may come after it. What a reader gave takes no row
-        // off, as it can be the older one of a file that was copied over this one, while the writer has the newer one in its memory
-        struct NothingIsCommitted: Error {}
-        // first those that no reader gave whole, and at the end those that are no row to the writer, as it says so again
-        let last = (0...2).flatMap { turn in
+        // off, as it can be the older one of a file that was copied over this one, while the writer has the newer one in its memory.
+        // First those that the writer gave, as a read that failed can end the transaction, and no other can begin where the first page
+        // is gone; then those whose read failed or was not begun. In each of these two parts first what no reader gave whole. And at
+        // the end those that are no row to the writer, as it says so again
+        var last = (0...4).flatMap { turn in
           missing.filter {
-            turn == (isNoRowToTheWriter.contains($0) ? 2 : isGivenByAReader.contains($0) ? 1 : 0)
+            let part = isGivenByTheWriter.contains($0) ? 0 : 2
+            return turn
+              == (isNoRowToTheWriter.contains($0)
+                ? 4 : part + (isGivenByAReader.contains($0) ? 1 : 0))
           }
-        }
-        if last.isEmpty { return }
-        // not begun then, as its begin can wait for a lock
-        if .now >= start + time {
-          return try add(notAsked(last.count), of: rows[last[0]], to: "-last.sql")
-        }
-        do {
-          try await db.write { tx in
-            try tx.execute("PRAGMA user_version = 0")
-            for (asked, place) in last.enumerated() {
-              let row = rows[place]
-              if .now >= start + time {
-                try add(notAsked(last.count - asked), of: row, to: "-last.sql")
-                break
+        }[...]
+        /// How many statements were asked in the transaction that ends by it.
+        struct NothingIsCommitted: Error { let asked: Int }
+        while let next = last.first {
+          // not begun then, as its begin can wait for a lock
+          if .now >= start + time {
+            return try add(notAsked(last.count), of: rows[next], to: "-last.sql")
+          }
+          do {
+            try await db.write { [last] tx in
+              try tx.execute("PRAGMA user_version = 0")
+              for (asked, place) in last.enumerated() {
+                if .now >= start + time { throw NothingIsCommitted(asked: asked) }
+                let answer: [String]
+                do {
+                  answer = try tx.values(SQL(trusted: rows[place]))
+                } catch SQLiteError.rolledBack where asked > 0 {
+                  // by the error of the read before this one SQLite ended the transaction. This statement was not asked: a new
+                  // transaction asks it
+                  throw NothingIsCommitted(asked: asked)
+                } catch {
+                  answer = ["-- the writer failed: \(inOneLine("\(error)"))"]
+                }
+                try add(answer, of: rows[place], to: "-last.sql")
               }
-              let answer: [String]
-              do { answer = try tx.values(SQL(trusted: row)) } catch {
-                answer = ["-- the writer failed: \(inOneLine("\(error)"))"]
-              }
-              try add(answer, of: row, to: "-last.sql")
+              throw NothingIsCommitted(asked: last.count)
             }
-            throw NothingIsCommitted()
+          } catch let end as NothingIsCommitted {
+            last = last.dropFirst(end.asked)
+          } catch {
+            // its own error, that no folder is left, would hide this one
+            try? add(
+              ["-- the writer failed: \(inOneLine("\(error)"))"]
+                + notAsked(last.count, as: "no transaction could begin"),
+              of: rows[next], to: "-last.sql")
+            throw error
           }
-        } catch is NothingIsCommitted {}
+        }
       }
       @Sendable func writeACopy() async -> Bool {
         for folder in folders {
@@ -1039,8 +1060,7 @@ import Testing
           befell == .deleted
           ? []
           : ["definitions", "last", "readers", "writer"]
-            // its write cannot begin, and says so in a message
-            .filter { befell != .closed || $0 != "last" }.map { "\(begin)-\($0).sql" }
+            .map { "\(begin)-\($0).sql" }
         let copy = "\(begin).db"
         try #require(
           names == [mark] + ofTheRows + (befell.isACopyWritten ? [copy] : []))
@@ -1116,6 +1136,87 @@ import Testing
           tables == (befell == .replaced ? [] : ["later"]),
           "a copy lacks the table that was in the log, where another program looked at another file beside it"
         )
+      }
+    }
+
+    private static func noteRow(_ table: String, _ id: Int) -> String {
+      "SELECT 'INSERT INTO \"\(table)\" VALUES (' || \"id\" || ', ''' || \"note\" || ''');' FROM \"\(table)\" WHERE \"id\" = \(id)"
+    }
+
+    /// The log was cut. The connection that writes has the long text in its memory alone, and lacks the table `gone`, by a read of which
+    /// SQLite ends the transaction: a disk I/O error, of the code 522. The next transaction begins by the first page, which is read
+    /// again then, from what the cut has left of the log, or not at all. The long text is asked after `gone`, as its first read failed.
+    @Test(arguments: [true, false])
+    func theLastReadsGoOnInANewTransactionOnceAReadHasEndedTheirs(
+      _ isTheFirstPageInTheLogStill: Bool
+    ) async throws {
+      try await withScratch { folder in
+        let saved = folder.appending(path: "saved")
+        try FileManager.default.createDirectory(at: saved, withIntermediateDirectories: false)
+        await #expect(processExitsWith: .exitCode(75)) {
+          [
+            folder = folder as URL,
+            isTheFirstPageInTheLogStill = isTheFirstPageInTheLogStill as Bool
+          ] in
+          let db = try await freshDatabase(folder)
+          try await db.write { tx in
+            for (table, length) in [("gone", 20), ("middle", 600), ("long", 20000)] {
+              try tx.execute(
+                "CREATE TABLE \(identifier: table) (\"id\" INTEGER PRIMARY KEY, \"note\" TEXT NOT NULL) STRICT"
+              )
+              try tx.execute(
+                "INSERT INTO \(identifier: table) VALUES (1, \(String(repeating: "a", count: length))), (2, 'a')"
+              )
+            }
+          }
+          try await db.emptyWriteAheadLog()
+          let log = folder.appending(path: "test.db-wal").path
+          let first = try await shell(
+            "sqlite3 test.db 'PRAGMA user_version = 1' && wc -c < test.db-wal", in: folder)
+          let kept = try #require(Int(first.trimmingCharacters(in: .whitespacesAndNewlines)))
+          let changed = try await shell(
+            "sqlite3 test.db \"UPDATE gone SET note = 'b'; UPDATE long SET note = replace(note, 'a', 'b')\"",
+            in: folder)
+          try #require(changed == "", "sqlite3 printed \(changed)")
+          try await db.write { tx in
+            _ = try tx.rows("SELECT \"note\" FROM \"middle\"")
+            _ = try tx.rows("SELECT \"note\" FROM \"long\"")
+            try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)")
+          }
+          // an integer overflow, but in a transaction that has set the number to 0, as each of the last reads is in
+          let longAtLast =
+            Self.noteRow("long", 1)
+            + " AND CASE (SELECT \"user_version\" FROM pragma_user_version) WHEN 0 THEN 1 ELSE abs(-9223372036854775808) END"
+          try #require(unsafe truncate(log, isTheFirstPageInTheLogStill ? kept : 0) == 0)
+          await Program(told: folder.appending(path: "told")).end(
+            db, whoseCopyCanLackRows: true,
+            rows: [
+              Self.noteRow("gone", 1), Self.noteRow("gone", 2), longAtLast,
+              Self.noteRow("middle", 1),
+            ],
+            within: .seconds(patienceInSeconds), into: [folder.appending(path: "saved").path])
+        }
+        let name = try #require(
+          try FileManager.default.contentsOfDirectory(atPath: saved.path).first {
+            $0.hasSuffix("-last.sql")
+          })
+        let last = try String(contentsOf: saved.appending(path: name), encoding: .utf8)
+          .split(separator: "\n").filter { !$0.hasPrefix("-- SELECT") }
+          .map { String($0.prefix(41)) }
+        let given = [
+          "INSERT INTO \"middle\" VALUES (1, 'aaaaaaaa",
+          "-- the writer failed: SQLite failed (522)",
+        ]
+        #expect(
+          last
+            == (isTheFirstPageInTheLogStill
+              ? given + [given[1], "INSERT INTO \"long\" VALUES (1, 'bbbbbbbbbb"]
+              : given + [
+                "-- the writer failed: SQLite failed (522)",
+                "-- no transaction could begin: the last 2",
+              ]))
+        let told = try String(contentsOf: folder.appending(path: "told"), encoding: .utf8)
+        #expect(told.contains("Not all rows were given") == !isTheFirstPageInTheLogStill, "\(told)")
       }
     }
 
