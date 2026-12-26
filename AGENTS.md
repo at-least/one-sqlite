@@ -81,7 +81,13 @@ Each with what would change it. None is raised again without that.
   change this.
 - A stop, a warning or a count where a database is let go without `close()`. It closes itself then, and no committed write
   is lost: the log may stay beside the file, and the next open reads both. A stop would end a program on its way out of an
-  error, for nothing lost. A user who loses something by a forgotten `close()` would change this.
+  error, for nothing lost. A user who loses something by a forgotten `close()` would change this. Where a file of it is lost it stays
+  open and says so on the standard error, as no caller is there to be told.
+- That a close, or `lostFiles()`, tells a file that was written over in its place, as by `cp` of a backup. By its first page it cannot:
+  SQLite writes that page only where a write changes it, so an older copy of the same database has the same one, counters
+  included, and often the same length. By its time it cannot either, as a copy of the log into the file by another program's SQLite changes it,
+  and by the state of that copy in the `-shm` file beside the time a `touch` would hold up a close, and each copy of the log since
+  would hide the loss. What tells it is a read that fails. A mark in the file that each SQLite writes at each such copy would change this.
 
 ## On macOS
 

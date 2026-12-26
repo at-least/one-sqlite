@@ -171,8 +171,8 @@ import Testing
       return index != nil && log == nil
     }
 
-    /// The one way out of a program that lost a file, or met a damaged one, and that has to end all the same: in place of
-    /// `db.close()`, and of letting go of `db`, which closes it too. `rows`: statements that give one row each as a statement that
+    /// The one way out of a program that lost a file, or met a damaged one, and that has to end all the same: before `db` is let
+    /// go, by which the rows that its memory alone has are gone. `rows`: statements that give one row each as a statement that
     /// writes it again, the keys that no backup has first. `time`: what the reads may take before the copy has its turn, but for one
     /// call that waits for a lock of another program. `folders`: of this database alone, on other disks than the database's, the next
     /// for where one cannot be written.

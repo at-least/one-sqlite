@@ -17,6 +17,8 @@ final class Lane: Sendable {
     /// The closes under way that wait here for the calls made before them: no call is taken meanwhile.
     var closesUnderWay = 0
     var isClosed = false
+    /// Set by the one close whose caller said so: every other leaves the connection that writes open where a file is lost.
+    var givesUpLostFiles = false
     var takesCalls: Bool { closesUnderWay == 0 && !isClosed }
     var callsUnderWay = 0
     var hasNoCall: Bool {
@@ -115,16 +117,20 @@ final class Lane: Sendable {
     }
   }
 
-  func close() {
+  func close(givingUpLostFiles: Bool = false) {
     let isFirstClose = queue.withLock { state in
-      defer { state.isClosed = true }
+      defer {
+        state.isClosed = true
+        if givingUpLostFiles { state.givesUpLostFiles = true }
+      }
       return !state.isClosed
     }
     if isFirstClose { for _ in 0..<threadCount { ready.signal() } }
   }
 
-  func closeAndWait() async {
-    close()
+  /// Returns once each connection was closed, or left open as `Connection.closeOrStayOpenWithLostFiles()` does.
+  func closeAndWait(givingUpLostFiles: Bool) async {
+    close(givingUpLostFiles: givingUpLostFiles)
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
       let alreadyClosed = queue.withLock { state in
         if state.openConnections == 0 { return true }
@@ -207,7 +213,7 @@ final class Lane: Sendable {
   private enum Next {
     case job(@Sendable (Connection) -> Void)
     case nothing
-    case closed
+    case closed(givesUpLostFiles: Bool)
   }
 
   /// Called by a thread that `ready` has woken once, for the first of what it does here.
@@ -218,7 +224,7 @@ final class Lane: Sendable {
           $0.callsUnderWay += 1
           return .job(job)
         }
-        return $0.isClosed ? .closed : .nothing
+        return $0.isClosed ? .closed(givesUpLostFiles: $0.givesUpLostFiles) : .nothing
       }
       switch next {
       case .job(let run):
@@ -231,19 +237,27 @@ final class Lane: Sendable {
         }
         for continuation in waiting { continuation.resume() }
       case .nothing: break
-      case .closed:
+      case .closed(true):
         connection.close()
-        let waiting = queue.withLock { state in
-          state.openConnections -= 1
-          guard state.openConnections == 0 else { return [CheckedContinuation<Void, Never>]() }
-          defer { state.awaitingClose = [] }
-          return state.awaitingClose
-        }
-        for continuation in waiting { continuation.resume() }
+        tellThatAConnectionHasEnded()
+        return
+      case .closed(false):
+        connection.closeOrStayOpenWithLostFiles()
+        tellThatAConnectionHasEnded()
         return
       }
       ready.wait()
     }
+  }
+
+  private func tellThatAConnectionHasEnded() {
+    let waiting = queue.withLock { state in
+      state.openConnections -= 1
+      guard state.openConnections == 0 else { return [CheckedContinuation<Void, Never>]() }
+      defer { state.awaitingClose = [] }
+      return state.awaitingClose
+    }
+    for continuation in waiting { continuation.resume() }
   }
 }
 

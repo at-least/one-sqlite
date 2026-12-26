@@ -376,6 +376,8 @@ import Testing
         ).description)
     }
     said.append(SQLiteError.filesAreLost([], log: "/app.db-wal").description)
+    // on the standard error, and no error: LetGoWithLostFilesTests has these
+    said.append(Connection.wordsOfADatabaseLetGo(as: "", log: "/app.db-wal", process: 1))
     var found = 0
     let sources = packageRoot.appending(path: "Sources/OneSQLite")
     for file in try FileManager.default.contentsOfDirectory(

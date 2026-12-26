@@ -31,7 +31,7 @@ import Testing
       var had: Set<ObjectIdentifier> = []
       for call in calls { had.insert(try await call.value) }
       #expect(had.count == 4, "four calls side by side ran on \(had.count) connections, want 4")
-      await lane.closeAndWait()
+      await lane.closeAndWait(givingUpLostFiles: false)
     }
   }
 

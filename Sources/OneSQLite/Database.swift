@@ -189,6 +189,8 @@ public final class SQLiteDatabase: Sendable {
     return refusal
   }
 
+  /// Without `close()` it closes itself, on its own threads and some time after this returns. Where a file is lost it copies and deletes
+  /// nothing, and the connection that writes stays open to the end of the process, as said at `close()`.
   deinit {
     writer.close()
     readers.close()
@@ -215,8 +217,21 @@ public final class SQLiteDatabase: Sendable {
   /// file lost. What stays is this:
   /// - a file that is lost in the microseconds between a connection's look and SQLite's own work is not seen: SQLite can then copy
   ///   the log into the file, or delete a log that was put at the path in that moment;
-  /// - one that is lost after the first look and before the last connection closes keeps nothing open: `closed` is returned, and
-  ///   the rows of a log that was deleted in that moment are gone.
+  /// - one that is lost after the first look and before the last connection closes is met by a connection alone: `closed` is
+  ///   returned, no call is taken any more, and the connection that writes stays open, as of a database that is let go.
+  ///
+  /// **A database that is let go without a call of this closes itself**, some time after its last reference goes. Where a file is
+  /// lost then, nothing is copied or deleted, and the connection that writes stays open until the process ends, so that a file or
+  /// a log that was deleted is not gone before: on Linux it stands under `/proc/<pid>/fd`. No call reaches that connection, so what
+  /// stood in the memory of the database alone is gone. A line on the standard error of the process says so, with the files and
+  /// the address of the steps, as no caller is there to be told. Each such database keeps a few files open: a test that deletes
+  /// its files closes it first, or calls `closeGivingUpLostFiles()`.
+  ///
+  /// **A file that was written over in its place, as by `cp` of a backup, no close can tell.** By what the file itself holds it
+  /// cannot be told: an older copy of a database often has the same first page, with the same counters, and the same length. By its
+  /// time neither: another program's SQLite that copies the log into the file changes it as well. So the close writes the log into
+  /// such a file, and a row that the memory of this database alone still had is gone. A program that copies a backup over a
+  /// database ends each program that has it open before.
   public func close() async -> SQLiteClose {
     writer.stopTakingCalls()
     readers.stopTakingCalls()
@@ -228,7 +243,7 @@ public final class SQLiteDatabase: Sendable {
     switch looked {
     // nil where another close has ended it meanwhile
     case nil, .success([]):
-      await closeEachConnection()
+      await closeEachConnection(givingUpLostFiles: false)
       return .closed
     case .success(let lost): stillOpen = .stillOpen(lostFiles: lost)
     case .failure(let error): stillOpen = .stillOpenAsTheLookFailed(error)
@@ -236,7 +251,7 @@ public final class SQLiteDatabase: Sendable {
     let takesCalls = (readers: readers.takeCallsAgain(), writer: writer.takeCallsAgain())
     if takesCalls == (true, true) { return stillOpen }
     // another close is closing it, whose look came before the loss or which gives the files up
-    await closeEachConnection()
+    await closeEachConnection(givingUpLostFiles: false)
     return .closed
   }
 
@@ -248,13 +263,13 @@ public final class SQLiteDatabase: Sendable {
   /// The calls already made run first, and later ones throw `SQLiteError.closed`.
   public func closeGivingUpLostFiles() async {
     writer.stopTakingCalls()
-    await closeEachConnection()
+    await closeEachConnection(givingUpLostFiles: true)
   }
 
   /// The writer last, as the last to close copies the log.
-  private func closeEachConnection() async {
-    await readers.closeAndWait()
-    await writer.closeAndWait()
+  private func closeEachConnection(givingUpLostFiles: Bool) async {
+    await readers.closeAndWait(givingUpLostFiles: givingUpLostFiles)
+    await writer.closeAndWait(givingUpLostFiles: givingUpLostFiles)
   }
 
   /// One IMMEDIATE transaction, rolled back when `body` throws. Writes run one at a time: in the order called, but that one

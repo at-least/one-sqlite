@@ -196,7 +196,8 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   the files that `db.lostFiles()` would name: the program may be the last to have the rows, and does not end ("Watch the files of
   an open database" below). The compiler warns of a call that drops the answer. `db.closeGivingUpLostFiles()` closes in every
   case, for a program that has saved its rows, and for a test that has lost a file; neither writes into what is at the path of a
-  lost file, or deletes it. A database never closed closes some time after its last reference goes. `close()` is awaited, so
+  lost file, or deletes it. A database never closed closes some time after its last reference goes, by the same look: where a file
+  is lost it keeps its lost files open to the end of the process, and says so on the standard error. `close()` is awaited, so
   a `deinit` cannot call it, and there is none that blocks: inside a body it would wait for its own thread for ever. A
   test opens, runs, closes and deletes the file in one async function that takes the test as a closure.
 - Until `close()` a committed write may be in the log file (`-wal`) alone, so the database is the file and its log
@@ -725,9 +726,11 @@ of a machine that shuts down. It gives what it still has first, as all of that i
     - The `-shm` file is lost and the log is not, also where the file is gone from its path: by another `-shm` file a program
       can have written over rows in the log.
   - *It lost a file, and its copy failed.* The same: a disk that was full then can have room now, or the next folder has.
-- It ends by `exit` while it still holds its database, and does not call `db.vacuum()`. **A return from the function that holds
-  the database is no way out**: a `SQLiteDatabase` that is let go closes itself, and what its memory alone has is gone before
-  it was given. By `exit` the file
+- It ends by `exit` once it has given what it has, and does not call `db.vacuum()`. A return from the function that holds the
+  database before that costs the rows that its memory alone has, and no call can write a copy any more. It costs no more than that: a
+  `SQLiteDatabase` that is let go while a file of it is lost copies nothing and deletes nothing, keeps the lost files open until
+  the program ends, and says so in one line on the standard error. On Linux "Take a deleted file out of a program on Linux" below
+  gets them back. So a program needs no reference of its own that keeps the database from being let go. By `exit` the file
   and the log at the path stay byte for byte as they were. A file or a log that was deleted is gone with the end of the last
   program that has it open, and what the program gave is then all there is of it. `exit` waits for a thread that is inside
   `readLine()`, on Linux for as long as no line comes, and the program then neither ends nor gives up its database. A program
@@ -823,8 +826,8 @@ func aCopyCanLackRows(after lost: [SQLiteLostFile]) -> Bool {
   return index != nil && log == nil
 }
 
-/// The one way out of a program that lost a file, or met a damaged one, and that has to end all the same: in place of
-/// `db.close()`, and of letting go of `db`, which closes it too. `rows`: statements that give one row each as a statement that
+/// The one way out of a program that lost a file, or met a damaged one, and that has to end all the same: before `db` is let
+/// go, by which the rows that its memory alone has are gone. `rows`: statements that give one row each as a statement that
 /// writes it again, the keys that no backup has first. `time`: what the reads may take before the copy has its turn, but for one
 /// call that waits for a lock of another program. `folders`: of this database alone, on other disks than the database's, the next
 /// for where one cannot be written.

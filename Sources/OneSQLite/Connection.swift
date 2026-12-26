@@ -724,6 +724,7 @@ struct ReadLimit: Sendable {
 /// where it is finalized; a text SQLite lends (an error's, a column's) is copied before the next call.
 @safe final class Connection {
   private let handle: OpaquePointer
+  private let isWriter: Bool
   private let authorizer = Authorizer()
   private let busyWait: BusyWait
   /// Of a test alone: nil in every program, which pays for it with the look whether it is.
@@ -1510,6 +1511,7 @@ struct ReadLimit: Sendable {
     throws(SQLiteError)
   {
     busyWait = BusyWait(timeout: busyTimeout)
+    isWriter = writer
     var opened: OpaquePointer?
     let flags =
       SQLITE_OPEN_READWRITE | (file == .madeIfMissing ? SQLITE_OPEN_CREATE : 0)
@@ -1755,6 +1757,46 @@ struct ReadLimit: Sendable {
     for statement in ownKept.values { unsafe statement.finalize() }
     ownKept = [:]
     unsafe sqlite3_close_v2(handle)
+  }
+
+  /// In place of `close()` where nobody gave the lost files up. A reader closes in every case. The connection that writes stays open
+  /// where a file is lost, or where the system did not say whether one is, with nothing left that could close it: the system keeps a
+  /// file that was deleted for as long as a process has it open, and this one can be the last that has it.
+  func closeOrStayOpenWithLostFiles() {
+    guard isWriter else { return close() }
+    let lost: String
+    do throws(SQLiteError) {
+      let files = try lostFiles()
+      if files.isEmpty { return close() }
+      lost = "What is lost: \(files.map(\.description).joined(separator: "; "))"
+    } catch { lost = "Whether a file is lost the system did not say: \(error)" }
+    Self.tellOnStandardError(
+      Self.wordsOfADatabaseLetGo(as: lost, log: ownLog, process: getpid()))
+  }
+
+  /// What is safe comes before the paths, whose length nothing bounds, as a log can cut the words.
+  static func wordsOfADatabaseLetGo(as lost: String, log: String, process: pid_t) -> String {
+    let words: Words =
+      "OneSQLite: a SQLiteDatabase was let go, or closed, while a file of it is lost. Nothing was copied or deleted. This program, the process \(process), may be the last to have the rows, and keeps the lost files open until it ends, though no call reaches them any more: do not end it, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase) in their order\(pathsOfTheSteps(log: log)). \(lost)"
+    return words.text
+  }
+
+  /// Called last on a thread of the package's own. Where nobody reads the standard error any more, a write sends the thread SIGPIPE,
+  /// which would end the process, and with it what it is to keep: so that signal waits here until the thread has ended.
+  private static func tellOnStandardError(_ words: String) {
+    var signals = sigset_t()
+    unsafe sigemptyset(&signals)
+    unsafe sigaddset(&signals, SIGPIPE)
+    unsafe pthread_sigmask(SIG_BLOCK, &signals, nil)
+    var left = Array("\(words)\n".utf8)[...]
+    while !left.isEmpty {
+      let written = left.withUnsafeBytes {
+        unsafe write(STDERR_FILENO, $0.baseAddress, $0.count)
+      }
+      if written < 0, errno == EINTR { continue }
+      guard written > 0 else { return }
+      left = left.dropFirst(written)
+    }
   }
 
   /// What stops a read past its limit: sqlite3_interrupt, not a progress handler, which SQLite never asks during the one

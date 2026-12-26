@@ -68,6 +68,8 @@ let package = Package(
       swiftSettings: strict + [.treatWarning("ExplicitSendable", as: .error)]),
     .executableTarget(
       name: "OneSQLiteCrashChild", dependencies: ["OneSQLite"], swiftSettings: strict),
+    .executableTarget(
+      name: "OneSQLiteLetGoChild", dependencies: ["OneSQLite"], swiftSettings: strict),
     .executableTarget(name: "OneSQLiteLockAsker", swiftSettings: strict),
     // SQLite's own test of a close beside another connection's lock, a program over the library's SQLite, for CloseRaceTests
     .executableTarget(
