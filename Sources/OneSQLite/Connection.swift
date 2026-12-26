@@ -1781,7 +1781,7 @@ struct ReadLimit: Sendable {
     do throws(SQLiteError) {
       let files = try lostFiles()
       if files.isEmpty { return close() }
-      lost = "What is lost: \(files.map(\.description).joined(separator: "; "))"
+      lost = "What is lost: \(files.whatWasFound)"
     } catch { lost = "Whether a file is lost the system did not say: \(error)" }
     Self.tellOnStandardError(
       Self.wordsOfADatabaseLetGo(as: lost, log: ownLog, process: getpid()))

@@ -708,7 +708,7 @@ public enum SQLiteError: Error, Hashable, Sendable, CustomStringConvertible, Loc
       "no copy of the database was written to \(quoted(path)) (\(failure.extendedCode)): \(failure.message)\(failure.adviceOnCopying)"
     case .filesAreLost(let lost, let log):
       // what is safe comes before the paths, whose length nothing bounds: a log can cut the words
-      "the write-ahead log was not emptied, and nothing was copied, as a file of this open database is lost. This program may be the last to have the rows, as long as it runs: while it does, do not end it, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase) in their order\(pathsOfTheSteps(log: log)). What is lost: \(lost.map(\.description).joined(separator: "; "))"
+      "the write-ahead log was not emptied, and nothing was copied, as a file of this open database is lost. This program may be the last to have the rows, as long as it runs: while it does, do not end it, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase) in their order\(pathsOfTheSteps(log: log)). What is lost: \(lost.whatWasFound)"
     }
   }
 }

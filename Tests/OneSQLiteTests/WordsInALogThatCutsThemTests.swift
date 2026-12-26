@@ -382,6 +382,7 @@ import Testing
         ).description)
     }
     said.append(SQLiteError.filesAreLost([], log: "/app.db-wal").description)
+    said.append(SQLiteLostFile(path: "/app.db", loss: .missing).description)
     // on the standard error, and no error: LetGoWithLostFilesTests has these
     said.append(Connection.wordsOfADatabaseLetGo(as: "", log: "/app.db-wal", process: 1))
     var found = 0
@@ -401,6 +402,22 @@ import Testing
       }
     }
     #expect(found > 10, "look at how the words link now")
+  }
+
+  @Test(arguments: [SQLiteLostFile.Loss.missing, .replaced, .emptied])
+  func aLostFileSaysWhatIsNotToBeDoneAndHasTheLinkWithinTheFirst900Bytes(
+    _ loss: SQLiteLostFile.Loss
+  ) throws {
+    let file = SQLiteLostFile(path: String(repeating: "p", count: Self.lengthOfThePath), loss: loss)
+    let words = file.description
+    let address = try #require(words.firstRange(of: file.addressOfTheSteps))
+    let head = words[..<address.upperBound]
+    #expect(head.utf8.count <= Self.bound)
+    #expect(file.addressOfTheSteps == ReadmeSteps.watchTheFilesOfAnOpenDatabase.address)
+    for prohibition in [
+      "do not end it", "delete nothing", "put nothing at the path",
+      "let no program start that opens it",
+    ] { #expect(head.contains(prohibition), "\(words)") }
   }
 
   /// The first link that the words have, of an error outside of an open too; and none where a caller's text or SQLite's has one.

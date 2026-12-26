@@ -40,7 +40,7 @@ import Testing
         try await db.writeCopy(to: copy)
         await tellAPerson(
           "\(lost). A copy is at \(copy). It can lack rows, and another program can write after it, so do not end this one: "
-            + "take the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database"
+            + "take the steps of \(lost[0].addressOfTheSteps)"
         )
       } catch {
         await tellAPerson(

@@ -191,7 +191,7 @@ import Testing
   func aLostFileSaysWhatWasMetAndWhatComesOfIt(_ loss: SQLiteLostFile.Loss, _ met: String) {
     #expect(
       SQLiteLostFile(path: "/p", loss: loss).description
-        == "\(met), which this program has open as a part of its database: what it writes can be gone, with its end or before"
+        == "\(met), which this program has open as a part of its database. It may be the last to have the rows, as long as it runs: while it does, do not end it, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database in their order. What it writes can be gone, with its end or before"
     )
   }
 }

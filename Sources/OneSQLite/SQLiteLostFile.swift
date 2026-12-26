@@ -21,14 +21,30 @@ public struct SQLiteLostFile: Hashable, Sendable, CustomStringConvertible {
     self.loss = loss
   }
 
-  public var description: String {
-    let met =
-      switch loss {
-      case .missing: "nothing is at `\(path)` any more"
-      case .replaced: "another file is at `\(path)`"
-      case .emptied: "the file at `\(path)` was emptied"
-      }
-    return
-      "\(met), which this program has open as a part of its database: what it writes can be gone, with its end or before"
+  /// The address of README's steps for a program whose files are lost, as `SQLiteError.addressOfTheSteps` is of an error: a program with
+  /// words of its own tells this one in them. `description` has it too. It is never nil, as each lost file leads to the same steps.
+  public var addressOfTheSteps: String { Self.steps.address }
+
+  private static let steps = ReadmeSteps.watchTheFilesOfAnOpenDatabase
+
+  /// What was found, what is not to be done now, and the link to the steps, in this order: a log can cut the rest off a long message, and
+  /// the path is of any length. README says under "Show an error to a person" within how many bytes all of it is.
+  public var description: String { words.text }
+
+  private var words: Words {
+    "\(whatWasFound), which this program has open as a part of its database. It may be the last to have the rows, as long as it runs: while it does, do not end it, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(Self.steps) in their order. What it writes can be gone, with its end or before"
   }
+
+  /// For words that say the rest once for several files.
+  var whatWasFound: String {
+    switch loss {
+    case .missing: "nothing is at `\(path)` any more"
+    case .replaced: "another file is at `\(path)`"
+    case .emptied: "the file at `\(path)` was emptied"
+    }
+  }
+}
+
+extension [SQLiteLostFile] {
+  var whatWasFound: String { map(\.whatWasFound).joined(separator: "; ") }
 }

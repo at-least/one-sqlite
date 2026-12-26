@@ -491,6 +491,8 @@ func words(of error: SQLiteError, setting: String, newOne: String) -> String? {
   - `.canGoThroughByItself`: another connection's lock, too many open files, no thread, another journal mode for a moment. It ends with
     another status, and is started again.
 - They name the program's own option, setting or command in the place of the call in Swift.
+- *Of a lost file* (`db.lostFiles()`) each `SQLiteLostFile` has the same address, by the same name, and its `description` says what is
+  not to be done now and has the link, within the same 900 bytes.
 - They keep what is not to be done now, and give the address of the steps: `error.addressOfTheSteps` is the very one that the
   error's words have, for a `cannotOpen` too, and nil where they lead to no steps.
 - **They do not give the address alone for an error of a database that is open.** With the `extendedCode` 267, of a full-text index
@@ -592,7 +594,7 @@ func saveIfAFileIsLost(from db: SQLiteDatabase, into folder: String) async throw
     try await db.writeCopy(to: copy)
     await tellAPerson(
       "\(lost). A copy is at \(copy). It can lack rows, and another program can write after it, so do not end this one: "
-        + "take the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database"
+        + "take the steps of \(lost[0].addressOfTheSteps)"
     )
   } catch {
     await tellAPerson(
