@@ -2584,19 +2584,22 @@ without one. Then ask it for its rows as any other.
    one, and tell the owner that it can be an older one: the connection that writes can have had a newer one, of which each
    read failed.
 
-   **Then ask the owner which rows are missing in all that the program gave, or have zeros still**, by a database of the rows
-   alone as step 1 of "Write copied rows into a backup" below makes it, without the rows that differ. A missing row that the
-   backup has needs no question. Of a file that was written over, show them too each row for which every answer is what the
-   backup has: it can have been changed since the backup, and the older one be what stands in the file now, with no error and
-   in no comparison. Ask them now too what step 2 there begins with, which programs wrote. Leave the program running until
-   they have answered, however long that is, as what it still has can be asked for only while it runs. Ask it for each row
-   that they name and that you have not asked for yet, as in the steps 3 to 6 and then 7. Where it answers "file is not a
-   database" to each by now, it gives nothing more. Where you were to ask for no copy before this step, have it write one
-   after that, and not earlier, to a new path. A program that takes SQL has the transaction of step 1 or of step 7 open still,
-   and SQLite makes no copy inside one: give it `ROLLBACK;` first, which you were not to give before, as nothing is read after
-   it but this copy, and then `VACUUM INTO '<new path>';`. Such a copy takes the place of no row that you read: where it has
-   another value for one, show the owner both. Where it has no way to, or that fails, or gives without an error no more than
-   the backup has, the rows that you read are all that it gives.
+   **Then ask the owner which rows are missing in all that the program gave, or have zeros still**, by a database of the
+   rows alone as step 1 of "Write copied rows into a backup" below makes it, without the rows that differ. **Name to them
+   also each missing key that the backup has, and ask whether its row was changed or deleted since the backup**: the
+   backup has only the older row, and no comparison tells of a newer one. Look for these keys in what the programs told
+   and confirmed, too. A newer row that is known so and stands in no file is written into the database of the rows alone,
+   once the owner has said that it holds. Of a file that was written over, show them too each row for which every answer
+   is what the backup has: it can have been changed since the backup, and the older one be what stands in the file now,
+   with no error and in no comparison. Ask them now too what step 2 there begins with, which programs wrote. Leave the
+   program running until they have answered, however long that is, as what it still has can be asked for only while it
+   runs. Ask it for each row that they name and that you have not asked for yet, as in the steps 3 to 6 and then 7. Where
+   it answers "file is not a database" to each by now, it gives nothing more. Where you were to ask for no copy before
+   this step, have it write one after that, and not earlier, to a new path. A program that takes SQL has the transaction
+   of step 1 or of step 7 open still, and SQLite makes no copy inside one: give it `ROLLBACK;` first, which you were not
+   to give before, as nothing is read after it but this copy, and then `VACUUM INTO '<new path>';`. Such a copy takes the
+   place of no row that you read: where it has another value for one, show the owner both. Where it has no way to, or that
+   fails, or gives without an error no more than the backup has, the rows that you read are all that it gives.
 
    **Then end the program**, unless the step that sent you here says only to go this far: go back to that one then, which says
    when it is ended. What it writes after your reads is lost. Where you took a deleted log out of it before, do not end it
