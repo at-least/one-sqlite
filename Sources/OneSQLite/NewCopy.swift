@@ -40,7 +40,7 @@ struct NewCopy: ~Copyable {
   /// Open from before the file is made, so that one that this process may not open is told before anything is written.
   private let folder: Int32
 
-  /// `path` names a file: `Connection.wordsOfNoFile(_:)` found nothing to say of it.
+  /// `path` names a file: `FileLayer.wordsOfNoFile(_:)` found nothing to say of it.
   static func make(at path: String) throws(Refusal) -> NewCopy {
     // first: whatever else is asked of such a path, the system answers of no folder that the caller knows
     if FileLayer.isRelativeToADeletedFolder(path) {

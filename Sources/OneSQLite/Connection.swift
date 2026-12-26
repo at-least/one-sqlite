@@ -728,7 +728,7 @@ struct ReadLimit: Sendable {
   private let authorizer = Authorizer()
   private let busyWait: BusyWait
   /// Of a test alone: nil in every program, which pays for it with the look whether it is.
-  private var statementNotes: StatementNotes?
+  private(set) var statementNotes: StatementNotes?
 
   static let keptLimit = 128
   private var kept: [ExactText: (parsed: Parsed, lastUse: UInt64)] = [:]
@@ -808,7 +808,7 @@ struct ReadLimit: Sendable {
   private static func refuseNonFilePath(_ path: String, file: SQLiteFile, busyTimeout: Duration)
     throws(SQLiteError)
   {
-    if let words = wordsOfNoFile(path) {
+    if let words = FileLayer.wordsOfNoFile(path) {
       throw Self.refusedToOpen(
         path, log: nil, saying: Words(words), openAgain: .notBeforeSomethingIsMended,
         busyTimeout: busyTimeout)
@@ -885,17 +885,6 @@ struct ReadLimit: Sendable {
       saying:
         "\(words). Where a database is there already, move or rename it by the steps of \(ReadmeSteps.beforeYouOpenADatabaseThatWasMoved)",
       openAgain: .notBeforeSomethingIsMended, busyTimeout: busyTimeout)
-  }
-
-  /// Nil for a path that SQLite takes for that of a file.
-  private static func wordsOfNoFile(_ path: String) -> String? {
-    // `:memory:` and the empty path would give each connection a database of its own
-    if path.isEmpty || path == ":memory:" {
-      return "the path names no file: give the path of a file on disk"
-    }
-    // C would end the path at a NUL, and open the file named by what stands before it
-    return path.utf8.contains(0)
-      ? "the path holds a NUL character: give the path of a file on disk" : nil
   }
 
   /// SQLite deletes the log (`-wal`) beside a missing or an empty file at its first statement, though it may hold the last
@@ -2183,7 +2172,7 @@ struct ReadLimit: Sendable {
         code: refusal.code & 0xff, extendedCode: refusal.code, message: refusal.words, sql: "",
         step: .writeCopy, busyTimeout: busyWait.timeout, log: ownLog)
     }
-    if let words = Self.wordsOfNoFile(path) {
+    if let words = FileLayer.wordsOfNoFile(path) {
       throw .cannotWriteCopy(path: path, refused(NewCopy.Refusal(words)))
     }
     let copy: NewCopy

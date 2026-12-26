@@ -23,13 +23,7 @@ public func filesHolding(_ text: String, ofDatabaseAt path: String) throws -> [S
         "filesHolding(_:ofDatabaseAt:) was given an empty text, which no search finds: give the words to look for"
     )
   }
-  // C would end the path at a NUL, and search the file named by what stands before it
-  guard !path.isEmpty, !path.utf8.contains(0), let file = FileLayer.resolved(path) else {
-    throw SQLiteTestingError(
-      description:
-        "filesHolding(_:ofDatabaseAt:) was given the path \(path.debugDescription), of which SQLite makes the name of no file, as it is empty, holds a NUL or is too long, as a link on the way leads back to itself, as a folder on the way is a file or one this process may not search, or as the path is relative and the folder this process runs in was deleted: give the path the database was opened with, mend such a link, and let this process search the folders"
-    )
-  }
+  let file = try file(ofDatabaseAt: path, for: "filesHolding(_:ofDatabaseAt:)")
   let found = try ["", "-wal", "-shm", "-journal"].map { suffix in
     let path = FileLayer.path(suffix, beside: file)
     return (path: path, holdsIt: try fileHolds(Data(text.utf8), at: path))
@@ -108,4 +102,19 @@ public func executeWithoutSecureDelete(_ sql: String, onDatabaseAt path: String)
 /// What a call of OneSQLiteTesting refuses. `description` is the whole of what it says.
 public struct SQLiteTestingError: Error, CustomStringConvertible {
   public let description: String
+}
+
+/// The file that an open of `path` takes, as its bytes and the 0 that ends them. `name` is the function that a test gave the path.
+func file(ofDatabaseAt path: String, for name: String) throws(SQLiteTestingError) -> [CChar] {
+  if let words = FileLayer.wordsOfNoFile(path) {
+    throw SQLiteTestingError(
+      description: "\(name) was given the path \(path.debugDescription): \(words)")
+  }
+  guard let file = FileLayer.resolved(path) else {
+    throw SQLiteTestingError(
+      description:
+        "\(name) was given the path \(path.debugDescription), of which SQLite makes the name of no file, as it is too long, as a link on the way leads back to itself, as a folder on the way is a file or one this process may not search, or as the path is relative and the folder this process runs in was deleted: give the path of a file on disk, mend such a link, and let this process search the folders"
+    )
+  }
+  return file
 }

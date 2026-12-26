@@ -1,4 +1,5 @@
 import Foundation
+import OneSQLiteTesting
 import TestSupport
 import Testing
 
@@ -49,6 +50,74 @@ import Testing
       #expect(await met == .closed)
       #expect(try Self.openFiles(in: folder) == 0, "no connection stays open")
       await #expect(throws: SQLiteError.closed) { try await db.lostFiles() }
+    }
+  }
+
+  /// A close that begins while one of the two helpers of OneSQLiteTesting's goes from the writer to the readers, and that leaves the
+  /// database open: `begin` waits for the reader that a read holds. `body` is given the answer of that close.
+  private static func whileACloseBegins<T: Sendable>(
+    of db: SQLiteDatabase, whenTheWriter hasBegun: @escaping @Sendable (Connection) -> Bool,
+    _ helper: @escaping @Sendable (Task<SQLiteClose, Never>) async throws -> T
+  ) async throws -> T {
+    let reading = Latch()
+    async let held: Void = db.read { _ in try reading.hold() }
+    try await reading.waitEntered()
+    let (closes, close) = AsyncStream.makeStream(of: Void.self)
+    let met = Task {
+      for await _ in closes {}
+      return await db.close()
+    }
+    async let helped = helper(met)
+    var hasTheWriter = false
+    try await until(
+      { hasTheWriter }, after: { hasTheWriter = await db.writer.afterTheCalls(hasBegun) == true },
+      awaiting: "the helper to have the writer")
+    close.finish()
+    try await untilCloseBegan(refusing: { try await db.read { _ in } })
+    reading.release()
+    try await held
+    return try await helped
+  }
+
+  @Test func aCloseThatBeginsWhileTheLookIsBeingRefusedLeavesNoConnectionRefusing() async throws {
+    try await withScratch { folder in
+      let (db, log) = try await Self.database(folder)
+      let refusal = try errorOfACall(
+        .lostFiles, extendedCode: 1802, onDatabaseAt: String(log.dropLast(4)))
+      let met = try await Self.whileACloseBegins(
+        of: db, whenTheWriter: { $0.isTheLookForLostFilesRefused }
+      ) { close in
+        try await refusingTheLookForLostFiles(on: db) { await close.value }
+      }
+      #expect(met == .stillOpenAsTheLookFailed(refusal))
+      #expect(await db.close() == .closed)
+      #expect(try Self.openFiles(in: folder) == 0, "no connection stays open")
+    }
+  }
+
+  @Test func aCloseThatBeginsWhileTheStatementsAreBegunToBeNotedLeavesNoConnectionNoting()
+    async throws
+  {
+    try await withScratch { folder in
+      let (db, log) = try await Self.database(folder)
+      try FileManager.default.removeItem(atPath: log)
+      let ran = try await Self.whileACloseBegins(
+        of: db, whenTheWriter: { $0.statementNotes != nil }
+      ) { close in
+        try await statementsThatRan(on: db) {
+          guard case .stillOpen = await close.value else {
+            Issue.record("the close let the database go, whose log is lost")
+            return
+          }
+          try await db.read { tx in _ = try tx.rows("SELECT \"x\" FROM \"t\"") }
+        }
+      }
+      #expect(ran.map(\.sql) == ["SELECT \"x\" FROM \"t\""])
+      let again = try await statementsThatRan(on: db) {
+        try await db.write { tx in _ = try tx.rows("SELECT 2") }
+      }
+      #expect(again.map(\.sql) == ["SELECT 2"])
+      await db.closeGivingUpLostFiles()
     }
   }
 }

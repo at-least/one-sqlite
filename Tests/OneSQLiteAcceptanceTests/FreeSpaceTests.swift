@@ -145,13 +145,20 @@ import Testing
       )
       let loop = folder.appending(path: "loop.db").path
       try FileManager.default.createSymbolicLink(atPath: loop, withDestinationPath: "loop.db")
-      for noFilesName in [path + "\0", loop] {
+      let words = [
+        path + "\0": ": the path holds a NUL character: give the path of a file on disk",
+        "": ": the path names no file: give the path of a file on disk",
+        ":memory:": ": the path names no file: give the path of a file on disk",
+        loop:
+          ", of which SQLite makes the name of no file, as it is too long, as a link on the way leads back to itself, as a folder on the way is a file or one this process may not search, or as the path is relative and the folder this process runs in was deleted: give the path of a file on disk, mend such a link, and let this process search the folders",
+      ]
+      for (noFilesName, words) in words {
         let refused = #expect(throws: SQLiteTestingError.self) {
           try filesHolding("a", ofDatabaseAt: noFilesName)
         }
         #expect(
           refused?.description
-            == "filesHolding(_:ofDatabaseAt:) was given the path \(noFilesName.debugDescription), of which SQLite makes the name of no file, as it is empty, holds a NUL or is too long, as a link on the way leads back to itself, as a folder on the way is a file or one this process may not search, or as the path is relative and the folder this process runs in was deleted: give the path the database was opened with, mend such a link, and let this process search the folders"
+            == "filesHolding(_:ofDatabaseAt:) was given the path \(noFilesName.debugDescription)\(words)"
         )
       }
       let folderThere = #expect(throws: SQLiteTestingError.self) {

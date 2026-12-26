@@ -109,7 +109,10 @@ final class Lane: Sendable {
     await withCheckedContinuation { continuation in
       let isTaken = queue.withLock { state in
         guard !state.isClosed else { return false }
-        state.ordinaryJobs.append { continuation.resume(returning: work($0)) }
+        state.ordinaryJobs.append { connection in
+          connection.beginsACall(toldTo: nil)
+          continuation.resume(returning: work(connection))
+        }
         return true
       }
       if isTaken { ready.signal() } else { continuation.resume(returning: nil) }

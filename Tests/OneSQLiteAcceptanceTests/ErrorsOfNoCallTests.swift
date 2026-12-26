@@ -146,12 +146,42 @@ import Testing
       try errorOfACall(.commit, extendedCode: 2067, onDatabaseAt: "/app.db")
     }
     #expect(throws: SQLiteTestingError.self) {
-      try errorOfACall(.beginRead, extendedCode: 11, onDatabaseAt: ":memory:\0")
-    }
-    #expect(throws: SQLiteTestingError.self) {
       try errorOfAnOpen(
         whoseFilesChanged: .logIsLost(.copied), besides: 26, ofDatabaseAt: "/app.db")
     }
+  }
+
+  /// As an open and `writeCopy(to:)` refuse the same paths.
+  @Test(arguments: [":memory:", "", "a\0b"])
+  func aPathThatNamesNoFileIsRefusedInTheWordsOfAnOpen(_ path: String) async throws {
+    let words =
+      path == "a\0b"
+      ? "the path holds a NUL character: give the path of a file on disk"
+      : "the path names no file: give the path of a file on disk"
+    let open = #expect(throws: SQLiteError.self) {
+      try SQLiteDatabase(path: path, file: .mustExist)
+    }
+    #expect(open?.description.contains(words) == true, "\(open.debugDescription)")
+    func refused(_ name: String, _ made: () throws -> SQLiteError) {
+      let refusal = #expect(throws: SQLiteTestingError.self) { try made() }
+      #expect(
+        refusal?.description == "\(name) was given the path \(path.debugDescription): \(words)")
+    }
+    refused("errorOfACall(_:extendedCode:message:busyTimeout:onDatabaseAt:)") {
+      try errorOfACall(.beginRead, extendedCode: 11, onDatabaseAt: path)
+    }
+    refused("errorOfAnOpen(extendedCode:message:busyTimeout:ofDatabaseAt:)") {
+      try errorOfAnOpen(extendedCode: 11, ofDatabaseAt: path)
+    }
+    refused("errorOfAnOpen(whoseFilesChanged:besides:busyTimeout:ofDatabaseAt:)") {
+      try errorOfAnOpen(whoseFilesChanged: .fileIsGone, ofDatabaseAt: path)
+    }
+    let losing = await #expect(throws: SQLiteTestingError.self) {
+      try await losing(.log, duringTheOpenOf: path) {}
+    }
+    #expect(
+      losing?.description
+        == "losing(_:duringTheOpenOf:) was given the path \(path.debugDescription): \(words)")
   }
 
   @Test func theLookForLostFilesIsRefusedInTheBodyAloneOnEveryConnection() async throws {

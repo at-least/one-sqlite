@@ -555,16 +555,17 @@ extension SQLiteDatabase {
 
 extension SQLiteDatabase {
   /// What `work` gives on each connection of `lane`, once each was free for it: after the calls made before. `work` gives nil on a
-  /// connection where it was done before.
+  /// connection where it was done before. Nil where the lane was closed before all had it; a close that only waits stops nothing here,
+  /// as it may leave the database open.
   private func onEachConnection<T: Sendable>(
     of lane: Lane, _ work: @escaping @Sendable (Connection) -> T?
-  ) async throws -> [T] {
+  ) async -> [T]? {
     var given: [T] = []
     while given.count < lane.threadCount {
-      given += try await withThrowingTaskGroup(of: T?.self) { group in
+      let turn = await withTaskGroup(of: T??.self) { group in
         for _ in 0..<lane.threadCount {
           group.addTask {
-            try await lane.perform { connection in
+            await lane.afterTheCalls { connection in
               if let given = work(connection) { return given }
               // holds the thread, so that one that has another connection takes the next call
               pause(.milliseconds(1))
@@ -572,11 +573,18 @@ extension SQLiteDatabase {
             }
           }
         }
-        return try await group.reduce(into: []) { given, one in if let one { given.append(one) } }
+        return await group.reduce(into: [T??]()) { $0.append($1) }
+      }
+      for one in turn {
+        guard let one else { return nil }
+        if let one { given.append(one) }
       }
     }
     return given
   }
+
+  // Each of the two pairs below begins on the writer as a call does, which a close under way refuses, and goes on with the readers
+  // whether or not one has begun since. So no close comes between the two and leaves the database open with the writer alone begun
 
   /// OneSQLiteTesting's `refusingTheLookForLostFiles(on:_:)`, called by nothing else, with one `endRefusingTheLookForLostFiles()` after
   /// each that returned true. False, and nothing is begun, where another has begun and not ended. In a task of its own, as the next.
@@ -587,15 +595,16 @@ extension SQLiteDatabase {
         return !connection.isTheLookForLostFilesRefused
       }
       guard isFirst else { return false }
-      _ = try await onEachConnection(of: readers) { Self.refusingTheLook(true, on: $0) }
+      _ = await onEachConnection(of: readers) { Self.refusingTheLook(true, on: $0) }
       return true
     }.value
   }
 
-  package func endRefusingTheLookForLostFiles() async throws {
-    try await Task {
-      _ = try await onEachConnection(of: readers) { Self.refusingTheLook(false, on: $0) }
-      try await writer.perform { $0.isTheLookForLostFilesRefused = false }
+  /// Does nothing on a connection that is closed.
+  package func endRefusingTheLookForLostFiles() async {
+    await Task {
+      _ = await onEachConnection(of: readers) { Self.refusingTheLook(false, on: $0) }
+      _ = await onEachConnection(of: writer) { Self.refusingTheLook(false, on: $0) }
     }.value
   }
 
@@ -614,7 +623,7 @@ extension SQLiteDatabase {
     try await Task {
       // the writer first here, and last at the end: who gets it finds no reader that notes for another
       guard try await writer.perform({ $0.beginNotingStatements() }) else { return false }
-      _ = try await onEachConnection(of: readers) { $0.beginNotingStatements() ? () : nil }
+      _ = await onEachConnection(of: readers) { $0.beginNotingStatements() ? () : nil }
       return true
     }.value
   }
@@ -622,13 +631,14 @@ extension SQLiteDatabase {
   /// The statements of every call made before this one, but of those that ended before `beginNotingStatements()`. Throws
   /// `SQLiteError.closed` where the database was closed.
   package func endNotingStatements() async throws -> NotedStatements {
-    let noted = try await Task {
-      let ofReaders = try await onEachConnection(of: readers, Self.statementsNoted)
-      return try await ofReaders + onEachConnection(of: writer, Self.statementsNoted)
+    let (ofReaders, ofWriter) = await Task {
+      let ofReaders = await onEachConnection(of: readers, Self.statementsNoted)
+      return (ofReaders, await onEachConnection(of: writer, Self.statementsNoted))
     }.value
+    guard let ofReaders, let ofWriter else { throw SQLiteError.closed }
     var places: [ExactText: Int] = [:]
     var statements: [NotedStatement] = []
-    for statement in noted.joined().sorted(by: { $0.began < $1.began }) {
+    for statement in (ofReaders + ofWriter).joined().sorted(by: { $0.began < $1.began }) {
       if let place = places[ExactText(statement.sql)] {
         statements[place].runs += statement.runs
         statements[place].steps += statement.steps

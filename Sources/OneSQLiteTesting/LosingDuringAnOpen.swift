@@ -37,12 +37,7 @@ nonisolated(nonsending) public func losing<T>(
   _ lost: SQLiteFileBeside, duringTheOpenOf path: String,
   _ body: nonisolated(nonsending) () async throws -> T
 ) async throws -> T {
-  guard !path.isEmpty, !path.utf8.contains(0), let file = FileLayer.resolved(path) else {
-    throw SQLiteTestingError(
-      description:
-        "losing(_:duringTheOpenOf:) was given the path \(path.debugDescription), of which SQLite makes the name of no file: give the path that the program opens its database at"
-    )
-  }
+  let file = try file(ofDatabaseAt: path, for: "losing(_:duringTheOpenOf:)")
   guard isInstalledByFirstRead, let layer = unsafe sqlite3_vfs_find(nil),
     unsafe String(cString: layer.pointee.zName) == layersName
   else {

@@ -164,13 +164,7 @@ private func refuse(
 }
 
 private func log(ofDatabaseAt path: String, for name: String) throws(SQLiteTestingError) -> String {
-  guard !path.isEmpty, !path.utf8.contains(0), let file = FileLayer.resolved(path) else {
-    throw SQLiteTestingError(
-      description:
-        "\(name) was given the path \(path.debugDescription), of which SQLite makes the name of no file: give the path of a file on disk, which need not be there"
-    )
-  }
-  return FileLayer.text(of: FileLayer.path("-wal", beside: file))
+  FileLayer.text(of: FileLayer.path("-wal", beside: try file(ofDatabaseAt: path, for: name)))
 }
 
 /// For a test of what a program does where it cannot learn whether a file is lost: in `body`, each `db.lostFiles()` and `tx.lostFiles()` on `db`
@@ -192,7 +186,6 @@ nonisolated(nonsending) public func refusingTheLookForLostFiles<T>(
   }
   let ended: Result<T, any Error>
   do { ended = .success(try await body()) } catch { ended = .failure(error) }
-  // a body that closed the database leaves no connection to give the look back to
-  do { try await db.endRefusingTheLookForLostFiles() } catch SQLiteError.closed {}
+  await db.endRefusingTheLookForLostFiles()
   return try ended.get()
 }
