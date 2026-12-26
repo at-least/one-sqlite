@@ -37,6 +37,37 @@ import Testing
     }
   }
 
+  /// The refusals of `writeCopy(to:)` whose words are the package's own; that of a folder that cannot be synced is in CopyUnderWayTests.
+  @Test func aCopyThatIsRefusedThrowsTheErrorMadeForIt() async throws {
+    try await withScratch { folder in
+      let path = try realPath(folder) + "/test.db"
+      let db = try await freshDatabase(folder)
+      try await db.emptyWriteAheadLog()
+      func made(_ code: Int32, at copy: String) throws -> SQLiteError {
+        try errorOfACall(.writeCopy(to: copy), extendedCode: code, onDatabaseAt: path)
+      }
+      func thrown(at copy: String) async -> SQLiteError? {
+        await #expect(throws: SQLiteError.self) { try await db.writeCopy(to: copy) }
+      }
+      let taken = folder.appending(path: "taken").path
+      try Data().write(to: URL(filePath: taken))
+      #expect(try await thrown(at: taken) == made(21, at: taken))
+      let nowhere = folder.appending(path: "none/copy.db").path
+      #expect(try await thrown(at: nowhere) == made(14, at: nowhere))
+      let copy = folder.appending(path: "copy.db").path
+      try #require(unsafe truncate(path, 4096) == 0)
+      #expect(try await thrown(at: copy) == made(522, at: copy))
+      for code: Int32 in [14, 21, 522, 11, 13] {
+        guard case .cannotWriteCopy(copy, let failure) = try made(code, at: copy) else {
+          Issue.record("the error made with \(code) is no cannotWriteCopy")
+          continue
+        }
+        #expect(!failure.copyIsThereAlthoughTheCallThrew, "\(code)")
+      }
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
   @Test func aCallThatMeetsALockThrowsTheErrorMadeForIt() async throws {
     try await withScratch { folder in
       let wait = Duration.milliseconds(20)

@@ -25,7 +25,8 @@ public enum SQLiteFailingCall: Hashable, Sendable {
 /// The codes of SQLite, each with the number of its extended ones: 10 has 266, which is 10 | 1 << 8, and so on. `ErrorsOfNoCallTests` holds
 /// the numbers against SQLite's own list.
 package let extendedCodesOfSQLite: [Int32: Int32] = [
-  1: 6, 5: 3, 6: 2, 7: 0, 8: 6, 10: 36, 11: 3, 13: 0, 14: 6, 15: 0, 18: 0, 19: 12, 20: 0, 26: 0,
+  1: 6, 5: 3, 6: 2, 7: 0, 8: 6, 10: 36, 11: 3, 13: 0, 14: 6, 15: 0, 18: 0, 19: 12, 20: 0,
+  21: 0, 26: 0,
 ]
 
 /// What a file, its disk, its locks and the memory give, at whichever statement.
@@ -59,7 +60,8 @@ extension SQLiteFailingCall {
     case .foreignKeyCheck: codesOfTheFile.union([1])
     case .vacuumCheckpoint: codesOfTheFile
     case .lostFiles: [10]
-    case .writeCopy: codesOfTheFile.union([1, 5, 15])
+    // 21 of a path that is not taken
+    case .writeCopy: codesOfTheFile.union([1, 5, 15, 21])
     case .close: [10, 11, 26]
     }
   }
@@ -72,6 +74,10 @@ extension SQLiteFailingCall {
 /// page that is gone, 13 for a full disk, 5 for the lock of another connection, 787 for a foreign key. `message` is the words that SQLite has for
 /// the code where it is left out, which for a statement often are others, as those that name the constraint. `busyTimeout` is the wait of the
 /// database's open, which the error has with the code 5.
+///
+/// Of a `.writeCopy(to:)` 1290 gives the error whose `SQLiteFailure.copyIsThereAlthoughTheCallThrew` is true: the copy stays, and its folder could
+/// not be synced. 14 is of a folder that is not there, 21 of a path where something is already, 522 of a database's file that was cut, and 13 of a
+/// full disk. No file is made or looked for at the path of the copy.
 ///
 /// Throws `SQLiteTestingError` where no such call throws the code. Every other case of `SQLiteError` a test makes by itself, as each value in it is
 /// public. The error of `db.emptyWriteAheadLog()` for a lost file is one of these, `SQLiteError.filesAreLost`.

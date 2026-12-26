@@ -15,8 +15,8 @@ public enum SQLiteStep: Hashable, Sendable {
   case emptyWriteAheadLog
   /// Inside `SQLiteError.cannotWriteCopy`. `SQLiteFailure.message` is SQLite's words, or the package's own with the code
   /// SQLITE_MISUSE (21) for a path that is not taken, SQLITE_CANTOPEN (14) where the system refused the file or its folder, and
-  /// SQLITE_IOERR (10): extended 522 where the database's file was emptied or cut and pages are gone, and 1290 where the copy is
-  /// whole and stays, and its folder could not be synced.
+  /// SQLITE_IOERR (10): extended 522 where the database's file was emptied or cut and pages are gone, and 1290 where the folder of
+  /// the copy could not be synced. `SQLiteFailure.copyIsThereAlthoughTheCallThrew` says whether the copy stays.
   case writeCopy
   /// Inside `SQLiteClose.stillOpenAsAFileIsDamaged`, and thrown by no call.
   case close
@@ -103,6 +103,14 @@ public struct SQLiteFailure: Hashable, Sendable {
   /// also where the file went during the open. `SQLiteError.noFile`, `emptyFile` and `logWithoutDatabase` each ask a program to
   /// stop and to tell a person by themselves. `fileExists`, of an open as `.mustBeNew`, has met a file and opened none.
   public private(set) var filesChangedDuringTheOpen: Bool
+  /// Of `SQLiteError.cannotWriteCopy`: that SQLite wrote the copy to its end, and that it stays at the path, though `db.writeCopy(to:)` threw. The
+  /// system could not sync the copy's folder, so a power cut may take the file away. A program that may be the last to have the rows keeps the
+  /// file, and writes another copy to another disk. It says no more of the rows in it than a return of the call does: `db.writeCopy(to:)`
+  /// lists what a copy can lack with no error.
+  ///
+  /// False in every other failure, where the package has taken away what it made, or the words say what is left. **It is not told by the
+  /// `extendedCode`**, which is 1290 then: SQLite has the same code for a sync that failed under a copy which it did not write to its end.
+  public private(set) var copyIsThereAlthoughTheCallThrew = false
   /// Where a foreign key refused a statement, those that can have: SQLite does not say which it was. They are told from
   /// the schema alone, by what the statement, its triggers and the keys' own actions can write, so the one that refused
   /// can be missing, and one that no row broke may stand among them. Often one is named. README says how to learn which
@@ -228,6 +236,12 @@ public struct SQLiteFailure: Hashable, Sendable {
   func withWordsThatSayWhatToDo() -> SQLiteFailure {
     var told = self
     told.sayWhatToDo = true
+    return told
+  }
+
+  func ofACopyThatIsThere() -> SQLiteFailure {
+    var told = self
+    told.copyIsThereAlthoughTheCallThrew = true
     return told
   }
 
@@ -526,8 +540,9 @@ public enum SQLiteError: Error, Hashable, Sendable, CustomStringConvertible, Loc
   /// `db.writeCopy(to:)` wrote no copy that a program may count on, and the database goes on as before. What was at the path
   /// before is as it was: the call refuses a path where anything is.
   ///
-  /// Where the `extendedCode` is 1290 **a whole copy is at `path`, and stays**: the system could not sync its folder, so a power
-  /// cut may take the file away. The program may be the last to have the rows, so the package does not delete it.
+  /// Where `copyIsThereAlthoughTheCallThrew` of the failure is true **SQLite wrote the copy at `path` to its end, and it stays**: the system
+  /// could not sync its folder, so a power cut may take the file away. The program may be the last to have the rows, so the package does not
+  /// delete it.
   /// Everywhere else nothing of the copy is left at `path`, unless the words name what the system did not let the package
   /// delete, or say that another file was put there meanwhile, which is left as it is.
   case cannotWriteCopy(path: String, SQLiteFailure)
@@ -713,8 +728,8 @@ public enum SQLiteError: Error, Hashable, Sendable, CustomStringConvertible, Loc
         "SQLite cannot open \(quoted(path)) (\(failure.extendedCode)): \(failure.message); \(failure.adviceOnOpening)"
       }
     case .cannotWriteCopy(let path, let failure)
-    where failure.extendedCode == SQLiteFailure.folderNotSynced:
-      "a whole copy of the database is at \(quoted(path)), and may be gone after a power cut (\(failure.extendedCode)): \(failure.message); look at the disk of that folder, and write another copy to another disk before you count on this one"
+    where failure.copyIsThereAlthoughTheCallThrew:
+      "SQLite wrote the copy at \(quoted(path)) to its end, and it stays there, though this call throws, as a power cut may still take it away (\(failure.extendedCode)): \(failure.message); look at the disk of that folder, and write another copy to another disk before you count on this one. What a copy can lack, and does not say, the documentation of db.writeCopy(to:) lists"
     case .cannotWriteCopy(let path, let failure):
       "no copy of the database was written to \(quoted(path)) (\(failure.extendedCode)): \(failure.message)\(failure.adviceOnCopying)"
     case .filesAreLost(let lost, let log):

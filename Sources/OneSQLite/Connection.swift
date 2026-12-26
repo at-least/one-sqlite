@@ -2296,11 +2296,17 @@ struct ReadLimit: Sendable {
     if let failure = vacuum(into: path) {
       throw .cannotWriteCopy(path: path, failure.adding(copy.remove() ?? ""))
     }
-    // this program may be the last to have the rows: from here on the copy is whole, and stays
+    // this program may be the last to have the rows: from here on the copy is written to its end, and stays
     do throws(NewCopy.Refusal) { try copy.syncFolder() } catch {
-      throw .cannotWriteCopy(path: path, refused(error))
+      // the other refusal there is of a file that something moved, deleted or replaced
+      let isThere = error.code == SQLiteFailure.folderNotSynced
+      throw .cannotWriteCopy(
+        path: path, isThere ? refused(error).ofACopyThatIsThere() : refused(error))
     }
   }
+
+  static let pagesAreGone =
+    "the database's file was emptied or cut short, and pages that are gone from it are in no log: a copy would lack them"
 
   /// SQLite refuses the statement under `query_only`, which this connection has where it is a reader's. No statement of a
   /// caller's runs meanwhile, and one that writes is refused in a read by the package itself.
@@ -2312,8 +2318,7 @@ struct ReadLimit: Sendable {
     }
     let pagesAreGone = SQLiteFailure(
       code: SQLITE_IOERR, extendedCode: Self.shortRead,
-      message:
-        "the database's file was emptied or cut short, and pages that are gone from it are in no log: a copy would lack them",
+      message: Self.pagesAreGone,
       sql: "", step: .writeCopy, busyTimeout: busyWait.timeout, log: ownLog)
     // before the memory is let go: this connection can be the last to have a row in it, and no copy comes of such a file
     do throws(SQLiteError) {

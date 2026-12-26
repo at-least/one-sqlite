@@ -9,7 +9,7 @@ struct NewCopy: ~Copyable {
     let words: String
 
     /// By the system.
-    init(_ what: String, errno reason: Int32) {
+    private init(_ what: String, errno reason: Int32) {
       code = SQLITE_CANTOPEN
       words = "\(what): \(unsafe String(cString: strerror(reason)))"
     }
@@ -19,10 +19,18 @@ struct NewCopy: ~Copyable {
       self.words = words
     }
 
-    /// The one refusal of a copy that is written and synced, and stays: `SQLiteError.description` begins with other words for it.
+    /// The one refusal of a copy that SQLite has written to its end, and that stays.
     init(folderNotSynced reason: Int32) {
       code = SQLiteFailure.folderNotSynced
       words = "the system could not sync its folder: \(unsafe String(cString: strerror(reason)))"
+    }
+
+    static func folderNotOpened(_ path: String, errno reason: Int32) -> Refusal {
+      Refusal("the folder `\(folder(of: path))` cannot be opened", errno: reason)
+    }
+
+    static func fileNotMade(errno reason: Int32) -> Refusal {
+      Refusal("the file cannot be made", errno: reason)
     }
 
     static func taken(_ path: String) -> Refusal {
@@ -50,10 +58,9 @@ struct NewCopy: ~Copyable {
     for end in ["", "-journal", "-wal", "-shm"] where isTaken(path + end) {
       throw .taken(path + end)
     }
-    let folderPath = folder(of: path)
-    let folder = unsafe open(folderPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    let folder = unsafe open(folder(of: path), O_RDONLY | O_DIRECTORY | O_CLOEXEC)
     guard folder >= 0 else {
-      throw Refusal("the folder `\(folderPath)` cannot be opened", errno: errno)
+      throw .folderNotOpened(path, errno: errno)
     }
     do throws(Refusal) {
       // before a file is made into which SQLite would write no copy
@@ -81,7 +88,7 @@ struct NewCopy: ~Copyable {
     let file = unsafe open(path, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0o600)
     guard file >= 0 else {
       let reason = errno
-      throw reason == EEXIST ? .taken(path) : Refusal("the file cannot be made", errno: reason)
+      throw reason == EEXIST ? .taken(path) : .fileNotMade(errno: reason)
     }
     return file
   }
@@ -108,7 +115,7 @@ struct NewCopy: ~Copyable {
 
   /// Once SQLite has written and synced the copy, and has deleted its journal. It leaves that deletion to no sync: after a
   /// power cut the journal could be back, and the next open would take the copy back to empty by it. Nothing is deleted
-  /// where it throws: the copy is whole.
+  /// where it throws: SQLite has written the copy to its end.
   func syncFolder() throws(Refusal) {
     guard case .it = atThePath else {
       throw Refusal(

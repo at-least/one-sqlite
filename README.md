@@ -167,7 +167,10 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   that are open already, so a program can save its database with it when the file at the path was deleted, moved, replaced or
   emptied; what such a copy can lack stands under "Watch the files of an open database" below. It never writes over anything:
   a path where something is, an empty file too, is refused. It returns once the copy is synced, and until then the file at the
-  path is no copy to use. Only its owner may read the file.
+  path is no copy to use. Where it throws it has taken away the file that it made, or the error's words say why
+  not, but for one that SQLite wrote to its end and whose folder the system could not sync: that one stays, as the program can
+  be the last to have the rows, and `copyIsThereAlthoughTheCallThrew` of the error's `SQLiteFailure` is true. A power cut may
+  still take it away. Only its owner may read the file.
 - `db.lostFiles()` says which of the database's file, its log and its `-shm` file the path no longer leads to, and how each
   was lost: nothing is at its path any more, another file is there, or it was emptied. It is empty where all is well, but
   also where the file or its log was written over in its place, as by `cp`, where the log was cut, and where a file that was
@@ -613,7 +616,7 @@ func saveIfAFileIsLost(from db: SQLiteDatabase, into folder: String) async throw
     )
   } catch {
     await tellAPerson(
-      "\(lost). The copy failed: \(error). Do not end this program: it alone may have the rows."
+      "\(lost). No copy to count on was written: \(error). Do not end this program: it alone may have the rows."
     )
   }
   return true
@@ -622,6 +625,9 @@ func saveIfAFileIsLost(from db: SQLiteDatabase, into folder: String) async throw
 
 - The copy lacks what is written after the call, so the work stops first.
 - `folder` is another one than the database's, best on another disk: what took the files can take the copy too.
+- Where the call for the copy throws, a file can be at the path all the same, as said under "Use" of
+  `copyIsThereAlthoughTheCallThrew`, and the words of the error say so then. Keep that file, write another copy to another
+  disk, and do not count on the first alone.
 - The program runs on after that, and does not call `db.vacuum()`, which can write the log into a file that was emptied, nor
   `db.closeGivingUpLostFiles()`, by which what it alone has is gone. `db.close()` and `db.emptyWriteAheadLog()` look for a
   lost file first, and do nothing where one is: the first returns `.stillOpen(lostFiles:)`, and the second throws
@@ -1039,7 +1045,7 @@ func end(
         try await db.writeCopy(to: copy)
         await tellAPerson("A copy is at \(copy).")
         return true
-      } catch { await tellAPerson("No copy was written: \(error)") }
+      } catch { await tellAPerson("No copy to count on was written: \(error)") }
     }
     return false
   }

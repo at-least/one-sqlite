@@ -1,6 +1,7 @@
 import CSQLite
 import Dispatch
 import Foundation
+import OneSQLiteTesting
 import Synchronization
 import TestSupport
 import Testing
@@ -322,7 +323,7 @@ import Testing
   }
 
   /// The program may be the last to have the rows, and its caller may end it.
-  @Test func aWholeCopyStaysWhereItsFolderCannotBeSyncedAndTheWordsSayBoth() async throws {
+  @Test func aCopyWrittenToItsEndStaysWhereItsFolderCannotBeSyncedAndTheErrorSaysSo() async throws {
     try await withScratch { folder in
       let (db, _) = try await database(folder)
       let home = try home(in: folder)
@@ -331,13 +332,32 @@ import Testing
       _ = try await FolderSyncs.names(foundAtEachSyncOf: home, refusing: EIO) {
         refused = await #expect(throws: SQLiteError.self) { try await db.writeCopy(to: copy) }
       }
+      guard case .cannotWriteCopy(copy, let failure) = refused else {
+        Issue.record("writeCopy(to:) threw \(refused.map { "\($0)" } ?? "no SQLiteError")")
+        return
+      }
+      #expect(failure.copyIsThereAlthoughTheCallThrew)
       #expect(
         refused?.description
-          == "a whole copy of the database is at `\(copy)`, and may be gone after a power cut (1290): the system could not sync its folder: Input/output error; look at the disk of that folder, and write another copy to another disk before you count on this one"
+          == "SQLite wrote the copy at `\(copy)` to its end, and it stays there, though this call throws, as a power cut may still take it away (1290): the system could not sync its folder: Input/output error; look at the disk of that folder, and write another copy to another disk before you count on this one. What a copy can lack, and does not say, the documentation of db.writeCopy(to:) lists"
       )
+      let path = try realPath(folder) + "/test.db"
+      #expect(
+        try refused == errorOfACall(.writeCopy(to: copy), extendedCode: 1290, onDatabaseAt: path))
       #expect(try await rows(at: copy) == [1])
       try await db.closeWithEveryFileThere()
     }
+  }
+
+  /// SQLite has the same code for a folder that it could not sync itself, and the package takes such a copy away: the code alone does not tell.
+  @Test func theCodeAloneDoesNotSayThatACopyIsThere() {
+    let bySQLite = SQLiteFailure(
+      code: SQLITE_IOERR, extendedCode: 1290, message: "disk I/O error", sql: "", step: .writeCopy,
+      busyTimeout: .zero, log: "/app.db-wal")
+    #expect(!bySQLite.copyIsThereAlthoughTheCallThrew)
+    #expect(
+      SQLiteError.cannotWriteCopy(path: "/copy.db", bySQLite).description.hasPrefix(
+        "no copy of the database was written to `/copy.db` (1290): disk I/O error"))
   }
 
   /// The one reader makes the copy, and has to refuse writes again after it.

@@ -44,7 +44,7 @@ import Testing
         )
       } catch {
         await tellAPerson(
-          "\(lost). The copy failed: \(error). Do not end this program: it alone may have the rows."
+          "\(lost). No copy to count on was written: \(error). Do not end this program: it alone may have the rows."
         )
       }
       return true
@@ -319,7 +319,7 @@ import Testing
             try await db.writeCopy(to: copy)
             await tellAPerson("A copy is at \(copy).")
             return true
-          } catch { await tellAPerson("No copy was written: \(error)") }
+          } catch { await tellAPerson("No copy to count on was written: \(error)") }
         }
         return false
       }
@@ -961,7 +961,7 @@ import Testing
         }
         // the copy after the last read, as it can cost rows that one reader alone has in its memory, but of a file that was deleted
         let ofTheCopy =
-          befell.isACopyWritten ? ["No copy was", "A copy is"] : ["No copy was", "No copy was"]
+          befell.isACopyWritten ? ["No copy to", "A copy is"] : ["No copy to", "No copy to"]
         #expect(
           next
             == (befell == .closed ? ["Which files are"] : [])

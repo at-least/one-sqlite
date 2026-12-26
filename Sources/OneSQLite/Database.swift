@@ -359,10 +359,10 @@ public final class SQLiteDatabase: Sendable {
   /// folder has to be there. It is a path as it stands, also where it begins with `file:` or has a `?` in it. The file is
   /// readable and writable for its owner alone, whatever the database's own file is.
   ///
-  /// It returns once the copy and its entry in the folder are synced, as a commit is. **A file at `path` is a whole copy only
+  /// It returns once the copy and its entry in the folder are synced, as a commit is. **A file at `path` is a copy only
   /// once the call has returned**: a program killed meanwhile leaves a part of one there, which may open. Where the call throws
-  /// `SQLiteError.cannotWriteCopy` it has taken away what it made, but for a copy that is whole and whose folder the system
-  /// could not sync: that one stays, and the words say so. Some file systems, as of a network folder, sync no folder at all:
+  /// `SQLiteError.cannotWriteCopy` it has taken away what it made, but for a copy that SQLite wrote to its end and whose folder the
+  /// system could not sync: that one stays, and `SQLiteFailure.copyIsThereAlthoughTheCallThrew` is true. Some file systems, as of a network folder, sync no folder at all:
   /// the call returns there, and when the entry is safe is the file system's own affair.
   ///
   /// Where the file was emptied, or cut short, and the log does not hold every page that is gone, there is no whole copy to

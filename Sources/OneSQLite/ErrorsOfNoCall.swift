@@ -20,13 +20,20 @@ extension SQLiteError {
       case .close: DamageMet.words(DamageMet.nothingClosed, by: extendedCode)
       case .writeCopy where extendedCode == SQLiteFailure.folderNotSynced:
         NewCopy.Refusal(folderNotSynced: EIO).words
+      case .writeCopy where code == SQLITE_CANTOPEN:
+        copy.map { NewCopy.Refusal.folderNotOpened($0, errno: ENOENT).words }
+      case .writeCopy where code == SQLITE_MISUSE: copy.map { NewCopy.Refusal.taken($0).words }
+      case .writeCopy where extendedCode == SQLITE_IOERR | 2 << 8: Connection.pagesAreGone
       default: nil
       }
     let failure = SQLiteFailure(
       code: code, extendedCode: extendedCode,
       message: message ?? own ?? SQLiteFailure.wordsOfSQLite(for: extendedCode), sql: sql,
       step: step, busyTimeout: busyTimeout, log: log)
-    if let copy { return .cannotWriteCopy(path: copy, failure) }
+    if let copy {
+      let isThere = extendedCode == SQLiteFailure.folderNotSynced
+      return .cannotWriteCopy(path: copy, isThere ? failure.ofACopyThatIsThere() : failure)
+    }
     return switch code {
     case SQLITE_BUSY: .busy(failure)
     case SQLITE_CONSTRAINT: .constraint(failure)
