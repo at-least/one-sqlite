@@ -11,12 +11,21 @@ struct FileIdentity: Hashable, Sendable {
     number = UInt64(truncatingIfNeeded: found.st_ino)
   }
 
-  /// Of the file that the path leads to, its bytes and the 0 that ends them; nil where the system finds none. No file is
-  /// opened: the close would drop SQLite's locks on it.
+  /// Of the file at the path, its bytes and the 0 that ends them; nil where the system finds none, and where a link stands
+  /// there, whatever it leads to. A path given here is one that SQLite has resolved, or that with `-wal` or `-shm` after it, and
+  /// SQLite has no link open there. One that came since leads each other program to a log and a `-shm` file beside the link's
+  /// target, so the file at its end is lost here though it is the same one. A link to a folder on the way is followed: all three
+  /// files are behind it. No file is opened: the close would drop SQLite's locks on it.
   init?(at path: [CChar]) {
     var found = stat()
-    guard unsafe stat(path, &found) == 0 else { return nil }
+    guard unsafe lstat(path, &found) == 0, found.st_mode & S_IFMT != S_IFLNK else { return nil }
     self.init(found)
+  }
+
+  /// How the file that was at `path` is lost there: anything else that stands there replaced it, a link to nowhere too.
+  static func loss(at path: [CChar]) -> SQLiteLostFile.Loss {
+    var found = stat()
+    return unsafe lstat(path, &found) == 0 ? .replaced : .missing
   }
 
   /// Whether the volume at `path` gives a file another number with its first byte than it had with none: a FAT or exFAT one on an

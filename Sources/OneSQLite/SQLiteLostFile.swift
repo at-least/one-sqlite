@@ -3,7 +3,9 @@ public struct SQLiteLostFile: Hashable, Sendable, CustomStringConvertible {
   public enum Loss: Hashable, Sendable {
     /// The file was deleted or moved, and nothing is at the path, or its folder is one that this process may not search.
     case missing
-    /// The file was deleted or moved, and something else is at the path.
+    /// The file was deleted or moved, and something else is at the path: another file, or a link, also one that leads to the very file.
+    /// By such a link another program opens the file with a log and a `-shm` file beside the link's target, and the two programs
+    /// write over each other's commits.
     case replaced
     /// The file is at the path, and holds nothing. Of the database's file alone: a log of no bytes is one that was emptied
     /// into the file, as `emptyWriteAheadLog()` leaves it, and a `-shm` file is not looked at for its size.

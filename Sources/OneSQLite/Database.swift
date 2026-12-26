@@ -438,7 +438,9 @@ public final class SQLiteDatabase: Sendable {
   ///   and the right one came back, the volume is not looked at from then on, and the number alone tells;
   /// - what was lost before this open. So it is too with a `-shm` file that another database of the same process has open:
   ///   SQLite takes one such file for all connections of a process, and that one tells the loss;
-  /// - a link in the path given to the open that was pointed elsewhere since: the paths are those of the files themselves.
+  /// - a link in the path given to the open that was pointed elsewhere since: the paths are those of the files themselves. A link that
+  ///   was put in the place of one of the three files is told, as `.replaced`, also where it leads to the very file; one in the place
+  ///   of their folder that leads to that folder harms nothing, and is not.
   ///
   /// On macOS a FAT or exFAT volume gives a log of no bytes another number than it has with its first one. So on such a volume a
   /// log is not told as replaced where the one at the path has the same first bytes and the same length as the one that is open

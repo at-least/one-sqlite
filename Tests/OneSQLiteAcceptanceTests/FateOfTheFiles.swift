@@ -14,6 +14,10 @@ enum FateOfTheFiles: String, CaseIterable, CustomTestStringConvertible {
   case logReplaced = "another file was put in the log's place"
   case emptied = "the file was emptied"
   case emptiedAndTheLogDeleted = "the file was emptied and the log deleted"
+  case fileBehindALink = "the file was moved, and a link to it put in its place"
+  case logBehindALink = "the log was moved, and a link to it put in its place"
+  case sharedMemoryBehindALink = "the -shm file was moved, and a link to it put in its place"
+  case linkToNothing = "a link that leads to no file was put in the file's place"
   var testDescription: String { rawValue }
 
   /// Returns what is lost by it.
@@ -22,6 +26,10 @@ enum FateOfTheFiles: String, CaseIterable, CustomTestStringConvertible {
     func replace(_ path: String) throws {
       try Data("another".utf8).write(to: URL(filePath: path + ".new"))
       try #require(unsafe rename(path + ".new", path) == 0)
+    }
+    func putBehindALink(_ path: String) throws {
+      try files.moveItem(atPath: path, toPath: path + ".elsewhere")
+      try files.createSymbolicLink(atPath: path, withDestinationPath: path + ".elsewhere")
     }
     switch self {
     case .fileDeleted:
@@ -60,6 +68,19 @@ enum FateOfTheFiles: String, CaseIterable, CustomTestStringConvertible {
       return [
         SQLiteLostFile(path: path, loss: .emptied), SQLiteLostFile(path: log, loss: .missing),
       ]
+    case .fileBehindALink:
+      try putBehindALink(path)
+      return [SQLiteLostFile(path: path, loss: .replaced)]
+    case .logBehindALink:
+      try putBehindALink(log)
+      return [SQLiteLostFile(path: log, loss: .replaced)]
+    case .sharedMemoryBehindALink:
+      try putBehindALink(path + "-shm")
+      return [SQLiteLostFile(path: path + "-shm", loss: .replaced)]
+    case .linkToNothing:
+      try files.removeItem(atPath: path)
+      try files.createSymbolicLink(atPath: path, withDestinationPath: path + ".nowhere")
+      return [SQLiteLostFile(path: path, loss: .replaced)]
     }
   }
 }

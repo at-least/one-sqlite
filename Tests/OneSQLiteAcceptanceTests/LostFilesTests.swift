@@ -183,6 +183,71 @@ import Testing
     }
   }
 
+  /// As README has a person do where no other program opened the database by the link.
+  @Test(arguments: [
+    FateOfTheFiles.fileBehindALink, .logBehindALink, .sharedMemoryBehindALink,
+  ])
+  func aFileThatIsPutBackInThePlaceOfTheLinkToItIsNotLost(_ fate: FateOfTheFiles) async throws {
+    try await withScratch { folder in
+      let (db, path) = try await database(folder)
+      let link = try #require(try fate.befall(path).first).path
+      try #require(try await db.lostFiles() != [])
+      try FileManager.default.removeItem(atPath: link)
+      try FileManager.default.moveItem(atPath: link + ".elsewhere", toPath: link)
+      #expect(try await db.lostFiles() == [])
+      #expect(await db.close() == .closed)
+      #expect(try await rows(ofDatabaseAt: path) == [1])
+    }
+  }
+
+  /// How a path leads to an unharmed database through a link.
+  enum Link: String, CaseIterable, CustomTestStringConvertible {
+    case toTheFile = "the path is a link to the file"
+    case toItsFolder = "the path leads through a link to the folder"
+    case folderMovedSince =
+      "the folder was moved while the database was open, and a link to it put in its place"
+    var testDescription: String { rawValue }
+  }
+
+  @Test(arguments: Link.allCases)
+  func aDatabaseThatALinkLeadsToIsUnharmed(_ link: Link) async throws {
+    try await withScratch { folder in
+      let files = FileManager.default
+      let home = folder.appending(path: "home")
+      try files.createDirectory(at: home, withIntermediateDirectories: false)
+      let (first, path) = try await database(home)
+      try await first.closeWithEveryFileThere()
+      let given =
+        switch link {
+        case .toTheFile: folder.appending(path: "link.db").path
+        case .toItsFolder: folder.appending(path: "current").path + "/test.db"
+        case .folderMovedSince: path
+        }
+      switch link {
+      case .toTheFile: try files.createSymbolicLink(atPath: given, withDestinationPath: path)
+      case .toItsFolder:
+        try files.createSymbolicLink(
+          atPath: folder.appending(path: "current").path, withDestinationPath: "home")
+      case .folderMovedSince: break
+      }
+      let db = try SQLiteDatabase(path: given, file: .mustExist)
+      if link == .folderMovedSince {
+        try files.moveItem(atPath: home.path, toPath: home.path + ".moved")
+        try files.createSymbolicLink(atPath: home.path, withDestinationPath: "home.moved")
+      }
+      let lost = try await db.write { tx in
+        try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)")
+        return try tx.lostFiles()
+      }
+      #expect(lost == [])
+      #expect(try await db.lostFiles() == [])
+      try await db.emptyWriteAheadLog()
+      #expect(try await db.lostFiles() == [])
+      #expect(await db.close() == .closed)
+      #expect(try await rows(ofDatabaseAt: given) == [1, 2])
+    }
+  }
+
   @Test(arguments: [
     (SQLiteLostFile.Loss.missing, "nothing is at `/p` any more"),
     (.replaced, "another file is at `/p`"),

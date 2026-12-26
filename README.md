@@ -1314,6 +1314,35 @@ In every other case:
    can give one number to two files, so two are the same only where both are. That of a program is the one at the path only
    where `sudo lsof` with that path, as `sudo lsof 'F'`, names the program: it goes by both.
 
+   **Where a message says "another file is at" a path, look with `ls -l` at that path whether a link is there now**: its line
+   begins with `l`, and has after `->` where the link leads. SQLite has none of the three files open by a link, so somebody
+   put it there while the program ran, as by `mv` and `ln -s`. `sudo lsof` follows a link: that it names the program for that
+   path does not say that the program's file is at it. `T` is here what `readlink -f 'F'` prints.
+   - *A link is at `F`, and `sudo lsof 'F'` names the program that said so*: the link leads to the very file of that program,
+     which has the rows. But SQLite looks for the log beside the file itself. So a program that opens `F` or `T` now has its
+     log at `T` with `-wal` after it, while the one from before writes into `L`: two logs for one file, by which the two write
+     over each other's rows.
+     - **Where nothing is at `T` with `-wal` or with `-shm` after it, and whoever runs the programs says that none was started
+       since the link was made, and that nobody opened the file with `sqlite3`, nothing was lost.** Move the link to a new
+       folder, and put the file back with `sudo mv 'T' 'F'`, with every program running as it was. `ls -l 'F'` shows a file
+       then, and `sudo lsof 'F'` names the program still. A program that asks again finds no file lost. Let the programs work
+       again as step 1 says of files that are there unharmed, tell the owner of the data that no row was lost, and see that
+       the file is not moved again while a program has it open. You are done, and take no further step here.
+     - In every other case, also where nobody can say, take the case below of two programs with different `-shm` files, also
+       where one program alone runs. In place of its copy of `F` and `L` make two, each in a new folder, under the names of
+       `F` and of `L`: `T` with the log at `L`, and `T` with the log that has the name of `T` and `-wal` after it. Where one of
+       the logs is not there, or has no bytes, that copy is of `T` alone. Each is one answer more. Leave the link where it is.
+       In its last point, which sends you to step 5, and in all that step 5 has you do, `F` is `T`, and `L` is `T` with `-wal`
+       after it. Move the log and the `-shm` file that stand beside the link to a new folder too, once every program is ended.
+   - *A link is at `F`, and `sudo lsof 'F'` does not name the program*: the link leads to another file, or to none, and the
+     program's own was moved or deleted. Take the case *Anything else* below. `F` is `T` in all that follows, and `L` is `T`
+     with `-wal` after it, but what stands beside the link is of the program that said so: copy it to a new folder first.
+   - *A link is at `L`, or at `F` with `-shm` after it*, and `F` itself is a file. SQLite opens the database by no such link,
+     and says "unable to open database file". Where `sudo lsof` with that path names the program that said so, and whoever
+     runs the programs says that none was started and nobody opened the file with `sqlite3` between the move and the link,
+     nothing was lost: move the link to a new folder, put back in its place the file to which it led, with `sudo mv`, and go
+     on as in the first of the two points above. In every other case that file counts as lost: go on with the cases below.
+
    An open that was refused with the code 522 can have left two files that hold no row: a log of no bytes at `L`, and at `F`
    a new file of 4096 bytes, in a copy of which, in a new folder, `sqlite3` shows no table by `.tables`.
    - Look at `L` first. **Where a log with bytes is there, move neither away for this**: a young database looks the same by
@@ -2071,6 +2100,9 @@ the steps here. Otherwise look with `ls -l 'F'` what is there now:
      program.
    - Where a link in the path was changed there are two paths, that of the file now and that of the first one. Steps 2 to 4
      are for both.
+   - `sudo lsof` follows a link. Where `ls -l 'F'` shows one that was put in the place of the file itself, while a program
+     had that open, a program can have the very file open and its log at another path than a program that was started since.
+     Take what step 2 of "Watch the files of an open database" above says of a link at `F`, in place of the steps here.
 3. **Copy everything before you end a program**, each of these into a new folder:
    - the file, the log and the journal at the path, and each file, log or journal that was at the path and has another name
      or folder now;

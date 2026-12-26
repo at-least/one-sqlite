@@ -945,7 +945,7 @@ struct ReadLimit: Sendable {
   struct ItsFile: Sendable {
     /// As SQLite opened it, every link in the caller's path followed: its bytes and the 0 that ends them.
     let path: [CChar]
-    /// False where it was moved or deleted since, or another file put in its place.
+    /// False where it was moved or deleted since, or another file or a link put in its place, also one that leads to it.
     let isStillThere: Bool
   }
 
@@ -978,8 +978,10 @@ struct ReadLimit: Sendable {
   var itsFile: ItsFile {
     let hasMoved = hasItsFileMoved
     let path = pathOfItsFile
-    let isOnItsVolume = itsFileOnceOpened == nil || itsFileOnceOpened == FileIdentity(at: path)
-    return ItsFile(path: path, isStillThere: !hasMoved && isOnItsVolume)
+    // SQLite follows a link that was put in the file's place, and finds the number behind it
+    let found = FileIdentity(at: path)
+    let isIts = found != nil && (itsFileOnceOpened == nil || itsFileOnceOpened == found)
+    return ItsFile(path: path, isStillThere: !hasMoved && isIts)
   }
 
   /// Its bytes and the 0 that ends them, as in the two after it.
@@ -1094,7 +1096,9 @@ struct ReadLimit: Sendable {
   }
 
   private func holdsItsLogByAnotherNumber(_ path: [CChar]) -> Bool {
-    FileIdentity.changesWithTheFirstByte(at: path) && holdsWhatItsLogHolds(path)
+    // the two calls after it follow a link
+    FileIdentity(at: path) != nil && FileIdentity.changesWithTheFirstByte(at: path)
+      && holdsWhatItsLogHolds(path)
   }
 
   /// For an open, which asks it of each connection where the numbers that they noted are not one: the first write of another program
@@ -1151,7 +1155,7 @@ struct ReadLimit: Sendable {
       lost.append(
         SQLiteLostFile(
           path: FileLayer.text(of: its.path),
-          loss: FileIdentity(at: its.path) == nil ? .missing : .replaced))
+          loss: FileIdentity.loss(at: its.path)))
     } else if try sizeOfItsFile(during: .lostFiles) == 0 {
       lost.append(SQLiteLostFile(path: FileLayer.text(of: its.path), loss: .emptied))
     }
@@ -1163,7 +1167,7 @@ struct ReadLimit: Sendable {
       lost.append(
         SQLiteLostFile(
           path: FileLayer.text(of: path),
-          loss: FileIdentity(at: path) == nil ? .missing : .replaced))
+          loss: FileIdentity.loss(at: path)))
     }
     return lost
   }
