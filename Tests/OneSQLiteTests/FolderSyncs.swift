@@ -33,8 +33,9 @@ enum FolderSyncs {
     return watched.withLock { $0[number]?.found ?? [] }
   }
 
-  /// The errno to answer with. Nil where the system is to be asked.
-  fileprivate static func refusal(of file: Int32) -> Int32? {
+  /// Where `file` is a watched folder, notes what it holds as this sync is asked for. Gives the errno to answer with, nil
+  /// where the system is to be asked.
+  fileprivate static func recordSyncAndGiveRefusal(of file: Int32) -> Int32? {
     var found = stat()
     guard unsafe fstat(file, &found) == 0, found.st_mode & S_IFMT == S_IFDIR else { return nil }
     let number = UInt64(found.st_ino)
@@ -65,7 +66,9 @@ enum FolderSyncs {
 
 @_cdecl("fsync")
 public func fsyncOfThisTestProgram(_ file: Int32) -> Int32 {
-  guard let refusal = FolderSyncs.refusal(of: file) else { return FolderSyncs.systems(file) }
+  guard let refusal = FolderSyncs.recordSyncAndGiveRefusal(of: file) else {
+    return FolderSyncs.systems(file)
+  }
   errno = refusal
   return -1
 }

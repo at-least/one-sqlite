@@ -10,7 +10,7 @@ import Testing
 @Suite struct AnotherDiskTests {
   /// The files at `path` are moved into the folder `below`, as a mount hides them, and those at `new` are at the path then.
   /// False where the system refused it.
-  private static func isMounted(_ new: String, over path: String, hidingIn below: String) -> Bool {
+  private static func mount(_ new: String, over path: String, hidingIn below: String) -> Bool {
     let name = "/" + URL(filePath: path).lastPathComponent
     return ["", "-wal", "-shm"].allSatisfy { unsafe rename(path + $0, below + name + $0) == 0 }
       && ["", "-wal"].allSatisfy { unsafe rename(new + $0, path + $0) == 0 }
@@ -39,7 +39,7 @@ import Testing
       #expect(try await db.lostFiles() == [])
       try await FileNumbers.asOnAnotherDisk(theFileAt: new, numberedAs: path) {
         let before = try numbers(ofTheFileAt: path)
-        try #require(Self.isMounted(new, over: path, hidingIn: below))
+        try #require(Self.mount(new, over: path, hidingIn: below))
         let now = try numbers(ofTheFileAt: path)
         try #require(now.st_ino == before.st_ino)
         try #require(now.st_dev != before.st_dev)
@@ -72,7 +72,7 @@ import Testing
       let below = try below(folder)
       try await FileNumbers.asOnAnotherDisk(theFileAt: new, numberedAs: path) {
         VFSByFileName.once(in: folder) {
-          Self.isMounted(new, over: path, hidingIn: below) ? SQLITE_OK : SQLITE_IOERR
+          Self.mount(new, over: path, hidingIn: below) ? SQLITE_OK : SQLITE_IOERR
         }
         let refused = try #require(throws: SQLiteError.self) {
           _ = try SQLiteDatabase(path: path, file: .mustExist)
