@@ -168,6 +168,13 @@ import Testing
     ["SELECT rank() OVER (\"w\" PARTITION BY ", ") AS \"r\" FROM \"t\""],
     ["SELECT 1 FROM \"t\" WINDOW \"w\" AS (PARTITION BY ", ")"],
     ["SELECT 1 FROM \"t\" WINDOW \"w\" AS (\"base\" PARTITION BY ", ")"],
+    // a quote inside a name is written twice, and the name is one still
+    ["SELECT 1 FROM \"t\" WINDOW \"w\" AS (\"a\"\"b\" PARTITION BY ", ")"],
+    ["SELECT 1 FROM \"t\" WINDOW \"w\" AS (`a``b``` PARTITION BY ", ")"],
+    ["SELECT 1 FROM \"t\" WINDOW \"w\" AS ('it''s' PARTITION BY ", ")"],
+    ["SELECT \"x\" FROM \"t\" ORDER BY ", " COLLATE \"a\"\"b\" DESC"],
+    // and a bracket is not
+    ["SELECT 1 FROM \"t\" WINDOW \"w\" AS ([a[b] PARTITION BY ", ")"],
     ["SELECT 1 FROM \"t\" window w as (base partition by \"x\", ", ")"],
     // columns named partition, with the alias by, beside a window
     ["SELECT partition by, rank() OVER (PARTITION BY partition, ", ") FROM \"t\""],

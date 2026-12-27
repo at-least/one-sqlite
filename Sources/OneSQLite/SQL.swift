@@ -322,7 +322,11 @@ public struct SQL: Sendable, ExpressibleByStringInterpolation {
         while !rest.isEmpty, !rest.starts(with: "*/".utf8) { rest = rest.dropFirst() }
         rest = rest.dropFirst(2)
       } else if let closing = closingQuotes[first] {
-        let end = rest.dropFirst().firstIndex(of: closing) ?? rest.endIndex - 1
+        var end = rest.dropFirst().firstIndex(of: closing) ?? rest.endIndex - 1
+        // two in a row are one inside the name or the text, but for `]`, which ends a name in every case
+        while closing != UInt8(ascii: "]"), end + 1 < rest.endIndex, rest[end + 1] == closing {
+          end = rest[(end + 2)...].firstIndex(of: closing) ?? rest.endIndex - 1
+        }
         tokens.append(.quoted(Array(rest[...end])))
         rest = rest[(end + 1)...]
       } else if rest.starts(with: byteOrderMark) {
