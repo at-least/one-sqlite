@@ -162,6 +162,18 @@ import Testing
         "the target: name: \"theirs\"", "the target",
         "has the line \"Goes-With: Package.swift, the target\", wanted "
       ),
+      (
+        " SHA-256 ", " SHA256 ",
+        "has the line \"Test: Sources/theirs/theirs.c SHA256 "
+      ),
+      (
+        "Goes-With: Package.swift,", "Test: Sources/theirs/other.c\nGoes-With: Package.swift,",
+        "has the line \"Test: Sources/theirs/other.c\", wanted \"Test: <path> SHA-256 <hex>\""
+      ),
+      (
+        "\nGoes-With: Package.swift,", " \nGoes-With: Package.swift,",
+        "wanted \"Test: <path> SHA-256 <hex>\""
+      ),
     ])
     func aHeadThatDoesNotNameWhatGoesWithItsPatchIsRefused(
       _ line: String, written other: String, saying words: String
@@ -472,7 +484,8 @@ import Testing
   }
 
   /// The lines `Goes-With:` of the patches' heads are what somebody deletes with a patch, as scripts/update-sqlite.sh tells
-  /// them: each names what is there, and none is left out that names the test of SQLite's own.
+  /// them: each names what is there, and none is left out that names the test of SQLite's own. That test is named by a line
+  /// `Test:`, which is refused in another form.
   private func refuseHeadsThatDoNotNameWhatGoesWithThePatch(in checkout: URL) async throws {
     let start = "Goes-With: "
     var faults: [String] = []
@@ -481,6 +494,13 @@ import Testing
       let head = try head(ofPatch: name, in: checkout)
       let tests = testsOfSQLites(head: head).map(\.file)
       var going = tests
+      // a line that `testsOfSQLites(head:)` passes over would note a test that nothing compares
+      for line in head.split(separator: "\n")
+      where line.hasPrefix("Test:")
+        && line.wholeMatch(of: #/Test: (\S+) SHA-256 (\S+)/#) == nil
+      {
+        faults.append("\(patch) has the line \"\(line)\", wanted \"Test: <path> SHA-256 <hex>\"")
+      }
       for line in head.split(separator: "\n") where line.hasPrefix(start) {
         guard let parts = line.wholeMatch(of: #/Goes-With: ([^,]+)(?:, [^:]+: (.+))?/#)?.output
         else {
