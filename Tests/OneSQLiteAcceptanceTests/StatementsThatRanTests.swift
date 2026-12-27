@@ -548,7 +548,11 @@ func wholeReads(
       let texts = try await texts(ofWhatRunsOn: db) {
         try await db.read { tx in _ = try tx.rows("SELECT 'before'") }
         let refused = await #expect(throws: SQLiteTestingError.self) {
-          try await statementsThatRan(on: db) { Issue.record("the refused call ran its body") }
+          try await statementsThatRan(on: db) {
+            Issue.record(
+              "a nested statementsThatRan(on: db) ran its body while another call for that database was under way, want SQLiteTestingError before the body runs"
+            )
+          }
         }
         #expect(
           refused?.description
