@@ -469,9 +469,7 @@ import Testing
           atPath: path + end, toPath: moved.appending(path: "test.db" + end).path)
       }
       try FileManager.default.copyItem(atPath: copy, toPath: path)
-      let again = try SQLiteDatabase(path: path, file: .mustExist)
-      #expect(try await again.read { tx in try tx.values("SELECT \"x\" FROM \"t\"") } == [1, 2])
-      try await again.closeWithEveryFileThere()
+      #expect(try await rows(ofDatabaseAt: path) == [1, 2])
     }
   }
 
@@ -1127,7 +1125,7 @@ import Testing
         let copied = try SQLiteDatabase(path: saved.appending(path: copy).path, file: .mustExist)
         let (early, tables): ([Int], [String]) = try await copied.read { tx in
           (
-            try tx.values("SELECT \"x\" FROM \"t\""),
+            try tx.values("SELECT \"x\" FROM \"t\" ORDER BY \"x\""),
             try tx.values("SELECT \"name\" FROM \"sqlite_schema\" WHERE \"name\" = 'later'")
           )
         }

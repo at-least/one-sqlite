@@ -160,4 +160,22 @@ import Testing
       #expect(try await check("alone.db") == "ok\n")
     }
   }
+
+  /// A program that has the old file open can end by itself while the new one is at the path already.
+  @Test func theEndOfAProgramWithTheOldFileOpenChangesNeitherTheNewFileNorItsLog() async throws {
+    try await withScratch { folder in
+      let new = try await killedDatabase("new.db", holding: 2, in: folder)
+      let path = try await killedDatabase("app.db", holding: 1, in: folder)
+      let old = try SQLiteDatabase(path: path, file: .mustExist)
+      try await old.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)") }
+      let bytes = { (end: String) in try Data(contentsOf: URL(filePath: path + end)) }
+      let ofTheNew = [
+        try Data(contentsOf: URL(filePath: new)), try Data(contentsOf: URL(filePath: new + "-wal")),
+      ]
+      for end in ["-wal", ""] { try #require(unsafe rename(new + end, path + end) == 0) }
+      await old.closeGivingUpLostFiles()
+      #expect(try [bytes(""), bytes("-wal")] == ofTheNew)
+      #expect(try await TestSupport.rows(ofDatabaseAt: path) == [2])
+    }
+  }
 }

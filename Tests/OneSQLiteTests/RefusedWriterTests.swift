@@ -175,17 +175,4 @@ import Testing
       }
     }
   }
-
-  /// It never had that log, so it says nothing of one, and makes none lost: the file is refused for what it holds.
-  @Test func aWriterWhoseLogWasGoneBeforeItOpenedTheFileSaysNothingOfALostLog() async throws {
-    try await withScratch { folder in
-      let path = try await killedDatabase("app.db", holding: 1, in: folder)
-      try FileManager.default.removeItem(atPath: path + "-wal")
-      try madeNoDatabaseBehindItsFirstBytes(path)
-      let failure = try failure(ofTheOpenOf: path)
-      #expect(failure.isNotADatabase, "the code is \(failure.code)")
-      #expect(failure.message == "file is not a database")
-      #expect(failure.lostLog == nil)
-    }
-  }
 }

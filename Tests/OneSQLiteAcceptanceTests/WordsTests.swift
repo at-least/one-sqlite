@@ -397,4 +397,32 @@ private let checkTheStatement =
         "a part given as a String says: \(words)")
     }
   }
+
+  /// Each error that is thrown once the statement has run and that a caller can meet inside the body.
+  @Test(arguments: [
+    (SQLiteError.notUTF8(column: "c", sql: Self.writing), Self.leaveTheBody),
+    (.severalRows(sql: Self.writing), Self.leaveTheBody),
+    (.noValue(column: "c", sql: Self.writing, wanted: "Int64"), Self.leaveTheBody),
+    (
+      .mismatch(column: "c", sql: Self.writing, wanted: "Int64", found: .null),
+      Self.leaveTheBodyWhereItRuns
+    ),
+    (
+      .mismatch(column: "c", sql: Self.writing, wanted: "Int64", found: .text("x")),
+      Self.leaveTheBodyWhereItRuns
+    ),
+    (
+      .noSuchColumn(column: "c", sql: Self.writing, columns: ["a"]), Self.leaveTheBodyWhereItRuns
+    ),
+    (.ambiguousColumn(column: "c", sql: Self.writing), Self.leaveTheBodyWhereItRuns),
+  ])
+  func anErrorThatComesOnceTheStatementHasWrittenSaysSo(_ error: SQLiteError, _ words: String) {
+    #expect(error.description.hasSuffix(words), "\(error)")
+  }
+
+  private static let writing = "INSERT INTO \"t\" VALUES (NULL) RETURNING \"c\""
+  private static let leaveTheBody =
+    "; the statement has changed its rows by now: let this error leave the body, which rolls them back, as a body that catches it and goes on commits them"
+  private static let leaveTheBodyWhereItRuns =
+    "; the statement has changed its rows by now: where the body that ran it has not returned yet, let this error leave the body, which rolls them back, as a body that catches it and goes on commits them"
 }

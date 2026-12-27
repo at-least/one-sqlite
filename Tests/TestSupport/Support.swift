@@ -60,6 +60,23 @@ public func rows(ofDatabaseAt path: String) async throws -> [Int64] {
   return rows
 }
 
+/// A database of one row, `x`, as a program that was killed leaves it: the row is in its log alone.
+public func killedDatabase(_ name: String, holding x: Int, in folder: URL) async throws -> String {
+  let (open, path) = (
+    folder.appending(path: name + ".open").path, folder.appending(path: name).path
+  )
+  let db = try SQLiteDatabase(path: open, file: .mustBeNew)
+  try await db.write { tx in try tx.execute("CREATE TABLE \"t\" (\"x\" INTEGER NOT NULL) STRICT")
+  }
+  try await db.emptyWriteAheadLog()
+  try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (\(x))") }
+  for end in ["", "-wal"] {
+    try FileManager.default.copyItem(atPath: open + end, toPath: path + end)
+  }
+  try await db.closeWithEveryFileThere()
+  return path
+}
+
 /// A statement that counts to 10,000,000,000, which takes some minutes on a fast machine and more than `patience` on any: a
 /// limit that stops it only once the system gives its timer a turn, long after it passed, still finds it running. It ends by
 /// itself all the same, so one that nothing stops blocks no thread for good.
