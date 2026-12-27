@@ -407,19 +407,23 @@ import Testing
   }
 
   @Test func aFileNameIsAPathNeverAURI() async throws {
-    let name = "file:OneSQLite-test-\(UUID().uuidString).db?mode=ro"
-    let literal = URL(filePath: FileManager.default.currentDirectoryPath).appending(path: name).path
-    defer {
-      for suffix in ["", "-wal", "-shm"] {
-        try? FileManager.default.removeItem(atPath: literal + suffix)
+    // iOS starts no other program, which a relative path takes here: the folder a process stands in is one for all its tests
+    #if !os(iOS)
+      await #expect(processExitsWith: .success) {
+        try await withScratch { folder in
+          try #require(FileManager.default.changeCurrentDirectoryPath(folder.path))
+          let name = "file:OneSQLite.db?mode=ro"
+          let literal = folder.appending(path: name).path
+          let db = try SQLiteDatabase(path: name, file: .madeIfMissing)
+          try await db.write { tx in try tx.execute("CREATE TABLE \"a\" (\"b\" INTEGER) STRICT") }
+          #expect(
+            FileManager.default.fileExists(atPath: literal),
+            "no file is at \(literal) after a write to SQLiteDatabase(path: \(name), …), want one: the path taken as a file's name, never as a URI"
+          )
+          try await db.closeWithEveryFileThere()
+        }
       }
-    }
-    let db = try SQLiteDatabase(path: name, file: .madeIfMissing)
-    try await db.write { tx in try tx.execute("CREATE TABLE \"a\" (\"b\" INTEGER) STRICT") }
-    #expect(
-      FileManager.default.fileExists(atPath: literal),
-      "no file is at \(literal) after a write to SQLiteDatabase(path: \(name), …), want one: the path taken as a file's name, never as a URI"
-    )
+    #endif
     for path in [":memory:", ""] {
       let refused = #expect(throws: SQLiteError.self) {
         _ = try SQLiteDatabase(path: path, file: .madeIfMissing)
