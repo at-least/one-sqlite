@@ -1187,7 +1187,7 @@ import Testing
           let longAtLast =
             Self.noteRow("long", 1)
             + " AND CASE (SELECT \"user_version\" FROM pragma_user_version) WHEN 0 THEN 1 ELSE abs(-9223372036854775808) END"
-          try #require(unsafe truncate(log, isTheFirstPageInTheLogStill ? kept : 0) == 0)
+          try #require(unsafe truncate(log, off_t(isTheFirstPageInTheLogStill ? kept : 0)) == 0)
           await Program(told: folder.appending(path: "told")).end(
             db, whoseCopyCanLackRows: true,
             rows: [
