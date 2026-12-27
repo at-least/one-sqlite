@@ -101,7 +101,7 @@ final class Lane: Sendable {
   }
 
   /// Returns once every call taken has ended. After `stopTakingCalls()` none is taken any more, so none runs then.
-  func callsHaveEnded() async {
+  func waitForTheCallsToEnd() async {
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
       let haveEnded = queue.withLock { state in
         if state.hasNoCall { return true }
@@ -119,7 +119,7 @@ final class Lane: Sendable {
       let isTaken = queue.withLock { state in
         guard !state.isClosed else { return false }
         state.ordinaryJobs.append { connection in
-          connection.beginsACall(toldTo: nil)
+          connection.beginACall(toldTo: nil)
           continuation.resume(returning: work(connection))
         }
         return true
@@ -193,7 +193,7 @@ final class Lane: Sendable {
         try await withCheckedThrowingContinuation { continuation in
           guard job.arm(continuation) else { return }
           let isTaken = enqueue(turn) { connection in
-            connection.beginsACall(toldTo: listener)
+            connection.beginACall(toldTo: listener)
             job.run(on: connection, in: frame)
           }
           if !isTaken { job.refuse(SQLiteError.closed) }
@@ -227,7 +227,7 @@ final class Lane: Sendable {
 
   /// Called by a thread that `ready` has woken once, for the first of what it does here.
   private func serve(_ connection: Connection) {
-    connection.isUsedByThisThreadAlone()
+    connection.putItsWatchOnThisThread()
     while true {
       let next: Next = queue.withLock {
         if let job = $0.jobsBeforeOrdinary.takeFirst() ?? $0.ordinaryJobs.takeFirst() {

@@ -64,9 +64,9 @@ package final class DamageMet: Sendable {
   private let watch: UnsafeMutablePointer<csqlite_watch>?
 
   /// Nothing is told to anybody from here on, on this thread.
-  static func takenOff() -> WatchOfThisThread {
+  static func takeOff() -> WatchOfThisThread {
     unsafe WatchOfThisThread(watch: csqlite_watch_on_this_thread(nil))
   }
 
-  func isPutBack() { _ = unsafe csqlite_watch_on_this_thread(watch) }
+  func putBack() { _ = unsafe csqlite_watch_on_this_thread(watch) }
 }

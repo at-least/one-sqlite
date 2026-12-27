@@ -86,8 +86,8 @@ public final class SQLiteDatabase: Sendable {
   init(path: String, file: SQLiteFile, readers readerCount: Int, busyTimeout: Duration)
     throws(SQLiteError)
   {
-    let watch = WatchOfThisThread.takenOff()
-    defer { watch.isPutBack() }
+    let watch = WatchOfThisThread.takeOff()
+    defer { watch.putBack() }
     let writing = try Connection(writing: path, file: file, busyTimeout: busyTimeout)
     // as the connection has it, not as it was given here, so that what is read is what is waited
     self.busyTimeout = writing.busyTimeout
@@ -137,8 +137,8 @@ public final class SQLiteDatabase: Sendable {
     }
     damage = DamageMet()
     log = writing.ownLog
-    writing.tellsOfDamage(to: damage)
-    for reader in reading { reader.tellsOfDamage(to: damage) }
+    writing.tellOfDamage(to: damage)
+    for reader in reading { reader.tellOfDamage(to: damage) }
     let lanes = (writer: Lane([writing]), readers: Lane(reading))
     do throws(ThreadRefused) {
       try lanes.writer.start(named: "sqlite writer")
@@ -631,8 +631,8 @@ extension SQLiteDatabase {
   package static func execute(_ sql: SQL, withoutSecureDeleteOnDatabaseAt path: String)
     throws(SQLiteError) -> Int
   {
-    let watch = WatchOfThisThread.takenOff()
-    defer { watch.isPutBack() }
+    let watch = WatchOfThisThread.takeOff()
+    defer { watch.putBack() }
     let connection = try Connection(
       writing: path, file: .mustExist, busyTimeout: SQLiteDatabase.busyTimeoutLeftOut)
     defer { connection.close() }

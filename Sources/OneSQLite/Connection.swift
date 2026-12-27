@@ -656,7 +656,7 @@ final class BusyWait {
   /// on the suspending clock, which stops while the device sleeps, as the connection that holds the lock does. SQLite
   /// counts the tries from 0 at each call that waits, where the time paused starts from nothing again; a call that
   /// waits for a second lock goes on counting.
-  func pausesBeforeNextTry(afterTries tries: Int32, pausing: (Duration) -> Void) -> Bool {
+  func pauseBeforeNextTry(afterTries tries: Int32, pausing: (Duration) -> Void) -> Bool {
     if tries == 0 { paused = .zero }
     guard let pause = Self.nextPause(afterTries: tries, paused: paused, timeout: timeout) else {
       return false
@@ -668,15 +668,15 @@ final class BusyWait {
     return true
   }
 
-  func pausesForALock(afterTries tries: Int32) -> Bool {
+  func pauseForALock(afterTries tries: Int32) -> Bool {
     if let isStillWanted, !isStillWanted() { return false }
-    return pausesBeforeNextTry(afterTries: tries) {
+    return pauseBeforeNextTry(afterTries: tries) {
       tellOfAPause()
       pause($0)
     }
   }
 
-  func tellsTheNextPause(to listener: LockWaitListener?) { self.listener = listener }
+  func tellOfTheNextPause(to listener: LockWaitListener?) { self.listener = listener }
 
   private func tellOfAPause() {
     guard let listener else { return }
@@ -689,7 +689,7 @@ final class BusyWait {
 private let toldByTheWatch: @convention(c) (UnsafeMutableRawPointer?, Int32) -> Void = {
   context, code in
   guard let context = unsafe context else { return }
-  unsafe Unmanaged<Connection>.fromOpaque(context).takeUnretainedValue().meets(code)
+  unsafe Unmanaged<Connection>.fromOpaque(context).takeUnretainedValue().noteDamage(code)
 }
 
 private let askedByTheWatch:
@@ -704,7 +704,7 @@ private let waitForTheLock: @convention(c) (UnsafeMutableRawPointer?, Int32) -> 
   guard let box = unsafe box else { return 0 }
   // the connection holds its BusyWait, and SQLite calls this only inside the connection's own calls
   let wait = unsafe Unmanaged<BusyWait>.fromOpaque(box).takeUnretainedValue()
-  return wait.pausesForALock(afterTries: tries) ? 1 : 0
+  return wait.pauseForALock(afterTries: tries) ? 1 : 0
 }
 
 /// SQLite calls it as a run of a statement ends, or is set back before its end, on the thread that has the connection: also for
@@ -764,7 +764,7 @@ struct ReadLimit: Sendable {
 
   /// Of the database that this connection is one of, and nil while its open is under way: an open that meets damage is refused.
   private(set) var damage: DamageMet?
-  /// Given to SQLite's open files by `tellsOfDamage(to:)`, until they are closed.
+  /// Given to SQLite's open files by `tellOfDamage(to:)`, until they are closed.
   private var watch: UnsafeMutablePointer<csqlite_watch>?
   /// While `emptyWriteAheadLog(after:)` has SQLite copy and cut the log.
   private var isEmptyingTheLog = false
@@ -1824,8 +1824,8 @@ struct ReadLimit: Sendable {
 
   /// For the call that begins on this connection, whose first pause for another connection's lock `listener` is told of: nil in
   /// every program, and for each call that no test listens to, which so takes the listener of the call before it away.
-  func beginsACall(toldTo listener: LockWaitListener?) {
-    busyWait.tellsTheNextPause(to: listener)
+  func beginACall(toldTo listener: LockWaitListener?) {
+    busyWait.tellOfTheNextPause(to: listener)
   }
 
   /// `begin`, the start of a call's transaction, whose wait for another connection's lock ends once `isStillWanted` is false.
@@ -1934,7 +1934,7 @@ struct ReadLimit: Sendable {
 
   /// For a connection of an open that is through, whose log is open: from here on SQLite tells `damage` of what it finds, and asks this
   /// connection before it copies the log or lets it begin anew.
-  func tellsOfDamage(to damage: DamageMet) {
+  func tellOfDamage(to damage: DamageMet) {
     self.damage = damage
     let watch = UnsafeMutablePointer<csqlite_watch>.allocate(capacity: 1)
     unsafe watch.initialize(to: csqlite_watch())
@@ -1950,11 +1950,11 @@ struct ReadLimit: Sendable {
     unsafe self.watch = unsafe watch
   }
 
-  /// Said once by the thread of its lane: SQLite's error log names no connection, so what it says on a thread is told to that thread's.
+  /// Called once by the thread of its lane: SQLite's error log names no connection, so what it says on a thread is told to that thread's.
   /// `WatchOfThisThread` is for whatever has SQLite do something else there.
-  func isUsedByThisThreadAlone() { _ = unsafe csqlite_watch_on_this_thread(watch) }
+  func putItsWatchOnThisThread() { _ = unsafe csqlite_watch_on_this_thread(watch) }
 
-  fileprivate func meets(_ code: Int32) { damage?.note(code) }
+  fileprivate func noteDamage(_ code: Int32) { damage?.note(code) }
 
   /// The answer to SQLite, which asks inside `csqlite_watch` for each lock that no two connections have at once.
   ///
@@ -2394,7 +2394,7 @@ struct ReadLimit: Sendable {
     do throws(SQLiteError) {
       if try lacksPagesForACopy() {
         // found by the package, and not by SQLite
-        meets(Self.shortRead)
+        noteDamage(Self.shortRead)
         return pagesAreGone
       }
     } catch {
@@ -2431,7 +2431,7 @@ struct ReadLimit: Sendable {
       failure = failure ?? Self.failure(of: error).told(as: .writeCopy, sql: "")
     }
     guard lacksPages || isTooShort else { return failure }
-    meets(Self.shortRead)
+    noteDamage(Self.shortRead)
     return pagesAreGone
   }
 
@@ -2610,7 +2610,7 @@ struct ReadLimit: Sendable {
       let haveEnded = !reads.stillRuns(anyOf: begun)
       if let refused = whyTheLogIsNotEmptied(DamageMet.nothingCopied) { throw refused }
       if haveEnded { break }
-      guard busyWait.pausesForALock(afterTries: tries) else {
+      guard busyWait.pauseForALock(afterTries: tries) else {
         throw .busy(notEmptied(SQLITE_BUSY, Self.whatHeldTheLog(through: busyWait.timeout)))
       }
       tries += 1

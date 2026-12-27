@@ -231,7 +231,7 @@ extension SQLiteDatabase {
     let met = await close()
     guard case .stillOpenAsAFileIsDamaged = met else {
       throw TestSupportFailure(
-        "db.closeThatAFileFoundDamagedHoldsUp() at \(file):\(line) had \(met) from db.close(), wanted .stillOpenAsAFileIsDamaged, as a call on that database has met a damaged file: look at whether SQLite told the database of the damage, by the watch that Connection.tellsOfDamage(to:) begins, and at what of it DamageMet.note(_:) takes for damage"
+        "db.closeThatAFileFoundDamagedHoldsUp() at \(file):\(line) had \(met) from db.close(), wanted .stillOpenAsAFileIsDamaged, as a call on that database has met a damaged file: look at whether SQLite told the database of the damage, by the watch that Connection.tellOfDamage(to:) begins, and at what of it DamageMet.note(_:) takes for damage"
       )
     }
   }

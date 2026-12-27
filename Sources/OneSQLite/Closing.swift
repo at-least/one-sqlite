@@ -29,7 +29,7 @@ actor Closing {
   private func closeOrLeaveOpen() async -> SQLiteClose {
     writer.stopTakingCalls()
     readers.stopTakingCalls()
-    await readers.callsHaveEnded()
+    await readers.waitForTheCallsToEnd()
     let looked = await writer.afterTheCalls { $0.whyItStaysOpen() }
     // no `await` between this look at `givesUpLostFiles` and the end: a call that gives the files up comes before it, and is heeded, or
     // after the database takes calls again, and begins a close of its own

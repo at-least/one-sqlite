@@ -201,7 +201,10 @@ actor LossesSeen {
             "-- not all readers are known to be asked: \($0.begun.count) of \(count) began a read, and a call that fails before that does not say which reader it met: end the other reads, and ask ten times in all, as another call can meet another reader"
           )
         }
-        return $0.said.map { String(decoding: $0, as: UTF8.self) }.sorted()
+        // by the bytes, as Strings that are equal have no order
+        return $0.said.sorted { $0.lexicographicallyPrecedes($1) }.map {
+          String(decoding: $0, as: UTF8.self)
+        }
       }
     }
 

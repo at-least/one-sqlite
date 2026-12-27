@@ -157,6 +157,30 @@ import Testing
     }
   }
 
+  /// By README's `askEachReader(of:_:)`. Sixteen spellings of one name are equal as Strings, which so have no order: sorted as Strings they
+  /// come in another one in each run.
+  @Test func rowsThatDifferByTheSpellingOfTheirAccentsComeInTheOrderOfTheirBytes() async throws {
+    let spelled = (0..<16).map { number in
+      (0..<4).map { number >> $0 & 1 == 0 ? "\u{e9}" : "e\u{301}" }.joined()
+    }
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      try await db.write { tx in
+        try tx.execute("CREATE TABLE \"n\" (\"name\" TEXT NOT NULL) STRICT")
+        for name in spelled { try tx.execute("INSERT INTO \"n\" (\"name\") VALUES (\(name))") }
+      }
+      let program = WatchFilesTests.Program()
+      var answer = ["-- not all readers were asked yet"]
+      try await until(
+        { !answer.contains { $0.hasPrefix("-- not all readers ") } },
+        after: { answer = await program.askEachReader(of: db, "SELECT \"name\" FROM \"n\"") },
+        awaiting: "an answer of askEachReader without a line \"-- not all readers\"")
+      let wanted = spelled.map { Array($0.utf8) }.sorted { $0.lexicographicallyPrecedes($1) }
+      #expect(answer.map { Array($0.utf8) } == wanted)
+      try await db.closeWithEveryFileThere()
+    }
+  }
+
   // iOS starts no other program, and so has no exit test.
   #if !os(iOS)
     /// The two places in which `end` keeps a statement, by their names there.

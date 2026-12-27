@@ -11,7 +11,7 @@ import Testing
     let clock = SuspendingClock()
     var tries: Int32 = 0
     while tries < 1000,
-      wait.pausesBeforeNextTry(
+      wait.pauseBeforeNextTry(
         afterTries: tries,
         pausing: { pause in
           let end = clock.now + pause * 10
@@ -35,8 +35,8 @@ import Testing
       while clock.now < end {}
     }
     var tries: Int32 = 0
-    while tries < 1000, wait.pausesBeforeNextTry(afterTries: tries, pausing: spin) { tries += 1 }
-    #expect(wait.pausesBeforeNextTry(afterTries: 0, pausing: spin), "a new wait ended at once")
+    while tries < 1000, wait.pauseBeforeNextTry(afterTries: tries, pausing: spin) { tries += 1 }
+    #expect(wait.pauseBeforeNextTry(afterTries: 0, pausing: spin), "a new wait ended at once")
   }
 
   @Test func aWaitWhosePausesRanOnTimeGoesOnPastTheCountSQLiteWouldHaveEndedAt() {
