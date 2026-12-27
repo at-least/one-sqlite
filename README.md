@@ -347,6 +347,33 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   connection apart, and two reads may run on two connections.
 
 The file is an ordinary SQLite file: the `sqlite3` program and other libraries read it while it is open here.
+**But `sqlite3`, also as `sqlite3 -readonly`, deletes the log of a database whose file is empty**, and with it the rows that
+the log alone has. It does so while a program has that database open, and where the path is a link to such a file. Without
+`-readonly` it does the same where no file is at the path, and makes an empty one there. So a person and a script look at the
+file first, by this function of the shell:
+
+```sh
+readDatabase() {
+  # wc says how many bytes the file has. SQLite takes one byte for none
+  if test -f "$1" && test $(wc -c < "$1") -gt 1; then
+    sqlite3 -readonly "$@"
+  else
+    echo "$1 was not opened: it is empty, is no file, or cannot be read. Look whether the path is right. If it is, end no program that has the database open, open it with nothing, and take the steps of https://github.com/at-least/one-sqlite#a-log-without-its-database where $1-wal has bytes, else those of https://github.com/at-least/one-sqlite#an-empty-file-without-a-log" >&2
+    return 1
+  fi
+}
+
+readDatabase app.db "SELECT count(*) FROM sqlite_schema"
+```
+
+- Where the file is empty or not there it opens nothing, leaves each file as it is, says so on the standard error, and returns
+  1. Where the path is a link, the log stands beside the file that the link leads to.
+- A moment is left between the look and the open: a file that is emptied right then still costs the log.
+- Of a file with bytes `sqlite3 -readonly` changes neither the file nor its log. Where no program has the database open it
+  leaves a `-shm` file, and an empty `-wal` where there was none. `sqlite3` without `-readonly` copies the log into the file
+  as it ends, where it is the last to have the database open, and deletes the log.
+- It does not see that a log is another database's: it then reads what that log says as this one's, with no error.
+- `file:app.db?immutable=1` as the path changes no file that is there, but reads no log: it gives older rows with no error.
 
 ## Tell a first start from a lost database
 
@@ -3277,6 +3304,9 @@ more, by which it has the `.recover` of "Read the rows out of a damaged file" ab
 ```sh
 swift run -c release --package-path .build/checkouts/one-sqlite sqlite3 -readonly app.db "EXPLAIN QUERY PLAN SELECT …"
 ```
+
+It opens the database, so look first that the file is there and not empty, as at the end of "Use" above: beside an empty one
+`sqlite3 -readonly` deletes the log.
 
 The path is the one SwiftPM checks the package out to, so the program is of the release the caller is pinned to. It is
 built when first asked for, and is no part of a program that uses the package. Run it as the user the program runs as:
