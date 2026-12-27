@@ -177,6 +177,48 @@ import Testing
     }
   }
 
+  enum Lost: CaseIterable { case theFileIsEmptied, theLogIsDeleted }
+
+  /// As where a read meets damage then. What the log holds can be nowhere else, as in the emptied file, so the writes that follow keep it.
+  @Test(arguments: Lost.allCases)
+  func aFileThatIsLostOnceTheLogIsCopiedKeepsItFromBeingCutAndFromBeginningAnew(_ lost: Lost)
+    async throws
+  {
+    try await withScratch { folder in
+      let (db, path) = try await Self.database(folder)
+      let other = try unsafe otherConnection(
+        path, flags: SQLITE_OPEN_READWRITE, running: "BEGIN; SELECT count(*) FROM \"n\"")
+      let there = Self.atThePath(path)
+      let log = try #require(there[1])
+      // by another name of the log, which stays once its own is gone
+      try FileManager.default.linkItem(atPath: path + "-wal", toPath: path + "-kept")
+      func itsLog() throws -> Data {
+        try #require(FileManager.default.contents(atPath: path + "-kept"))
+      }
+      let emptying = try await callWaitingForALock { try await db.emptyWriteAheadLog() }
+      #expect(Self.atThePath(path)[0] != there[0], "pages of the log are in the file")
+      let found: SQLiteLostFile
+      switch lost {
+      case .theFileIsEmptied:
+        try #require(unsafe truncate(path, 0) == 0)
+        found = SQLiteLostFile(path: path, loss: .emptied)
+      case .theLogIsDeleted:
+        try FileManager.default.removeItem(atPath: path + "-wal")
+        found = SQLiteLostFile(path: path + "-wal", loss: .missing)
+      }
+      await #expect(throws: SQLiteError.filesAreLost([found], log: path + "-wal")) {
+        try await emptying.value
+      }
+      #expect(try itsLog() == log)
+      unsafe sqlite3_close_v2(other)
+      try await db.write { tx in try tx.execute("INSERT INTO \"n\" (\"body\") VALUES ('later')") }
+      let after = try itsLog()
+      #expect(after.count > log.count)
+      #expect(after.prefix(log.count) == log)
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
   @Test func readsUnderWayOfWhichNoneFailsAreWaitedForAndTheLogIsEmptied() async throws {
     try await withScratch { folder in
       try await withHolds { holds in

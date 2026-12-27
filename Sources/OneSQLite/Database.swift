@@ -471,7 +471,8 @@ public final class SQLiteDatabase: Sendable {
   /// met first and the step `emptyWriteAheadLog`. It looks for both as its turn has come, at each try of its waits, which end by it, right
   /// before SQLite copies, and right before it cuts the log. So only this is left:
   /// - a file that is lost, or damage that is met, once SQLite has begun to copy: pages of the log are in the file then, and the log is not
-  ///   cut, as the words say;
+  ///   cut. The words of the damage say so. Those of the lost file say only that the log was not emptied, as the steps go by what is at the
+  ///   paths when a person looks, and by no copy into the file. No write begins the log anew while a file is lost;
   /// - the same after the last look, in the microseconds of the cut itself;
   /// - a read that begins once the whole log is copied reads the file alone, and is not waited for: the damage that it meets can come after
   ///   the cut;
