@@ -947,8 +947,12 @@ private func notADatabase(_ file: String) -> String {
       case .cannotOpen(link, log, let failure) where failure.isNotADatabase && !holding.isEmpty:
         break
       default:
+        let wanted =
+          holding.isEmpty
+          ? "SQLiteError.emptyFile(path: \(link), log: \(log))"
+          : "SQLiteError.cannotOpen(path: \(link), log: \(log), failure) with failure.isNotADatabase"
         Issue.record(
-          "a link to a file that holds \(holding.debugDescription) threw \(refused.map { "\($0)" } ?? "no SQLiteError"), with other values than the link and \(log)"
+          "SQLiteDatabase(path: \(link), file: .mustExist) of a link to a file that holds \(holding.debugDescription) threw \(refused.map { "\($0)" } ?? "no SQLiteError"), want \(wanted)"
         )
       }
       #expect(!FileManager.default.fileExists(atPath: log))
