@@ -34,7 +34,7 @@ import Testing
     return made
   }
 
-  private func refusal(ofTheOpenOf path: String, _ file: SQLiteFile = .mustExist) throws
+  private func refusal(ofTheOpenOf path: String, as file: SQLiteFile = .mustExist) throws
     -> (error: SQLiteError, failure: SQLiteFailure)
   {
     let refused = try #require(throws: SQLiteError.self) {
@@ -66,7 +66,7 @@ import Testing
         #expect(try await rows(ofDatabaseAt: made.path) == [7])
         return
       }
-      let (refused, failure) = try refusal(ofTheOpenOf: made.path, file)
+      let (refused, failure) = try refusal(ofTheOpenOf: made.path, as: file)
       #expect(
         refused.description
           == "cannot open `\(made.path)`: this process may read the database and can write nothing to it. No row was changed, in the database's own file or in its log. Do not delete the -wal for this, as it can have rows that are in no other file: this process may read `\(made.path)\(end)` and not write it (Permission denied): it belongs to the user \(ownUser()) and has the permissions 0444, and this process runs as the user \(ownUser()): give this process the right to write it"
@@ -142,7 +142,7 @@ import Testing
       if permissionsBind(
         orSayNotHeld: "the refusal for a database that may not be read, opened as .\(file)")
       {
-        let (refused, failure) = try refusal(ofTheOpenOf: made.path, file)
+        let (refused, failure) = try refusal(ofTheOpenOf: made.path, as: file)
         #expect(
           refused.description
             == "SQLite cannot open `\(made.path)` (14): unable to open database file: this process may not read `\(made.path)` (Permission denied): it belongs to the user \(ownUser()) and has the permissions 00, and this process runs as the user \(ownUser()): give this process the right to read and write it"
@@ -223,7 +223,7 @@ import Testing
       try what.befall(made.path + end)
       let before = (names: try made.names(), file: made.bytes(""))
       for file in [SQLiteFile.mustExist, .madeIfMissing] {
-        let (refused, failure) = try refusal(ofTheOpenOf: made.path, file)
+        let (refused, failure) = try refusal(ofTheOpenOf: made.path, as: file)
         #expect(
           refused.description
             == "SQLite cannot open `\(made.path)` (14): unable to open database file: SQLite has the database's own file open, and could not open or make a file beside it. Put no other file at the path, and delete none beside it: the -wal can have rows that are in no other file, and the -journal what a database that is not in WAL needs to be whole again. What hinders it: \(what.words(of: made.path + end))"
@@ -250,7 +250,7 @@ import Testing
       let path = try realPath(folder) + "/app.db"
       try what.befall(path + end)
       for file in [SQLiteFile.mustBeNew, .madeIfMissing] {
-        let (refused, failure) = try refusal(ofTheOpenOf: path, file)
+        let (refused, failure) = try refusal(ofTheOpenOf: path, as: file)
         #expect(
           refused.description
             == "SQLite cannot open `\(path)` (14): unable to open database file: no file is at the path, and none was made, as SQLite could then not open or make a file beside it. Put no file at the path, and delete none beside it: the -wal can have rows that are in no other file, and the -journal what a database that is not in WAL needs to be whole again. What hinders it: \(what.words(of: path + end))"
