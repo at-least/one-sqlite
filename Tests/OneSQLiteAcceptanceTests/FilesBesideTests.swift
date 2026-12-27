@@ -163,7 +163,7 @@ func ownUser() -> String {
   }
 
   enum NoFile: String, CaseIterable, CustomTestStringConvertible {
-    case folder, pipe, socket
+    case folder, pipe, socket, link
     var testDescription: String { rawValue }
 
     func befall(_ path: String) throws {
@@ -172,7 +172,16 @@ func ownUser() -> String {
         try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false)
       case .pipe: try #require(unsafe mkfifo(path, 0o600) == 0)
       case .socket: try Self.makeSocket(at: path)
+      case .link:
+        try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: "nowhere")
       }
+    }
+
+    /// What the open says of `file`.
+    func words(of file: String) -> String {
+      self == .link
+        ? "a link is at `\(file)`, and SQLite follows none there: the file itself has to be at that path"
+        : "a \(self) is at `\(file)`, where SQLite has a file: move the \(self) to another place"
     }
 
     /// By a short link to its folder: the system takes some 100 bytes of a socket's path, and a scratch folder's can be longer.
@@ -208,7 +217,8 @@ func ownUser() -> String {
   }
 
   /// SQLite takes a folder at `-shm` for a file that may only be read, and a pipe at `-wal` for an empty log, which the last close
-  /// deleted. Of a folder at `-journal` it says "disk I/O error" alone, and its open of a pipe there waits for another program.
+  /// deleted. Of a folder at `-journal` it says "disk I/O error" alone, and its open of a pipe there waits for another program. Of a
+  /// link at `-shm` it says so once it has made a log, and one at `-journal` that leads nowhere it takes for nothing.
   @Test(
     .timeLimit(.minutes(testLimitInMinutes)), arguments: NoFile.allCases,
     ["-wal", "-shm", "-journal"])
@@ -223,7 +233,7 @@ func ownUser() -> String {
         let (refused, failure) = try refusal(ofTheOpenOf: made.path, file)
         #expect(
           refused.description
-            == "SQLite cannot open `\(made.path)` (14): unable to open database file: SQLite has the database's own file open, and could not open or make a file beside it. Put no other file at the path, and delete none beside it: the -wal can have rows that are in no other file, and the -journal what a database that is not in WAL needs to be whole again. What hinders it: a \(what) is at `\(made.path)\(end)`, where SQLite has a file: move the \(what) to another place"
+            == "SQLite cannot open `\(made.path)` (14): unable to open database file: SQLite has the database's own file open, and could not open or make a file beside it. Put no other file at the path, and delete none beside it: the -wal can have rows that are in no other file, and the -journal what a database that is not in WAL needs to be whole again. What hinders it: \(what.words(of: made.path + end))"
         )
         #expect(failure.code == 14)
         #expect(trouble(of: refused) == .notOpened)
@@ -250,7 +260,7 @@ func ownUser() -> String {
         let (refused, failure) = try refusal(ofTheOpenOf: path, file)
         #expect(
           refused.description
-            == "SQLite cannot open `\(path)` (14): unable to open database file: no file is at the path, and none was made, as SQLite could then not open or make a file beside it. Put no file at the path, and delete none beside it: the -wal can have rows that are in no other file, and the -journal what a database that is not in WAL needs to be whole again. What hinders it: a \(what) is at `\(path)\(end)`, where SQLite has a file: move the \(what) to another place"
+            == "SQLite cannot open `\(path)` (14): unable to open database file: no file is at the path, and none was made, as SQLite could then not open or make a file beside it. Put no file at the path, and delete none beside it: the -wal can have rows that are in no other file, and the -journal what a database that is not in WAL needs to be whole again. What hinders it: \(what.words(of: path + end))"
         )
         #expect(failure.code == 14)
         #expect(

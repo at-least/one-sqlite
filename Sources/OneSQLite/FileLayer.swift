@@ -117,9 +117,7 @@ package enum FileLayer {
       let isRightNeeded =
         holding == .databaseNotInWAL
         || !isInWAL && (suffix == "-shm" || found.st_size == 0)
-      let isAsked =
-        found.st_mode & S_IFMT == S_IFLNK ? !isInWAL : isRightNeeded || whatIsNoFile(found) != nil
-      return isAsked ? hindrance(at: file, found: found) : nil
+      return isRightNeeded || whatIsNoFile(found) != nil ? hindrance(at: file, found: found) : nil
     }
     return hindered.isEmpty ? nil : hindered.joined(separator: "; ")
   }
