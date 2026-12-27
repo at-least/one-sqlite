@@ -40,8 +40,7 @@ let package = Package(
   platforms: [.macOS("15.0"), .iOS("26.0")],
   products: [
     .library(name: "OneSQLite", targets: ["OneSQLite"]),
-    // for the tests of a program that uses the package: what its database's files hold, a call that waits for a
-    // lock, an open whose log is lost meanwhile, the statements that ran, their plans and their steps
+    // for the tests of a program that uses the package
     .library(name: "OneSQLiteTesting", targets: ["OneSQLiteTesting"]),
   ],
   targets: [
