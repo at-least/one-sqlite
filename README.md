@@ -873,8 +873,12 @@ task that is not cancelled, which returns once every write called before it has 
 It waits for no read. To cancel stops no read whose body has begun, and no copy that a reader has: `stopWork()` awaits their
 tasks to the end, and the stop time below counts them. None of the tasks that it cancels calls `stopWork()` itself, also not
 the one whose read or write has met the damage: it would wait for its own end. That one gives its error to a task apart, the
-one that also hears of the SIGTERM, which calls `stopWork()` and then does the rest. The time that all this takes comes off
-`within`.
+one that also hears of the SIGTERM, which calls `stopWork()` and then does the rest. **At the SIGTERM that one first cancels the
+task that calls `saveIfAFileIsLost`, which is a third one, and awaits it once `stopWork()` has returned**, not inside of it, as
+that task can be in its own call of `stopWork()`. Left alone it begins its copy only once the reads have ended, so that the two
+add up, and the stop time below counts the longer of them alone. Cancelled before its copy has begun it writes none, and says so
+to the person: the one that `end` writes stands in its place. A copy that has begun goes on to its end. The time that all this
+takes comes off `within`.
 
 - `whoseCopyCanLackRows` is true in the first of the three cases, and once `aCopyCanLackRows(after:)`, which stands before
   `end` below, was true of an answer of `db.lostFiles()`. It is true of one that says of the database's own file that it
@@ -945,7 +949,8 @@ one that also hears of the SIGTERM, which calls `stopWork()` and then does the r
   page of the file is gone, a line of `-last.sql` that begins with `-- no transaction could begin` says how many were not
   asked, and a message says "Not all rows were given", with the reason.
 - **The stop time of the unit is the sum of these**, in seconds, each as long as it can last:
-  - What the two questions take that the program asks before `db.close()`, as said above.
+  - What the two questions take that the program asks before `db.close()`, as said above, and once the `busyTimeout` more, as
+    their `db.read` can wait for the lock of a program that reads the log anew after another one was killed.
   - What `stopWork()` waits for, as what has begun runs to its end. The connection that writes and the readers work side by
     side, so **take the longer of these two, and not both**:
     - *The connection that writes*: the longest of the calls that the program makes there. A `write` counts as long as it
@@ -963,9 +968,9 @@ one that also hears of the SIGTERM, which calls `stopWork()` and then does the r
   - What a copy lasts, for the one that `end` writes.
   - Ten, for the messages of `end` and for `askEachReader`.
 
-  So it is 140 seconds at the least for a program with a `busyTimeout` of 10 whose two questions take 4, whose longest write
+  So it is 150 seconds at the least for a program with a `busyTimeout` of 10 whose two questions take 4, whose longest write
   lasts 2 and longest read 3, which calls no `vacuum()` and no `emptyWriteAheadLog()`, whose copy lasts 5, and which reads
-  all of `rows` in 1: 4, then 5 + 50 for the copy, as that is more than the 2 and the 3, then 10, 2, 40 + 4, 10, 5 and 10. A
+  all of `rows` in 1: 4 + 10, then 5 + 50 for the copy, as that is more than the 2 and the 3, then 10, 2, 40 + 4, 10, 5 and 10. A
   database that was opened with a shorter `busyTimeout` needs less.
 - `into` has two folders at least, on two disks, each there and writable: where the first cannot be written, as nobody may
   have seen before, or its disk is full, the next one is taken. Give a folder that was made inside the disk, and never the one
