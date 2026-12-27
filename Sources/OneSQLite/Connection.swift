@@ -1943,8 +1943,8 @@ struct ReadLimit: Sendable {
   /// While the log is emptied it asks each time that it gets one or finds it taken: before the copy, right before the cut, and at each try of a
   /// wait. So damage that a read has met, and a file that is lost, stop it at the next of them. In every other call it copies no log of a
   /// database that has met damage, as it does by itself after a commit, and lets none begin anew: the writes that follow go behind what the log
-  /// has. Nor does one begin anew where a file is lost: it is in the file whole by then, and that file can be the one that is gone or emptied.
-  /// SQLite takes the answer for another connection's lock then, and the write goes on.
+  /// has. Nor does one begin anew where a file is lost, or the system does not say whether one is: the log is in the file whole by then, and that
+  /// file can be the one that is gone or emptied. SQLite takes the answer for another connection's lock then, and the write goes on.
   fileprivate func answer(toItsRequestFor lock: csqlite_lock_of_the_log) -> Int32 {
     if isEmptyingTheLog {
       if refusalToEmptyTheLog == nil {
@@ -1955,7 +1955,7 @@ struct ReadLimit: Sendable {
     }
     switch lock {
     case csqlite_lock_to_copy: return damage?.extendedCode == nil ? SQLITE_OK : SQLITE_BUSY
-    // asked for once the whole log is in the file, and so not at each write
+    // asked for by the first write after the whole log was copied into the file, so the look at the files is not made at each write
     case csqlite_lock_to_begin_anew: return whyItStaysOpen() == nil ? SQLITE_OK : SQLITE_BUSY
     default: return SQLITE_OK
     }

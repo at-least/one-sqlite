@@ -665,6 +665,10 @@ func saveIfAFileIsLost(
   not ask first whether they are lost still: a later answer can be empty, as is said below. It does not end itself: a
   supervisor would start it again, and it would open what is at the path now. What it does where it is told to end all the
   same stands below.
+- **The log only grows while `db.lostFiles()` gives a file, or throws**: no write begins it anew over what it has, as that was
+  copied into a file that can be the one that is gone. Once the log has 1000 pages each write lasts longer too, as SQLite then
+  copies it at each commit and waits for the disk. So a program that runs on for long with a lost file needs room for its
+  log. Once the files are found again the log begins anew as before.
 - `db.lostFiles()` throws where the system does not answer how long the database's file is that the program has open. That
   does not say that no file is lost: the loop catches the error, tells a person once, runs on, and asks again a second later.
 - **Three files that are told as `.missing` can stand at their paths unharmed**: the program may not search their folder any

@@ -1624,24 +1624,49 @@ private let refusedForTheLog = everyKind.flatMap { file in
     }
   }
 
+  /// The row 1, and as much more as makes SQLite copy the log into the file by itself where a write changes it.
+  private func databaseWithMuch(_ folder: URL) async throws -> String {
+    let path = try newPath(folder)
+    let making = try SQLiteDatabase(path: path, file: .mustBeNew)
+    try await making.write { tx in
+      try tx.execute("CREATE TABLE \"t\" (\"x\" INTEGER NOT NULL) STRICT")
+      try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)")
+      try tx.execute("CREATE TABLE \"later\" (\"x\" INTEGER NOT NULL) STRICT")
+      try tx.execute("CREATE TABLE \"much\" (\"b\" BLOB NOT NULL) STRICT")
+      try tx.execute("INSERT INTO \"much\" VALUES (zeroblob(\(Self.bytesOfALongLog)))")
+    }
+    try await making.closeWithEveryFileThere()
+    return path
+  }
+
+  private struct Found: Equatable {
+    let integrity: [String]
+    let later: [Int64]
+    let t: [Int64]
+  }
+
+  /// What a new open finds in the database of `databaseWithMuch(_:)`.
+  private func found(at path: String) async throws -> Found {
+    let db = try SQLiteDatabase(path: path, file: .mustExist)
+    let integrity: [String] = try await db.write { tx in
+      try tx.rows("PRAGMA integrity_check").map { try $0["integrity_check"] }
+    }
+    let later: [Int64] = try await db.read { tx in
+      try tx.values("SELECT \"x\" FROM \"later\" ORDER BY \"x\"")
+    }
+    try await db.closeWithEveryFileThere()
+    return Found(integrity: integrity, later: later, t: try await rows(ofDatabaseAt: path))
+  }
+
   /// A program goes on with its file though that was renamed: it writes the row 2 and so much more that SQLite copies the log into the file by
-  /// itself, and writes to another table. Copied back before the program was ended, the file shares the
-  /// log with the one the program writes to, and lacks what was copied into that: a sound database without the row 2.
+  /// itself, and writes to another table. Copied back before the program was ended, the file shares the log with the one that the program
+  /// writes to, and lacks what was copied into that. The log has it still, as none begins anew while a file is lost.
   @Test(arguments: [true, false])
-  func theVeryFileCopiedBackHasEveryRowOnlyWhereTheProgramThatHadItOpenWasEndedFirst(
+  func theVeryFileCopiedBackHasEveryRowAlsoWhereAProgramOfThisPackageStillHadItOpen(
     _ endsTheProgramFirst: Bool
   ) async throws {
     try await withScratch { folder in
-      let path = try newPath(folder)
-      let making = try SQLiteDatabase(path: path, file: .mustBeNew)
-      try await making.write { tx in
-        try tx.execute("CREATE TABLE \"t\" (\"x\" INTEGER NOT NULL) STRICT")
-        try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)")
-        try tx.execute("CREATE TABLE \"later\" (\"x\" INTEGER NOT NULL) STRICT")
-        try tx.execute("CREATE TABLE \"much\" (\"b\" BLOB NOT NULL) STRICT")
-        try tx.execute("INSERT INTO \"much\" VALUES (zeroblob(\(Self.bytesOfALongLog)))")
-      }
-      try await making.closeWithEveryFileThere()
+      let path = try await databaseWithMuch(folder)
       let program = try SQLiteDatabase(path: path, file: .mustExist)
       try await program.write { tx in try tx.execute("INSERT INTO \"later\" (\"x\") VALUES (1)") }
       let renamed = folder.appending(path: "renamed.db").path
@@ -1660,21 +1685,37 @@ private let refusedForTheLog = everyKind.flatMap { file in
       try await program.write { tx in try tx.execute("INSERT INTO \"later\" (\"x\") VALUES (2)") }
       await program.closeGivingUpLostFiles()
       if endsTheProgramFirst { try copyItBack() }
-
-      let db = try SQLiteDatabase(path: path, file: .mustExist)
-      let integrity: [String] = try await db.write { tx in
-        try tx.rows("PRAGMA integrity_check").map { try $0["integrity_check"] }
-      }
-      #expect(integrity == ["ok"])
-      let later: [Int64] = try await db.read { tx in
-        try tx.values("SELECT \"x\" FROM \"later\" ORDER BY \"x\"")
-      }
-      #expect(later == [1, 2])
-      try await db.closeWithEveryFileThere()
-      #expect(
-        try await rows(ofDatabaseAt: path) == (endsTheProgramFirst ? [1, 2] : [1]))
+      #expect(try await found(at: path) == Found(integrity: ["ok"], later: [1, 2], t: [1, 2]))
     }
   }
+
+  // iOS starts no other program.
+  #if !os(iOS)
+    /// The same by SQLite alone, whose log begins anew at the write after its copy: a sound database without the row 2. So the steps have
+    /// each program ended before a file is put back.
+    @Test(arguments: [true, false])
+    func theVeryFileCopiedBackLacksARowWhereAProgramOfSQLiteAloneStillHadItOpen(
+      _ endsTheProgramFirst: Bool
+    ) async throws {
+      try await withScratch { folder in
+        let path = try await databaseWithMuch(folder)
+        let name = URL(filePath: path).lastPathComponent
+        let copyItBack = "cp renamed.db \(name)"
+        let ran = try await shell(
+          """
+          sqlite3 \(name) 'INSERT INTO "later" ("x") VALUES (1)' \
+            '.shell mv \(name) renamed.db' '.shell \(endsTheProgramFirst ? "true" : copyItBack)' \
+            'BEGIN; INSERT INTO "t" ("x") VALUES (2); UPDATE "much" SET "b" = randomblob(\(Self.bytesOfALongLog)); COMMIT' \
+            'INSERT INTO "later" ("x") VALUES (2)'
+          \(endsTheProgramFirst ? copyItBack : "true")
+          """, in: URL(filePath: path).deletingLastPathComponent())
+        #expect(ran == "")
+        #expect(
+          try await found(at: path)
+            == Found(integrity: ["ok"], later: [1, 2], t: endsTheProgramFirst ? [1, 2] : [1]))
+      }
+    }
+  #endif
 
   /// A database whose row 1 is in its file and whose row 2 is in its log alone, with the program that has it open.
   private func programWithARowInTheLog(_ folder: URL) async throws -> (SQLiteDatabase, path: String)

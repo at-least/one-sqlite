@@ -219,6 +219,73 @@ import Testing
     }
   }
 
+  enum Unseen: CaseIterable { case theirFolderIsShut, theSystemDoesNotAnswer }
+
+  /// Nothing is lost here, and the database cannot know it. Its writes go through all the while.
+  @Test(arguments: Unseen.allCases)
+  func theLogGrowsWhileItsFilesCannotBeSeenAndBeginsAnewOnceTheyAreFound(_ unseen: Unseen)
+    async throws
+  {
+    try await withScratch { folder in
+      if unseen == .theirFolderIsShut, geteuid() == 0 {
+        print("skipped: this test runs as root, which may search every folder")
+        return
+      }
+      let home = folder.appending(path: "home")
+      try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+      let (db, path) = try await Self.database(home)
+      let copying = try unsafe otherConnection(
+        path, flags: SQLITE_OPEN_READWRITE, running: "SELECT count(*) FROM \"n\"")
+      defer { unsafe sqlite3_close_v2(copying) }
+      // open all the while, as no path leads to it from a shut folder
+      let file = try FileHandle(forReadingFrom: URL(filePath: path + "-wal"))
+      defer { try? file.close() }
+      /// The log, all of it in the file of the database by then.
+      func logOnceItIsCopied() throws -> Data {
+        try #require(
+          unsafe sqlite3_exec(copying, "PRAGMA wal_checkpoint(PASSIVE)", nil, nil, nil) == SQLITE_OK
+        )
+        return try logNow()
+      }
+      func logNow() throws -> Data {
+        try file.seek(toOffset: 0)
+        return try #require(try file.readToEnd())
+      }
+      func writes(_ word: String) async throws {
+        try await db.write { tx in try tx.execute("INSERT INTO \"n\" (\"body\") VALUES (\(word))") }
+      }
+      func theLogGrowsTwice() async throws {
+        for word in ["first", "second"] {
+          let before = try logOnceItIsCopied()
+          try await writes(word)
+          let after = try logNow()
+          #expect(after.count > before.count)
+          #expect(after.prefix(before.count) == before)
+        }
+      }
+      switch unseen {
+      case .theirFolderIsShut:
+        try #require(unsafe chmod(home.path, 0) == 0)
+        // withScratch cannot delete it shut
+        defer { #expect(unsafe chmod(home.path, 0o700) == 0) }
+        try await theLogGrowsTwice()
+      case .theSystemDoesNotAnswer:
+        try await refusingTheLookForLostFiles(on: db) { try await theLogGrowsTwice() }
+      }
+      #expect(try await db.lostFiles() == [])
+      let before = try logOnceItIsCopied()
+      try await writes("third")
+      let after = try logNow()
+      #expect(after.count == before.count, "it is written over from its start, and not cut")
+      #expect(after.prefix(32) != before.prefix(32), "the header of a log that began anew")
+      let words: [String] = try await db.read { tx in
+        try tx.values("SELECT \"body\" FROM \"n\" ORDER BY \"id\" DESC LIMIT 4")
+      }
+      #expect(words == ["third", "second", "first", "last"])
+      try await db.closeWithEveryFileThere()
+    }
+  }
+
   @Test func readsUnderWayOfWhichNoneFailsAreWaitedForAndTheLogIsEmptied() async throws {
     try await withScratch { folder in
       try await withHolds { holds in

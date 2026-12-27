@@ -472,11 +472,17 @@ public final class SQLiteDatabase: Sendable {
   /// before SQLite copies, and right before it cuts the log. So only this is left:
   /// - a file that is lost, or damage that is met, once SQLite has begun to copy: pages of the log are in the file then, and the log is not
   ///   cut. The words of the damage say so. Those of the lost file say only that the log was not emptied, as the steps go by what is at the
-  ///   paths when a person looks, and by no copy into the file. No write begins the log anew while a file is lost;
+  ///   paths when a person looks, and by no copy into the file;
   /// - the same after the last look, in the microseconds of the cut itself;
   /// - a read that begins once the whole log is copied reads the file alone, and is not waited for: the damage that it meets can come after
   ///   the cut;
   /// - damage that nothing has read, and damage that another program alone has met, is not known here.
+  ///
+  /// **While `lostFiles()` names a file, or throws, no write begins the log anew.** By itself one does, over the first pages of the log, once
+  /// SQLite has copied the whole log into the file, and that file can be the one that is gone or emptied. So the log grows with each write.
+  /// SQLite goes on copying it into the file that it has open: once the log has 1000 pages, at each commit, which then lasts longer by that
+  /// copy and its syncs. Once the files are found again, as after a folder was shut for a while, the log begins anew as before. A file that
+  /// was emptied and has bytes again by such a copy is not named any more, and holds up nothing.
   ///
   /// **A call has met a damaged file** where SQLite came upon one in a read, a write, a `writeCopy(to:)` or any other call on this database,
   /// also where the body caught the error: that the file is malformed (11), is no database (26), or lacks a page of the log or of a copy
