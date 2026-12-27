@@ -617,21 +617,87 @@ they have its rows read:
 import Foundation
 import OneSQLite
 
-/// Called until it returns true, each time a second after the last call has returned, and never twice at once: a file is
-/// lost then, and a person was told. `whoseCopyCanLackRows`: whether `aCopyCanLackRows(after:)` below was true of an earlier
-/// answer, as of one in a write.
-func saveIfAFileIsLost(
-  from db: SQLiteDatabase, whoseCopyCanLackRows canLackRows: Bool, into folder: String
-) async throws -> Bool {
-  let lost = try await db.lostFiles()
+/// Whether a copy can lack rows for good, with no error, once `db.lostFiles()` or `tx.lostFiles()` gave this answer. `LossesSeen` asks
+/// it of each one, as a later answer may not show it any more.
+func aCopyCanLackRows(after lost: [SQLiteLostFile]) -> Bool {
   if lost.isEmpty { return false }
+  let log = lost.first { $0.path.hasSuffix("-wal") }
+  let index = lost.first { $0.path.hasSuffix("-shm") }
+  let file = lost.first { !$0.path.hasSuffix("-wal") && !$0.path.hasSuffix("-shm") }
+  // not named: it is at its path, where a program that opens it without its log or by another -shm file can write over its rows.
+  // Replaced: a program that looked at the other one can have marked the log as written into the file, which was that one
+  if file?.loss != .missing { return true }
+  // a program made these as it opened the path, and there was a file then
+  if log?.loss == .replaced || index?.loss == .replaced { return true }
+  // by another -shm file a program can have written over rows in the log, while there was a file
+  return index != nil && log == nil
+}
+
+/// What a program remembers of the losses that befell the files of one database. Made as the database is opened, and given to
+/// `saveIfAFileIsLost` and to `end`. The program notes here itself what they cannot ask later, before the task that was given it ends:
+/// the files that a call gave, as a later answer can name none, and a line of a check of its own that says that the file is damaged.
+/// Once `saveIfAFileIsLost` has returned true the program calls `look(at:)` itself, each second, for as long as it runs.
+actor LossesSeen {
+  /// Each once, in the order in which they came: 35 at most, as the database's file has three losses, and the log and the `-shm` file
+  /// two each.
+  private var answers: [[SQLiteLostFile]] = []
+  /// The words of the first.
+  private var damage: String?
+
+  var isNone: Bool { answers.isEmpty && damage == nil }
+  var canACopyLackRows: Bool {
+    damage != nil || answers.contains { aCopyCanLackRows(after: $0) }
+  }
+  var words: String {
+    ([damage].compactMap { $0 } + answers.map { "\($0)" }).joined(separator: ", and ")
+  }
+
+  func note(_ lost: [SQLiteLostFile]) {
+    if !lost.isEmpty, !answers.contains(lost) { answers.append(lost) }
+  }
+  func noteDamage(_ words: String) { if damage == nil { damage = words } }
+
+  /// Notes which files are lost by now, and gives them, and notes whether a call has met a damaged file, also where the first throws.
+  func look(at db: SQLiteDatabase) async throws -> [SQLiteLostFile] {
+    defer { if let error = db.damageMet { noteDamage("\(error)") } }
+    let lost = try await db.lostFiles()
+    note(lost)
+    return lost
+  }
+}
+
+/// Called until it returns true, each time a second after the last call has returned, and never twice at once. A file is lost
+/// or damaged then, the work has stopped, and a person was told, with a copy written where that costs no row.
+func saveIfAFileIsLost(
+  from db: SQLiteDatabase, remembering seen: LossesSeen, into folder: String
+) async throws -> Bool {
+  // no look where damage or a loss is known, as a look waits for a reader, and the work goes on meanwhile
+  if db.damageMet == nil, await seen.isNone {
+    _ = try await seen.look(at: db)
+    if await seen.isNone { return false }
+  }
   // the program's own: it takes no more work, also no reads, and this returns when none is under way
   await stopWork()
-  // a copy lets go of rows in the memory first, and can lack them then, with no error
-  if canLackRows || aCopyCanLackRows(after: lost) {
+  let steps =
+    "take the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database"
+  // asked after that wait, as what was under way can have met damage or a loss, and the files can have changed meanwhile
+  var why: String?
+  do {
+    let lost = try await seen.look(at: db)
+    // a copy lets go of rows in the memory first, and can lack them then, with no error. With none lost by now the file at the
+    // path can be the program's own, and have what another program wrote while it was elsewhere
+    let canLackRows = await seen.canACopyLackRows
+    if canLackRows || lost.isEmpty {
+      why =
+        "it could lack rows that the memory of this program alone has, and would take them out of there"
+    }
+  } catch {
+    why = "which files are lost by now could not be asked, so it could lack rows: \(error)"
+  }
+  let words = await seen.words
+  if let why {
     await tellAPerson(
-      "\(lost). No copy was written: it could lack rows that the memory of this program alone has, and would take them out of there. Do not end this program, and have it write no copy before a step says so: "
-        + "take the steps of \(lost[0].addressOfTheSteps)"
+      "\(words). No copy was written: \(why). Do not end this program, and have it write no copy before a step says so: \(steps)"
     )
     return true
   }
@@ -639,12 +705,11 @@ func saveIfAFileIsLost(
   do {
     try await db.writeCopy(to: copy)
     await tellAPerson(
-      "\(lost). A copy is at \(copy). It can lack rows, and another program can write after it, so do not end this one before a step says so: "
-        + "take the steps of \(lost[0].addressOfTheSteps)"
+      "\(words). A copy is at \(copy). It can lack rows, and another program can write after it, so do not end this one before a step says so: \(steps)"
     )
   } catch {
     await tellAPerson(
-      "\(lost). No copy to count on was written: \(error). Do not end this program: it alone may have the rows."
+      "\(words). No copy to count on was written: \(error). Do not end this program: it alone may have the rows."
     )
   }
   return true
@@ -653,12 +718,31 @@ func saveIfAFileIsLost(
 
 - The copy lacks what is written after the call, so the work stops first, and the reads too: each can take the place of rows
   that the memory alone has.
-- **No copy is written where `aCopyCanLackRows(after:)`, which stands before `end` below, is true**, of this answer or of an
-  earlier one, as where the log or the `-shm` file is lost and the file is at its path still. Another program can have
+- **No copy is written where a call has met a damaged file, or where `aCopyCanLackRows(after:)` is true of any answer that
+  `seen` has**, as where the log or the `-shm` file is lost and the file is at its path still. Nor is one where the look after
+  the wait names no file, as the file can have come back with what another program wrote, or where that look throws, as where
+  the call was cancelled. Another program can have
   written over rows then, which are in the memory of one connection of this one alone. `db.writeCopy(to:)` lets go of the
   memory of the connection that writes the copy before it reads, so the copy would lack such a row with no error, and the
   row be gone from the memory too. The rows are read first, by the steps below, and the copy comes after that. The program
   counts as one that has lost a file all the same: all that is said here of such a program is for it too.
+- All of this is asked once more after `stopWork()` has returned: a read that ends during that wait can have met a damaged
+  file, a write can have seen another loss, and another file can have come to the path. An answer before the wait counts on
+  beside the one after it.
+- `seen` is one `LossesSeen` for each database, which the program makes as it opens it and gives to both functions, this one
+  and `end` below. They note in it what they ask themselves. **Once this function has returned true, the program calls
+  `try await seen.look(at: db)` itself, each second**, as another file can come to the path and go again, and tells a person
+  where `await seen.words` says more than before. `seen` takes three things more, and the program notes each at once, in the
+  task that was given it, before that task ends:
+  - the files of an answer of `tx.lostFiles()` in a write, by `await seen.note(files)`, as the example at the end of this
+    section does;
+  - the files that `db.close()` gives by `.stillOpen(lostFiles:)`, and `db.emptyWriteAheadLog()` by
+    `SQLiteError.filesAreLost(let files, _)`, in the same way;
+  - a line of a check of its own that says that the file is damaged, by `await seen.noteDamage(line)`: a line of `PRAGMA
+    integrity_check` is an answer and no failure, so `db.damageMet` does not know it.
+
+  From then on this function does all that is said here at its next call, also where a later answer of `db.lostFiles()` is
+  empty. The program keeps no mark of a call that failed by a damaged file: `db.damageMet` tells that.
 - `folder` is another one than the database's, best on another disk: what took the files can take the copy too.
 - Where the call for the copy throws, a file can be at the path all the same, as said under "Use" of
   `copyIsThereAlthoughTheCallThrew`, and the words of the error say so then. The program leaves that file there and tells the
@@ -666,12 +750,9 @@ func saveIfAFileIsLost(
   said below, and does not count on the first alone.
 - The program runs on after that, and does not call `db.vacuum()`, which can write the log into a file that was cut short,
   nor `db.closeGivingUpLostFiles()`, by which what it alone has is gone. `db.close()` and `db.emptyWriteAheadLog()` look for
-  a lost file first, and do nothing where one is: the first returns `.stillOpen(lostFiles:)`, and the second throws
-  `SQLiteError.filesAreLost` (caught as `SQLiteError.filesAreLost(let files, _)`), each with the files. A program that meets
-  either by its own call does what the code above does once `lost` is not empty, with the files that it was given, and does
-  not ask first whether they are lost still: a later answer can be empty, as is said below. It does not end itself: a
-  supervisor would start it again, and it would open what is at the path now. What it does where it is told to end all the
-  same stands below.
+  a lost file first, and do nothing where one is. A program that meets one by either notes the files in `seen`, as said
+  above, and calls the function above at once, or lets its loop do it. It does not end itself: a supervisor would start it
+  again, and it would open what is at the path now. What it does where it is told to end all the same stands below.
 - **The log only grows while `db.lostFiles()` gives a file, or throws**: no write begins it anew over what it has, as that
   was copied into a file that can be the one that is gone. Once the log has 1000 pages each write lasts longer too, as
   SQLite then copies it at each commit and waits for the disk. Into a file that was emptied it copies nothing: that one
@@ -679,26 +760,26 @@ func saveIfAFileIsLost(
   runs on for long with a lost file needs room for its log. Once the files are found again the log begins anew as before.
 - `db.lostFiles()` throws where the system does not answer how long the database's file is that the program has open. That
   does not say that no file is lost: the loop catches the error, tells a person once, runs on, and asks again a second later.
+  The look after `stopWork()` is caught by the function itself, which then writes no copy and says so to the person.
 - **Three files that are told as `.missing` can stand at their paths unharmed**: the program may not search their folder any
   more, or one above it, as after a `chmod`, and the system then shows it nothing there. It has the files open, so its reads
   and writes go on. It cannot tell this from files that are gone, and so it does what the code above does, and goes by all
   that is said here of a lost file: `db.close()` returns `.stillOpen(lostFiles:)` with the three, and closes nothing. The
   person looks at the folder first, by step 1 below, before anything is moved or copied. Once they say that nothing was lost,
-  and `db.lostFiles()` gives no file any more, the program counts as one that never lost any: it works again, calls the code
-  above again each second, and ends by `db.close()`.
-- **`db.lostFiles()` does not see everything.** It stays empty where the file or its log was written over in its place, as
-  by `cp`, where the log was cut or emptied, where the file was cut and has bytes left, and where a file that was emptied
-  has bytes again, as the ordinary write of another program can copy the log into it within a tenth of a second: of one that
-  uses SQLite by itself, or has the version 0.29.0 or an earlier one of this package. So never copy a backup over the file
-  of a database that a program has open, but end every program that has it open first. And where a read, a write or
-  `writeCopy(to:)` fails with "malformed", with "not a database" or with a disk I/O error of the code 522
-  (`isOfDamagedFiles` of the error's `SQLiteFailure` is true for each of the three), let the program stop its work, tell a
-  person, and not end, as for a lost file, but write no copy: that can cost rows which its memory alone has. From then on it
-  does not call the code above any more either, which would write one, and need not ask `db.lostFiles()` by itself: an
-  answer would change nothing of what it does. The next point says what the database does by itself then. Nor does
-  `db.lostFiles()` name a loss from before the program opened the database. The open itself is refused there, with the code
-  522, where another program has pages in a log that is not the one at the path. Where that log had just been emptied, by
-  `db.emptyWriteAheadLog()` or by SQLite, there is no page to tell it by, and the open succeeds.
+  and `db.lostFiles()` gives no file any more, the program counts as one that never lost any: it works again, with a new
+  `LossesSeen` in the place of the old one, calls the code above again each second, and ends by `db.close()`.
+- **`db.lostFiles()` does not see everything.** It stays empty where the file or its log was written over in its place, as by
+  `cp`, where the log was cut or emptied, where the file was cut and has bytes left, and where a file that was emptied has
+  bytes again, as the ordinary write of another program can copy the log into it within a tenth of a second: of one that uses
+  SQLite by itself, or has the version 0.29.0 or an earlier one of this package. So never copy a backup over the file of a
+  database that a program has open, but end every program that has it open first. And where a read, a write or
+  `writeCopy(to:)` fails with "malformed", with "not a database" or with a disk I/O error of the code 522, `db.lostFiles()`
+  names no file for that, but `db.damageMet` is set from then on: the code above stops the work, tells a person and returns
+  true, as for a lost file, and writes no copy, as that can cost rows which its memory alone has. The next point says what
+  the database does by itself then. Nor does `db.lostFiles()` name a loss from before the program opened the database. The
+  open itself is refused there, with the code 522, where another program has pages in a log that is not the one at the path.
+  Where that log had just been emptied, by `db.emptyWriteAheadLog()` or by SQLite, there is no page to tell it by, and the
+  open succeeds.
 - **Once a read, a write or `writeCopy(to:)` has failed so, the database keeps its log as it is by itself**, until it is
   closed, as the log can be the last place where rows are:
   - `db.emptyWriteAheadLog()` copies nothing, cuts nothing and throws, and `db.vacuum()` rebuilds nothing and throws, each
@@ -709,15 +790,16 @@ func saveIfAFileIsLost(
     looks at what they met before it copies, at each try of a wait for another program's lock, and right before it cuts the
     log. So a program does not hold back or gather its reads around that call or around `db.close()`, and does not ask them
     what they met.
-  - The program still does the rest by itself, at the first error for which `isOfDamagedFiles` is true and whose
-    `extendedCode` is not 267, whichever call gave it, and at the answer `.stillOpenAsAFileIsDamaged` too: it stops its work,
-    its reads as well, as each can let go of rows that its memory alone has, tells a person, writes no copy at first, and does
-    not end. It calls `db.closeGivingUpLostFiles()` only once a person says that the rows are saved: that closes the database,
-    and copies and deletes nothing. A program that ends by `end` below, or that a person ends, needs no such call and no way
-    to be told that.
+  - The code above does the rest at its next call, whichever call met the damage, also one whose body caught the error or
+    whose caller had gone. Reads go on until then, and each can let go of rows that the program's memory alone has. So **a
+    program begins no new read and no new write from the moment that an error comes for which `isOfDamagedFiles` is true, or
+    the answer `.stillOpenAsAFileIsDamaged`**, and has a loop that waits for longer than a second go on at once. The program
+    does not end. It calls `db.closeGivingUpLostFiles()` only once a person says that the rows are saved: that closes the
+    database, and copies and deletes nothing. A program that ends by `end` below, or that a person ends, needs no such call
+    and no way to be told that.
   - The database does not know what another program alone has met, nor of damage that no call has come upon yet. Nor may it
     know by a line of `PRAGMA integrity_check` that says that the file is damaged, as that is an answer and no failure: a
-    program that is given such a line does what it does at such an error, and calls neither `db.emptyWriteAheadLog()` nor
+    program that is given such a line notes it in `seen`, as said above, and calls neither `db.emptyWriteAheadLog()` nor
     `db.close()`.
   - The code 267 is of a full-text index that does not fit its table. The file may be whole, so none of this is done for it:
     once the program has written the index anew, as the words of the error say, it goes on, empties the log and closes as
@@ -815,15 +897,14 @@ of a machine that shuts down. It gives what it still has first, as all of that i
 - Have it catch SIGTERM from its start on, with `signal(SIGTERM, SIG_IGN)` and a `DispatchSource.makeSignalSource`, whose handler
   in a `main.swift` is written `{ @Sendable in … }`: without that word it belongs to the main actor, and ends the program by a
   trap. A program that does not catch it is ended by the signal at once, and gives nothing.
-- Where it has met no loss and no damage, it stops its work and calls `db.close()`, and ends where that returns `.closed`.
-  Where it returns `.stillOpen(lostFiles:)` a file was lost since the last look, and it ends by `end` below, as is said here
-  of a program that lost a file: it gives those files to `aCopyCanLackRows(after:)` below, as it does with an answer of
-  `db.lostFiles()`. Where it returns `.stillOpenAsAFileIsDamaged(error)` a call has met a damaged file, and it ends by
-  `end`, as the first of the cases below. Where it returns `.stillOpenAsTheLookFailed(error)` it calls `db.close()` again,
-  and ends by `end` too where the third answer is that one still. **`.closed` does not show that no file was written over by
-  `cp`**: where no read or write has failed by that, the close writes the log into it, and rows that the memory alone had
-  are gone. A read can also give the older rows of that file with no error. So a program asks two things in one `db.read`
-  before it calls `db.close()`:
+- It stops its work first, as what was under way can still meet a loss or damage. Where `db.damageMet` is nil after that, and
+  `await seen.isNone` is true, it calls `db.close()`, and ends where that returns `.closed`. In each other case it ends by
+  `end`. Where it returns `.stillOpen(lostFiles:)` a file was lost since the last look: it notes those files in `seen`, and
+  ends by `end` below. Where it returns `.stillOpenAsAFileIsDamaged(error)` a call has met a damaged file, and it ends by
+  `end` too. Where it returns `.stillOpenAsTheLookFailed(error)` it calls `db.close()` again, and ends by `end` too where the
+  third answer is that one still. **`.closed` does not show that no file was written over by `cp`**: where no read or write
+  has failed by that, the close writes the log into it, and rows that the memory alone had are gone. A read can also give the
+  older rows of that file with no error. So a program asks two things in one `db.read` before it calls `db.close()`:
   - the highest key of each table whose highest rows it never deletes. One that is lower than the one that it noted, as is
     said of `rows` below, shows that an older file was copied over this one;
   - `SELECT "quick_check" FROM pragma_quick_check`, as rows that were written after such a copy make the highest key look
@@ -831,8 +912,9 @@ of a machine that shuts down. It gives what it still has first, as all of that i
     too.
 
   Where a key is lower, the read fails, or the check gives a line that is neither `ok` nor one of the two kinds that step 5
-  of "A file that was replaced during the open" below excuses, it does not close, but ends by `end` as after a damaged file.
-  This does not prove that nothing was copied over the file: an older copy that has the same keys shows neither.
+  of "A file that was replaced during the open" below excuses, it does not close, but notes that by
+  `await seen.noteDamage(…)`, with the line or what it found, and ends by `end`. This does not prove that nothing was copied
+  over the file: an older copy that has the same keys shows neither.
 - A SIGKILL follows, which no program can catch: systemd sends it after the unit's `TimeoutStopSec=`, by the manual
   systemd.service(5), and `systemctl show -p TimeoutStopUSec <unit>` prints how long that is. Set that time before it is
   needed. How long the reads and a copy of your database last nobody can say but by trying it there.
@@ -840,7 +922,7 @@ of a machine that shuts down. It gives what it still has first, as all of that i
   has in its memory, and the end costs those of every connection. So the program writes a copy now also where it wrote none
   before, but reads the rows first where the copy can cost some or lack some. The reads have a set time, so that the copy has
   its turn before the SIGKILL. `end` below does so in each of these cases:
-  - *A read, a write or a copy failed as by a damaged file* (`isOfDamagedFiles`), or an answer of
+  - *A call met a damaged file* (`db.damageMet`), or a check of the program's own did, or an answer of
     `db.lostFiles()` said of the database's own file that it is `.emptied`: first the rows, then the copy. Of a file that was
     written over the copy can be written with no error and lack rows that the reads gave, so both are kept.
   - *It lost a file, and has written its copy, or none as one could lack rows.* It keeps the one that it has, and writes
@@ -869,38 +951,30 @@ of a machine that shuts down. It gives what it still has first, as all of that i
 
 This is that way out. Before it is called, `stopWork()` has returned, and so has every read, and a copy that was under way.
 For that `stopWork()` cancels the tasks of the writes and reads that still wait, and awaits them: left to themselves the
-writes wait the whole `busyTimeout` for a lock of another program, one after the other, and the SIGKILL can come before
-`end` has begun. The task of a write that is cancelled ends before the write has let go of its wait for a lock, about a
-tenth of a second later, or some ten seconds where SQLite makes its own tries for the log's index, as where another program
-was stopped in the middle of a commit. No call is there for that alone: `stopWork()` calls `db.pagesWritten()` last, from a
-task that is not cancelled, which returns once every write called before it has ended, one that threw or was cancelled too.
-It waits for no read. To cancel stops no read whose body has begun, and no copy that a reader has: `stopWork()` awaits their
-tasks to the end, and the stop time below counts them. None of the tasks that it cancels calls `stopWork()` itself, also not
-the one whose read or write has met the damage: it would wait for its own end. That one gives its error to a task apart, the
-one that also hears of the SIGTERM, which calls `stopWork()` and then does the rest. **At the SIGTERM that one first cancels the
-task that calls `saveIfAFileIsLost`, which is a third one, and awaits it once `stopWork()` has returned**, not inside of it, as
-that task can be in its own call of `stopWork()`. Left alone it begins its copy only once the reads have ended, so that the two
-add up, and the stop time below counts the longer of them alone. Cancelled before its copy has begun it writes none, and says so
-to the person: the one that `end` writes stands in its place. A copy that has begun goes on to its end. The time that all this
-takes comes off `within`.
+writes wait the whole `busyTimeout` for a lock of another program, one after the other, and the SIGKILL can come before `end`
+has begun. The task of a write that is cancelled ends before the write has let go of its wait for a lock, about a tenth of a
+second later, or some ten seconds where SQLite makes its own tries for the log's index, as where another program was stopped
+in the middle of a commit. No call is there for that alone: `stopWork()` calls `db.pagesWritten()` last, from a task that is
+not cancelled, which returns once every write called before it has ended, one that threw or was cancelled too. It waits for
+no read. To cancel stops no read whose body has begun, and no copy that a reader has: `stopWork()` awaits their tasks to the
+end, and the stop time below counts them. None of the tasks that it cancels calls `stopWork()` itself, also not the one whose
+read or write has met the damage: it would wait for its own end. That one ends as after any other error, and the task that
+calls `saveIfAFileIsLost` each second stops the work. The SIGTERM is heard by a task apart, which calls `stopWork()` and then
+does the rest. **At the SIGTERM that one first cancels the task that calls `saveIfAFileIsLost`, and awaits it once
+`stopWork()` has returned**, not inside of it, as that task can be in its own call of `stopWork()`. Left alone it begins its
+copy only once the reads have ended, so that the two add up, and the stop time below counts the longer of them alone.
+Cancelled before its copy has begun it writes none, and says so to the person: the one that `end` writes stands in its place.
+A copy that has begun goes on to its end. The time that all this takes comes off `within`.
 
-- `whoseCopyCanLackRows` is true in the first of the three cases, and once `aCopyCanLackRows(after:)`, which stands before
-  `end` below, was true of an answer of `db.lostFiles()`. It is true of one that says of the database's own file that it
-  is `.emptied` or `.replaced`, of one that names the log or the `-shm` file and not the database's own, which was at its
-  path still, of one that says of the log or of the `-shm` file that it is `.replaced`, and of one that names the
-  database's own file and the `-shm` file and not the log. It stays true once it was: a file that was emptied can have
-  bytes again, and a file that was at the path, another one or the database's own, can be gone from there later, while
-  what a program did there with the rows and the log stays. So the program remembers each such failure, for which a line
-  of `askEachReader` that begins with `-- a reader failed` counts too, and gives that function each answer, of
-  `tx.lostFiles()` in a write as well, and remembers each `true`: in `saveIfAFileIsLost` too, where that asks
-  `db.lostFiles()`, and where it catches the error of the copy. What it remembers it gives to `saveIfAFileIsLost` under
-  the same name, as an answer in a write can have come first. A program for which that one has written no copy so gives
-  `true` here. That one is not called any more once it returned true, so from then on the program asks `db.lostFiles()`
-  itself, each second still, and gives the function each answer. An answer that names the file alone, the file and its
-  log, or all three, each as `.missing`, leaves it false: they went all together. Where another file came to the path and
-  went again between two looks, or the log went first and the file before the next look, no answer may tell of it, and
-  none ever tells that a program opened the file under a new name and changed it there: `saveIfAFileIsLost` then writes a
-  copy, and `end` takes the copy alone for enough, and it can lack rows. The steps below have the person ask about that.
+- `remembering` is the `seen` of the database, the one that `saveIfAFileIsLost` was given: a file that was emptied can have
+  bytes again, and a file that was at the path, another one or the database's own, can be gone from there later, while what
+  a program did there with the rows and the log stays. `saveIfAFileIsLost` is not called any more once it returned true. So
+  from then on the program calls `seen.look(at: db)` itself, each second still. `end` does so once more, and tells the person
+  all that `seen` has. By an answer that names the file alone, the file and its log, or all
+  three, each as `.missing`, a copy has every row: they went all together. Where another file came to the path and went
+  again between two looks, or the log went first and the file before the next look, no answer may tell of it, and none ever
+  tells that a program opened the file under a new name and changed it there: `saveIfAFileIsLost` then writes a copy, and
+  `end` takes the copy alone for enough, and it can lack rows. The steps below have the person ask about that.
 - `rows` has the statement of step 3 of "Have a running program give its rows" below for each key of its step 4, each
   written on one line. Nobody gives the program a key then, so it makes them by itself. The keys that the last backup lacks
   come first, of all tables, those of the table with the fewest rows before the others, and in each from the highest down.
@@ -990,29 +1064,13 @@ import Foundation
 import OneSQLite
 import Synchronization
 
-/// Whether a copy can lack rows for good, with no error, once `db.lostFiles()` or `tx.lostFiles()` gave this answer: the program
-/// remembers that one did, as a later answer may not show it any more.
-func aCopyCanLackRows(after lost: [SQLiteLostFile]) -> Bool {
-  if lost.isEmpty { return false }
-  let log = lost.first { $0.path.hasSuffix("-wal") }
-  let index = lost.first { $0.path.hasSuffix("-shm") }
-  let file = lost.first { !$0.path.hasSuffix("-wal") && !$0.path.hasSuffix("-shm") }
-  // not named: it is at its path, where a program that opens it without its log or by another -shm file can write over its rows.
-  // Replaced: a program that looked at the other one can have marked the log as written into the file, which was that one
-  if file?.loss != .missing { return true }
-  // a program made these as it opened the path, and there was a file then
-  if log?.loss == .replaced || index?.loss == .replaced { return true }
-  // by another -shm file a program can have written over rows in the log, while there was a file
-  return index != nil && log == nil
-}
-
 /// The one way out of a program that lost a file, or met a damaged one, and that has to end all the same: before `db` is let
 /// go, by which the rows that its memory alone has are gone. `rows`: statements that give one row each as a statement that
 /// writes it again, the keys that no backup has first. `time`: what the reads may take before the copy has its turn, but for one
 /// call that waits for a lock of another program. `folders`: of this database alone, on other disks than the database's, the next
 /// for where one cannot be written.
 func end(
-  _ db: SQLiteDatabase, whoseCopyCanLackRows canLackRows: Bool, rows: [String],
+  _ db: SQLiteDatabase, remembering seen: LossesSeen, rows: [String],
   within time: Duration, into folders: [String]
 ) async -> Never {
   let name = "ended-\(UUID().uuidString)"
@@ -1198,13 +1256,17 @@ func end(
   )
   var hasTheCopyAll = false
   do {
-    let lost = try await db.lostFiles()
-    // with none lost it was a read, a write or a copy that failed
-    hasTheCopyAll = !canLackRows && !lost.isEmpty && !aCopyCanLackRows(after: lost)
+    let lost = try await seen.look(at: db)
+    // with none lost by now the file at the path can be the program's own, and have what another program wrote
+    hasTheCopyAll = await !seen.canACopyLackRows && !lost.isEmpty
   } catch {
     await tellAPerson(
       "Which files are lost could not be asked, so the rows are read before a copy is written: \(error)"
     )
+  }
+  // the person chooses the steps by all that was seen, and may have been told of the first loss alone
+  if await !seen.isNone {
+    await tellAPerson("Until its end it has seen this: \(await seen.words)")
   }
   if hasTheCopyAll, await writeACopy() { exit(75) }
   do {
@@ -1295,9 +1357,9 @@ try await db.write { tx in
 }
 ```
 
-**Where a body threw so, give this answer, the `files` of the error, to `aCopyCanLackRows(after:)` above too, and remember a
-`true`** as one of `db.lostFiles()`: a write can see that the log was lost while the file is there, and the file be gone by the
-next look, whose answer no longer shows it.
+**Where a body threw so, note the `files` of the error at once by `await seen.note(files)`**, with the `seen` that
+`saveIfAFileIsLost` above is given: a write can see that the log was lost while the file is there, and the file be gone by
+the next look, whose answer no longer shows it.
 
 It goes on asking `db.lostFiles()` each second beside that: a file can be lost right after the look, and while nothing is
 written.

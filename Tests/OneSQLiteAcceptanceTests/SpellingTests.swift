@@ -164,7 +164,7 @@ import Testing
       case isNoRowToTheWriter, isGivenByAReader
     }
 
-    /// By README's `end(_:whoseCopyCanLackRows:rows:within:into:)`, whose last read asks first for what nobody gave whole: here the
+    /// By README's `end(_:remembering:rows:within:into:)`, whose last read asks first for what nobody gave whole: here the
     /// second statement. The first differs from it by the spelling of an accent alone, and is no row, or one that the readers give
     /// whole and the writer does not. Each knows by `query_only` which it is.
     @Test(arguments: KeptIn.allCases)
@@ -187,7 +187,7 @@ import Testing
             try tx.execute("INSERT INTO \"n\" VALUES (\(Self.names[1]), 0)")
           }
           await WatchFilesTests.Program().end(
-            db, whoseCopyCanLackRows: true, rows: rows, within: .seconds(patienceInSeconds),
+            db, remembering: LossesSeen(), rows: rows, within: .seconds(patienceInSeconds),
             into: [folder.path])
         }
         let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)

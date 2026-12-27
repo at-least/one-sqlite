@@ -88,10 +88,16 @@ import Testing
       func askEachReader(of db: SQLiteDatabase, _ statement: String) async -> [String] { [] }
       """
 
-    private static let telling = """
+    private static let remembering = """
       import OneSQLite
 
-      func aCopyCanLackRows(after lost: [SQLiteLostFile]) -> Bool { false }
+      actor LossesSeen {
+        let (isNone, canACopyLackRows) = (true, false)
+        let words = ""
+        func look(at db: SQLiteDatabase) async throws -> [SQLiteLostFile] { try await db.lostFiles() }
+        func note(_ lost: [SQLiteLostFile]) {}
+        func noteDamage(_ words: String) {}
+      }
       """
 
     private struct Toolchain: Decodable {
@@ -155,8 +161,8 @@ import Testing
                 if !block.code.contains("func askEachReader(") {
                   files["asking.swift"] = Self.asking
                 }
-                if !block.code.contains("func aCopyCanLackRows(") {
-                  files["telling.swift"] = Self.telling
+                if !block.code.contains("actor LossesSeen ") {
+                  files["remembering.swift"] = Self.remembering
                 }
                 compiled = try await compile(files: files, flags: testing, in: folder)
               }
