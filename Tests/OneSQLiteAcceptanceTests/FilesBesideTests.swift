@@ -3,18 +3,6 @@ import OneSQLite
 import TestSupport
 import Testing
 
-/// The user of this process, whose files a test makes, as the words of a refusal have it: with a name where the system knows one.
-func ownUser() -> String {
-  var entry = unsafe passwd()
-  var found: UnsafeMutablePointer<passwd>?
-  var room = [CChar](repeating: 0, count: 4096)
-  // tests that run side by side ask it, and getpwuid gives each of them the same memory
-  guard unsafe getpwuid_r(geteuid(), &entry, &room, room.count, &found) == 0,
-    let name = unsafe found?.pointee.pw_name
-  else { return "\(geteuid())" }
-  return "`\(unsafe String(cString: name))` (\(geteuid()))"
-}
-
 /// What stands beside the database's own file, where that one is there, sound, and may be written: SQLite needs the log (`-wal`)
 /// and the `-shm` file for each write.
 @Suite struct FilesBesideTests {
@@ -72,8 +60,9 @@ func ownUser() -> String {
       if end == "-shm" { try Self.sharedMemory.write(to: URL(filePath: made.path + end)) }
       let before = (file: made.bytes(""), log: made.bytes("-wal"))
       try mayOnlyRead(made.path + end)
-      if geteuid() == 0 {
-        // the superuser may write each file, whatever its permissions
+      if !permissionsBind(
+        orSayNotHeld: "the refusal for a \(end) that may only be read, opened as .\(file)")
+      {
         #expect(try await rows(ofDatabaseAt: made.path) == [7])
         return
       }
@@ -96,7 +85,9 @@ func ownUser() -> String {
       let made = try await made(isRowInTheLog: true, in: folder)
       try Self.sharedMemory.write(to: URL(filePath: made.path + "-shm"))
       for end in ["-wal", "-shm"] { try mayOnlyRead(made.path + end) }
-      if geteuid() == 0 { return #expect(try await rows(ofDatabaseAt: made.path) == [7]) }
+      if !permissionsBind(orSayNotHeld: "the refusal that names both files that may only be read") {
+        return #expect(try await rows(ofDatabaseAt: made.path) == [7])
+      }
       let words = try refusal(ofTheOpenOf: made.path).error.description
       for end in ["-wal", "-shm"] {
         #expect(words.contains("this process may read `\(made.path)\(end)` and not write it"))
@@ -110,7 +101,7 @@ func ownUser() -> String {
       let made = try await made(isRowInTheLog: true, in: folder)
       try Data().write(to: URL(filePath: made.path + "-shm"))
       try mayOnlyRead(made.path + "-shm")
-      if geteuid() != 0 {
+      if permissionsBind(orSayNotHeld: "the refusal for an empty -shm that may only be read") {
         let words = try refusal(ofTheOpenOf: made.path).error.description
         #expect(
           words.contains("nothing is seen to hinder it by now, so open the database again"),
@@ -128,7 +119,7 @@ func ownUser() -> String {
     try await withScratch { folder in
       let made = try await made(isRowInTheLog: false, in: folder)
       try mayOnlyRead(made.path)
-      if geteuid() != 0 {
+      if permissionsBind(orSayNotHeld: "the refusal for a database that may only be read") {
         let words = try refusal(ofTheOpenOf: made.path).error.description
         #expect(
           words
@@ -148,7 +139,9 @@ func ownUser() -> String {
     try await withScratch { folder in
       let made = try await made(isRowInTheLog: false, in: folder)
       try #require(unsafe chmod(made.path, 0) == 0)
-      if geteuid() != 0 {
+      if permissionsBind(
+        orSayNotHeld: "the refusal for a database that may not be read, opened as .\(file)")
+      {
         let (refused, failure) = try refusal(ofTheOpenOf: made.path, file)
         #expect(
           refused.description
@@ -280,7 +273,12 @@ func ownUser() -> String {
   func aSharedMemoryThatMayOnlyBeReadBesideAPathWhereNothingIsRefusesTheOpenAndNoFileIsMade(
     _ isALink: Bool
   ) async throws {
-    if geteuid() == 0 { return }
+    guard
+      permissionsBind(
+        orSayNotHeld:
+          "that a -shm that may only be read refuses the open where no database is, isALink \(isALink)"
+      )
+    else { return }
     try await withScratch { folder in
       let target = try realPath(folder) + "/app.db"
       let path = isALink ? try realPath(folder) + "/link.db" : target
@@ -316,7 +314,12 @@ func ownUser() -> String {
   func anEmptyFileThatMayOnlyBeReadBesideNoDatabaseYetRefusesTheOpenAndNothingIsMade(
     _ end: String, isAnEmptyFileThere: Bool
   ) async throws {
-    if geteuid() == 0 { return }
+    guard
+      permissionsBind(
+        orSayNotHeld:
+          "that an empty \(end) that may only be read refuses the open, isAnEmptyFileThere \(isAnEmptyFileThere)"
+      )
+    else { return }
     try await withScratch { folder in
       let path = try realPath(folder) + "/app.db"
       if isAnEmptyFileThere { try Data().write(to: URL(filePath: path)) }
@@ -365,7 +368,9 @@ func ownUser() -> String {
       try #require(unsafe chmod(made.home.path, 0o500) == 0)
       // withScratch cannot delete it shut
       defer { #expect(unsafe chmod(made.home.path, 0o700) == 0) }
-      if geteuid() == 0 { return #expect(try await rows(ofDatabaseAt: made.path) == [7]) }
+      if !permissionsBind(orSayNotHeld: "the refusal that names a folder that may not be written") {
+        return #expect(try await rows(ofDatabaseAt: made.path) == [7])
+      }
       let words = try refusal(ofTheOpenOf: made.path).error.description
       #expect(
         words.hasSuffix(

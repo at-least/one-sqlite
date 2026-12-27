@@ -41,6 +41,15 @@
           "fix": "on Linux Foundation's Process reads the list of this process's open files before it starts a program, and past some 1,300 of them reads beyond the end of its buffer, which ends the tests' process with signal 11; these tests run side by side with many databases open: start the program with TestSupport's Child(_:arguments:joiningErrors:), and take its output with nextLine() and kill(), or whole with toItsEnd(within:awaiting:)"
         },
         {
+          "check": "users",
+          "refuse-lines": {
+            "pattern": "^(?!\\s*//).*\\bgete?uid\\(\\)",
+            "among": ["Tests/OneSQLiteAcceptanceTests", "Tests/OneSQLiteTests", "Tests/RepositoryTests"],
+            "endings": [".swift"]
+          },
+          "fix": "a test that asks by itself whether it runs as root leaves out what only a refusal shows with no word of it, and passes: write if permissionsBind(orSayNotHeld: \"<what is then not held>\") { … }, or guard … else { return }, of TestSupport; for the name and number of the user who runs the tests write ownUser()"
+        },
+        {
           "check": "links",
           "refuse-lines": {
             "pattern": "one-sqlite#[a-z0-9_-]+",

@@ -480,6 +480,9 @@ import Testing
   }
 
   @Test func anOpenThatFailsLeavesNoFileOpen() async throws {
+    guard permissionsBind(orSayNotHeld: "that an open that fails leaves no file open") else {
+      return
+    }
     try await withScratch { folder in
       let name = "read-only-\(UUID().uuidString).db"
       let path = folder.appending(path: name).path

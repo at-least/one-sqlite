@@ -17,7 +17,7 @@ import Testing
       words.hasPrefix(
         "it belongs to the user `root` (0) and has the permissions 0640, and this process runs as the user "
       ), "it says: \(words)")
-    #expect(words.hasSuffix("(\(geteuid())): give this process the right to write it"))
+    #expect(words.hasSuffix("the user \(ownUser()): give this process the right to write it"))
   }
 
   @Test func aUserThatTheSystemHasNoNameOfIsToldByItsNumber() {
