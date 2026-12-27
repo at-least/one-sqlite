@@ -1160,12 +1160,19 @@ struct ReadLimit: Sendable {
   /// which it is.
   enum LostBeside { case log, sharedMemory }
 
-  /// Of a test alone, as `statementNotes` is: whether the system is taken not to answer how long the database's file is, by which `lostFiles()`
-  /// throws.
+  /// Of a test alone, as `statementNotes` is: whether the system is taken not to answer how long the database's file is. `lostFiles()` throws
+  /// by it wherever the files are.
   var isTheLookForLostFilesRefused = false
+
+  private func refuseTheLookWhereATestHasIt() throws(SQLiteError) {
+    if isTheLookForLostFilesRefused {
+      throw refusalOfTheFile(SQLITE_IOERR | (7 << 8), during: .lostFiles)
+    }
+  }
 
   /// Asks the system alone, and takes no lock.
   func lostFiles() throws(SQLiteError) -> [SQLiteLostFile] {
+    try refuseTheLookWhereATestHasIt()
     var lost: [SQLiteLostFile] = []
     let its = itsFile
     if !its.isStillThere {
@@ -1192,9 +1199,7 @@ struct ReadLimit: Sendable {
   /// Of the file that is open here, also where it is at its path no more. A database that was opened has bytes in its file.
   private var isItsFileEmptied: Bool {
     get throws(SQLiteError) {
-      if isTheLookForLostFilesRefused {
-        throw refusalOfTheFile(SQLITE_IOERR | (7 << 8), during: .lostFiles)
-      }
+      try refuseTheLookWhereATestHasIt()
       return try sizeOfItsFile(during: .lostFiles) == 0
     }
   }

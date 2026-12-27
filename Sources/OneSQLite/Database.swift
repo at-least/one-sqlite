@@ -330,7 +330,9 @@ public final class SQLiteDatabase: Sendable {
     commit: committing, undo: writing.undo, end: { $0.enforceForeignKeys() })
 
   /// Rebuilds the file to the size its rows need, with SQLite's VACUUM. Returns whether the file has its new size
-  /// already: not while a read under way still needs the log, and then a later write brings it. Needs free disk
+  /// already: not while a read under way still needs the log, and then a later write brings it. Nor where the file was
+  /// emptied, or the system does not say how long it is: SQLite copies nothing into it then, as `emptyWriteAheadLog()` says, and the rebuilt
+  /// database stands in the log alone. No later write brings it to an emptied file, which `lostFiles()` names. Needs free disk
   /// space of about the file's size; the `-wal` file keeps its size until `emptyWriteAheadLog()` cuts it or `close()` removes it.
   ///
   /// The rowids of a table without an INTEGER PRIMARY KEY may change. A full-text index whose `content=` is such a table then
@@ -386,8 +388,9 @@ public final class SQLiteDatabase: Sendable {
   /// `ok` of `PRAGMA integrity_check`. README says how these are found, in step 2 of "Write copied rows into a backup":
   /// - the file, or the log, was written over in its place by something else than SQLite, or the log was cut: `cp` over a file
   ///   does both;
-  /// - the file was emptied or cut short, and since then a write, `vacuum()`, `emptyWriteAheadLog()` or another program has
-  ///   copied the log into it, so that it has its length again;
+  /// - the file was cut short, and since then a write, `vacuum()`, `emptyWriteAheadLog()` or another program has copied the log into
+  ///   it, so that it has its length again; or it was emptied, and another program has done so, which uses SQLite by itself or has the
+  ///   version 0.29.0 or an earlier one of this package;
   /// - the open met the log or the `-shm` file of another database beside the file;
   /// - another file was put at the path while the log was beside it, which `lostFiles()` tells for as long as that file is there,
   ///   and another program opened that one: it can have written the log into it and have marked the log as written, so that the
@@ -431,8 +434,8 @@ public final class SQLiteDatabase: Sendable {
   /// the `-shm` file cannot be missing by a close of another program, which leaves both while this one has the database open. These
   /// are not told:
   /// - a file, or a log, that was written over in its place, as by `cp`, or that was cut and has bytes left;
-  /// - a file that was emptied or cut short, where a write, `vacuum()`, `emptyWriteAheadLog()` or another program has copied the
-  ///   log into it since: it has bytes again, or its length, and pages may be missing;
+  /// - a file that was emptied, where another program has copied the log into it since, which uses SQLite by itself or has the version
+  ///   0.29.0 or an earlier one of this package: it has bytes again, and pages may be missing. No call of this one copies the log there;
   /// - a log that was cut to no bytes by something else than SQLite, as `emptyWriteAheadLog()` leaves one so too;
   /// - a log or a `-shm` file that was put in the other's place in the moment between SQLite's open of it and the look at its
   ///   number, both while the database was opened: it is taken for its own. The database's file has such a moment for a file
@@ -481,8 +484,13 @@ public final class SQLiteDatabase: Sendable {
   /// **While `lostFiles()` names a file, or throws, no write begins the log anew.** By itself one does, over the first pages of the log, once
   /// SQLite has copied the whole log into the file, and that file can be the one that is gone or emptied. So the log grows with each write.
   /// SQLite goes on copying it into the file that it has open: once the log has 1000 pages, at each commit, which then lasts longer by that
-  /// copy and its syncs. Once the files are found again, as after a folder was shut for a while, the log begins anew as before. A file that
-  /// was emptied and has bytes again by such a copy is not named any more, and holds up nothing.
+  /// copy and its syncs. Once the files are found again, as after a folder was shut for a while, the log begins anew as before.
+  ///
+  /// **Into a file that was emptied SQLite copies nothing**, at a commit or in `vacuum()`, also where that file was moved, and nothing while
+  /// the system does not say how long the file is. It would write the pages of its last writes alone, and zeros for all others, and
+  /// `lostFiles()` would name the file no more. The length is asked right before each copy, so what is left is a file that is emptied in the
+  /// moment between that look and SQLite's copy. Another program copies the log there still, where it uses SQLite by itself or has the version
+  /// 0.29.0 or an earlier one of this package: a file that has bytes again by that is not named any more, and holds up nothing.
   ///
   /// **A call has met a damaged file** where SQLite came upon one in a read, a write, a `writeCopy(to:)` or any other call on this database,
   /// also where the body caught the error: that the file is malformed (11), is no database (26), or lacks a page of the log or of a copy

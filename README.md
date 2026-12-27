@@ -158,11 +158,12 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   (`WHERE "id" > \(last) ORDER BY "id" LIMIT 1000`) and write between two parts.
 - The schema's version is kept in `PRAGMA user_version`, read and written inside the write that makes the change:
   there is no migrator.
-- `db.vacuum()` rebuilds the file to the size its rows need, after a large deletion: SQLite runs VACUUM in no
-  transaction, so no body can. It returns whether the file has that size already: false while a read under way still
-  needs the log, and then a later write brings it. An error in that copy has the step `vacuumCheckpoint`: the rebuild
-  was committed. The log file beside it (`-wal`) keeps the size of the largest write, the vacuum's
-  included, until `db.emptyWriteAheadLog()` cuts it or `db.close()` removes it.
+- `db.vacuum()` rebuilds the file to the size its rows need, after a large deletion: SQLite runs VACUUM in no transaction,
+  so no body can. It returns whether the file has that size already: false while a read under way still needs the log, and
+  then a later write brings it. It is false too where the file was emptied, which `db.lostFiles()` names: nothing is copied
+  into that one, and no later write brings it. An error in that copy has the step `vacuumCheckpoint`: the rebuild was
+  committed. The log file beside it (`-wal`) keeps the size of the largest write, the vacuum's included, until
+  `db.emptyWriteAheadLog()` cuts it or `db.close()` removes it.
 - `db.writeCopy(to: path)` writes a copy of the whole database into a new file, with every write that returned before the
   call, and in one file with no log beside it. A reader makes it, so writes go on meanwhile. It is made by the connections
   that are open already, so a program can save its database with it when the file at the path was deleted, moved, replaced or
@@ -174,12 +175,14 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   still take it away. Only its owner may read the file.
 - `db.lostFiles()` says which of the database's file, its log and its `-shm` file the path no longer leads to, and how each
   was lost: nothing is at its path any more, another file is there, or it was emptied. It is empty where all is well, but
-  also where the file or its log was written over in its place, as by `cp`, where the log was cut, and where a file that was
-  emptied or cut has bytes again, as an ordinary write can copy the log into it within a tenth of a second. Reads and writes
-  go on without an error after such a loss, but for some of an emptied file, so a program that runs for long asks it. It
-  reads no row and waits for no write, and looks only when it is called. It waits where all four readers have a read under
-  way. `tx.lostFiles()` says the same inside a body, on the connection that the body has, and waits for nothing: it is for a
-  program that looks before it confirms a write ("Watch the files of an open database" below).
+  also where the file or its log was written over in its place, as by `cp`, where the log was cut, where the file was cut
+  and has bytes left, and where a file that was emptied has bytes again. No call of this package copies the log into an
+  emptied file. The ordinary write of another program can do so within a tenth of a second, where that uses SQLite by itself
+  or has the version 0.29.0 or an earlier one of this package. Reads and writes go on without an error after such a loss,
+  but for some of an emptied file, so a program that runs for long asks it. It reads no row and waits for no write, and
+  looks only when it is called. It waits where all four readers have a read under way. `tx.lostFiles()` says the same inside
+  a body, on the connection that the body has, and waits for nothing: it is for a program that looks before it confirms a
+  write ("Watch the files of an open database" below).
 - `db.emptyWriteAheadLog()` copies the log into the file and cuts the log to no bytes, with the database open: what a program
   calls after a write that removed a text nobody is to read any more ("Remove a text from the file and its log" below). It
   waits for the reads that have begun, those that take their rows from the file alone too, and does neither where a file is
@@ -657,18 +660,19 @@ func saveIfAFileIsLost(
   `copyIsThereAlthoughTheCallThrew`, and the words of the error say so then. The program leaves that file there and tells the
   person of it, as the code does. The person keeps it, has the program write another copy to another disk, in the way that is
   said below, and does not count on the first alone.
-- The program runs on after that, and does not call `db.vacuum()`, which can write the log into a file that was emptied, nor
-  `db.closeGivingUpLostFiles()`, by which what it alone has is gone. `db.close()` and `db.emptyWriteAheadLog()` look for a
-  lost file first, and do nothing where one is: the first returns `.stillOpen(lostFiles:)`, and the second throws
+- The program runs on after that, and does not call `db.vacuum()`, which can write the log into a file that was cut short,
+  nor `db.closeGivingUpLostFiles()`, by which what it alone has is gone. `db.close()` and `db.emptyWriteAheadLog()` look for
+  a lost file first, and do nothing where one is: the first returns `.stillOpen(lostFiles:)`, and the second throws
   `SQLiteError.filesAreLost` (caught as `SQLiteError.filesAreLost(let files, _)`), each with the files. A program that meets
   either by its own call does what the code above does once `lost` is not empty, with the files that it was given, and does
   not ask first whether they are lost still: a later answer can be empty, as is said below. It does not end itself: a
   supervisor would start it again, and it would open what is at the path now. What it does where it is told to end all the
   same stands below.
-- **The log only grows while `db.lostFiles()` gives a file, or throws**: no write begins it anew over what it has, as that was
-  copied into a file that can be the one that is gone. Once the log has 1000 pages each write lasts longer too, as SQLite then
-  copies it at each commit and waits for the disk. So a program that runs on for long with a lost file needs room for its
-  log. Once the files are found again the log begins anew as before.
+- **The log only grows while `db.lostFiles()` gives a file, or throws**: no write begins it anew over what it has, as that
+  was copied into a file that can be the one that is gone. Once the log has 1000 pages each write lasts longer too, as
+  SQLite then copies it at each commit and waits for the disk. Into a file that was emptied it copies nothing: that one
+  stays empty, and `db.lostFiles()` goes on naming it, for as long as no other program writes into it. So a program that
+  runs on for long with a lost file needs room for its log. Once the files are found again the log begins anew as before.
 - `db.lostFiles()` throws where the system does not answer how long the database's file is that the program has open. That
   does not say that no file is lost: the loop catches the error, tells a person once, runs on, and asks again a second later.
 - **Three files that are told as `.missing` can stand at their paths unharmed**: the program may not search their folder any
@@ -678,18 +682,19 @@ func saveIfAFileIsLost(
   person looks at the folder first, by step 1 below, before anything is moved or copied. Once they say that nothing was lost,
   and `db.lostFiles()` gives no file any more, the program counts as one that never lost any: it works again, calls the code
   above again each second, and ends by `db.close()`.
-- **`db.lostFiles()` does not see everything.** It stays empty where the file or its log was written over in its place, as by
-  `cp`, where the log was cut or emptied, and where a file that was emptied or cut has bytes again, as an ordinary write can
-  copy the log into it within a tenth of a second. So never copy a backup over the file of a database that a program has open,
-  but end every program that has it open first. And where a read, a write or `writeCopy(to:)` fails with "malformed", with
-  "not a database" or with a disk I/O error of the code 522 (`isOfDamagedFiles` of the error's `SQLiteFailure` is true for
-  each of the three), let the program stop its work, tell a person, and not end, as for a lost file, but write no copy: that
-  can cost rows which its memory alone has. From then on it does not call the code above any more either, which would write
-  one, and need not ask `db.lostFiles()` by itself: an answer would change nothing of what it does. The next point says what
-  the database does by itself then. Nor does `db.lostFiles()` name a loss from before the program opened the database. The
-  open itself is refused there, with the code 522, where another program has pages in a log that is not the one at the path.
-  Where that log had just been emptied, by `db.emptyWriteAheadLog()` or by SQLite, there is no page to tell it by, and the
-  open succeeds.
+- **`db.lostFiles()` does not see everything.** It stays empty where the file or its log was written over in its place, as
+  by `cp`, where the log was cut or emptied, where the file was cut and has bytes left, and where a file that was emptied
+  has bytes again, as the ordinary write of another program can copy the log into it within a tenth of a second: of one that
+  uses SQLite by itself, or has the version 0.29.0 or an earlier one of this package. So never copy a backup over the file
+  of a database that a program has open, but end every program that has it open first. And where a read, a write or
+  `writeCopy(to:)` fails with "malformed", with "not a database" or with a disk I/O error of the code 522
+  (`isOfDamagedFiles` of the error's `SQLiteFailure` is true for each of the three), let the program stop its work, tell a
+  person, and not end, as for a lost file, but write no copy: that can cost rows which its memory alone has. From then on it
+  does not call the code above any more either, which would write one, and need not ask `db.lostFiles()` by itself: an
+  answer would change nothing of what it does. The next point says what the database does by itself then. Nor does
+  `db.lostFiles()` name a loss from before the program opened the database. The open itself is refused there, with the code
+  522, where another program has pages in a log that is not the one at the path. Where that log had just been emptied, by
+  `db.emptyWriteAheadLog()` or by SQLite, there is no page to tell it by, and the open succeeds.
 - **Once a read, a write or `writeCopy(to:)` has failed so, the database keeps its log as it is by itself**, until it is
   closed, as the log can be the last place where rows are:
   - `db.emptyWriteAheadLog()` copies nothing, cuts nothing and throws, and `db.vacuum()` rebuilds nothing and throws, each
@@ -2063,14 +2068,15 @@ either.
 have the database open, as step 1 of "A log without its database" says. `lsof` seldom shows such a program, which has the
 file open for a moment at a time: look for it with `ps -ef`. A refusal can end by itself, and an open that goes through then
 is no sign that the rows are safe. It is so where a program still has the database open whose file was emptied. Its next
-write makes a log, and an open is refused as `SQLiteError.logWithoutDatabase`. Once SQLite has copied that log into the file,
-an open can go through, and finds what was written since. The rest may be in the memory of the program that ran before alone,
-which is not ended for that. The one that came in reads "malformed" at such a row, or a long value of it with zeros in the
-place of a part, with no error and with an `ok` of `PRAGMA integrity_check`: step 2 of "Write copied rows into a backup"
-below says how these are found. Where the file was deleted, an open as `.madeIfMissing` is refused as long as the log has
-bytes, and goes through once the running program has copied the log into the deleted file and emptied it, as by
-`db.emptyWriteAheadLog()`. It makes a new database without a table then, in whose log the running program reads from there
-on: it can answer "no such table", though the deleted file has the rows.
+write makes a log, and an open is refused as `SQLiteError.logWithoutDatabase`. Once that log is copied into the file, an
+open can go through. A program with this package does not copy it there, but one that uses SQLite by itself does, and so
+does one that has the version 0.29.0 or an earlier one of this package. The open finds what was written since. The rest may
+be in the memory of the program that ran before alone, which is not ended for that. The one that came in reads "malformed"
+at such a row, or a long value of it with zeros in the place of a part, with no error and with an `ok` of `PRAGMA
+integrity_check`: step 2 of "Write copied rows into a backup" below says how these are found. Where the file was deleted, an
+open as `.madeIfMissing` is refused as long as the log has bytes, and goes through once the running program has copied the
+log into the deleted file and emptied it, as by `db.emptyWriteAheadLog()`. It makes a new database without a table then, in
+whose log the running program reads from there on: it can answer "no such table", though the deleted file has the rows.
 
 `L`, `F`, the three rules, and what counts as an emptied file, are those of "A log without its database" above. Where a step
 here sends you to a step of that section, take it as it stands there, with what is said here for it.

@@ -1171,7 +1171,8 @@ private let refusedForTheLog = everyKind.flatMap { file in
   /// where a write made the database longer: the file is then a database again, and those pages that no write touched are zeros.
   /// SQLite makes such a copy by itself too, once the log is long.
   @Test
-  func theRefusalOfAnEmptiedFileEndsOnceAnotherProgramCopiesTheLogAndTheOpenThatGoesThroughLacksRows()
+  func
+    theRefusalOfAnEmptiedFileEndsOnceAnotherProgramCopiesTheLogAndTheOpenThatGoesThroughLacksRows()
     async throws
   {
     try await withScratch { folder in
@@ -1193,9 +1194,11 @@ private let refusedForTheLog = everyKind.flatMap { file in
       let other = try Child(
         try productsFolder().appending(path: "sqlite3").path,
         arguments: [
-          path, "SELECT count(*) FROM \"t\"", ".shell cat '\(go)'", "PRAGMA wal_checkpoint",
+          path, "SELECT count(*) FROM \"t\"", ".shell echo opened; cat '\(go)'",
+          "PRAGMA wal_checkpoint",
         ], joiningErrors: true)
-      #expect(await other.nextLine() == "1", "it has the database open")
+      // by the shell's line, as sqlite3 keeps its own back until it ends
+      #expect(await other.nextLine() == "opened", "it has the database open")
       let emptied = unsafe truncate(path, 0)
       try #require(emptied == 0, "errno \(errno)")
       let open = { try SQLiteDatabase(path: path, file: .mustExist) }
@@ -1213,7 +1216,8 @@ private let refusedForTheLog = everyKind.flatMap { file in
       let copied = try await onAThreadOfItsOwn {
         try other.toItsEnd(within: patience, awaiting: "the end of the program that copies the log")
       }
-      #expect(copied.status == 0 && copied.printed.contains("\n0|"), "\(copied.printed)")
+      #expect(copied.status == 0, "\(copied.printed)")
+      #expect(copied.printed.contains("\n0|"), "\(copied.printed)")
       let second = try open()
       let ofU: Int64 = try await second.read { tx in try tx.oneValue("SELECT count(*) FROM \"u\"") }
       #expect(ofU == 2000)

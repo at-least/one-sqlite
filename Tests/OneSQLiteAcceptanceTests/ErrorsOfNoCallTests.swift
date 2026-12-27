@@ -247,4 +247,20 @@ import Testing
       #expect(await db.close() == .closed)
     }
   }
+
+  /// The program itself asks the system nothing more then, as the file is not at its path.
+  @Test func theLookForLostFilesIsRefusedAlsoWhereTheFileIsGone() async throws {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      let path = try realPath(folder) + "/test.db"
+      let refusal = try errorOfACall(.lostFiles, extendedCode: 1802, onDatabaseAt: path)
+      try FileManager.default.removeItem(atPath: path)
+      try await refusingTheLookForLostFiles(on: db) {
+        await #expect(throws: refusal) { try await db.lostFiles() }
+        await #expect(throws: refusal) { try await db.write { tx in try tx.lostFiles() } }
+      }
+      #expect(try await db.lostFiles() == [SQLiteLostFile(path: path, loss: .missing)])
+      await db.closeGivingUpLostFiles()
+    }
+  }
 }

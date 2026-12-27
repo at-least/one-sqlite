@@ -185,8 +185,8 @@ private func log(ofDatabaseAt path: String, for name: String) throws(SQLiteTesti
 
 /// For a test of what a program does where it cannot learn whether a file is lost: in `body`, each `db.lostFiles()` and `tx.lostFiles()` on `db`
 /// throws the `SQLiteError.failed` that it throws where the system does not say how large the database's file is, with the extended code
-/// 1802. So `db.emptyWriteAheadLog()` throws it too, and `db.close()` returns `SQLiteClose.stillOpenAsTheLookFailed`. Reads and writes go on. After
-/// the body they look again.
+/// 1802. So `db.emptyWriteAheadLog()` throws it too, and `db.close()` returns `SQLiteClose.stillOpenAsTheLookFailed`. Reads and writes go on,
+/// and the log only grows meanwhile: SQLite copies nothing of it into the file, and no write begins it anew. After the body they look again.
 ///
 /// It has each connection of `db` by itself before the body and after it, so it waits for the calls of `db` under way: a test that holds a read
 /// or a write open meanwhile waits here for good. Throws what `body` does, and `SQLiteTestingError` before the body runs where another call of this
