@@ -356,10 +356,7 @@ import Testing
       await #expect(throws: SQLiteError.self) {
         try await anew.write { tx in try tx.execute("UPDATE \"n\" SET \"body\" = 'x'") }
       }
-      guard case .stillOpenAsAFileIsDamaged = await anew.close() else {
-        Issue.record("the database closed")
-        return
-      }
+      try await anew.closeThatAFileFoundDamagedHoldsUp()
       #expect(Self.atThePath(path)[0] == there[0])
       await anew.closeGivingUpLostFiles()
       #expect(Self.atThePath(path)[0] == there[0])
@@ -375,10 +372,7 @@ import Testing
       await #expect(throws: SQLiteError.self) {
         try await db.writeCopy(to: folder.appending(path: "copy.db").path)
       }
-      guard case .stillOpenAsAFileIsDamaged = await db.close() else {
-        Issue.record("the database closed")
-        return
-      }
+      try await db.closeThatAFileFoundDamagedHoldsUp()
       #expect(Self.atThePath(path) == there)
       await db.closeGivingUpLostFiles()
     }
@@ -613,10 +607,7 @@ import Testing
       // the next call on that connection has its turn once the begin has ended
       _ = await (gone == .aCancelledWrite ? db.writer : db.readers).afterTheCalls { _ in }
       #expect(its.extendedCode == wanted)
-      guard case .stillOpenAsAFileIsDamaged = await db.close() else {
-        Issue.record("the database closed")
-        return
-      }
+      try await db.closeThatAFileFoundDamagedHoldsUp()
       await db.closeGivingUpLostFiles()
     }
   }

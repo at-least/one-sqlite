@@ -109,8 +109,9 @@ import Testing
         of: db, whenTheWriter: { $0.statementNotes != nil }
       ) { close in
         try await statementsThatRan(on: db) {
-          guard case .stillOpen = await close.value else {
-            Issue.record("the close let the database go, whose log is lost")
+          let answer = await close.value
+          guard case .stillOpen = answer else {
+            Issue.record("db.close() gave \(answer), wanted .stillOpen, as the log is lost")
             return
           }
           try await db.read { tx in _ = try tx.rows("SELECT \"x\" FROM \"t\"") }

@@ -265,10 +265,7 @@ private enum Cut: String, CaseIterable, CustomTestStringConvertible {
       }
       #expect(try await rows(ofDatabaseAt: copy) == [1, 2, 3])
       // a read has met the file empty, and nothing says what became of it since
-      guard case .stillOpenAsAFileIsDamaged = await db.close() else {
-        Issue.record("the database closed, a read of which had met damage")
-        return
-      }
+      try await db.closeThatAFileFoundDamagedHoldsUp()
       await db.closeGivingUpLostFiles()
     }
   }

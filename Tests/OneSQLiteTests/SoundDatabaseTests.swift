@@ -142,9 +142,10 @@ import Testing
             to: folder.appending(path: VFSByFileName.givesBackOtherBytes).path)
         }
       }
-      guard case .stillOpenAsAFileIsDamaged = await db.close() else {
+      let answer = await db.close()
+      guard case .stillOpenAsAFileIsDamaged = answer else {
         Issue.record(
-          "db.close() did not answer .stillOpenAsAFileIsDamaged: where SQLite says by now which file is malformed, mend what emptyWriteAheadLog() says of this too"
+          "db.close() gave \(answer), wanted .stillOpenAsAFileIsDamaged: where SQLite says by now which file is malformed, mend what emptyWriteAheadLog() says of this too"
         )
         return
       }
@@ -231,10 +232,7 @@ import Testing
           _ = try tx.rows("SELECT \"x\" FROM \"t\"")
         }
       }
-      guard case .stillOpenAsAFileIsDamaged = await db.close() else {
-        Issue.record("db.close() closed a database whose file was damaged")
-        return
-      }
+      try await db.closeThatAFileFoundDamagedHoldsUp()
       await db.closeGivingUpLostFiles()
       close(file)
     }

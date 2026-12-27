@@ -222,6 +222,19 @@ extension SQLiteDatabase {
       )
     }
   }
+
+  /// `close()` in a test in which a call has met a damaged file: it closes nothing, and the test ends the database by
+  /// `closeGivingUpLostFiles()`.
+  public func closeThatAFileFoundDamagedHoldsUp(
+    file: String = #fileID, line: Int = #line
+  ) async throws {
+    let met = await close()
+    guard case .stillOpenAsAFileIsDamaged = met else {
+      throw TestSupportFailure(
+        "db.closeThatAFileFoundDamagedHoldsUp() at \(file):\(line) had \(met) from db.close(), wanted .stillOpenAsAFileIsDamaged, as a call on that database has met a damaged file: look at whether SQLite told the database of the damage, by the watch that Connection.tellsOfDamage(to:) begins, and at what of it DamageMet.note(_:) takes for damage"
+      )
+    }
+  }
 }
 
 public func untilCloseBegan(
