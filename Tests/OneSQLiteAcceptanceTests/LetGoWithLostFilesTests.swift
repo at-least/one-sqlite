@@ -116,5 +116,25 @@ import Testing
         #expect(ended.printed == "it goes on\n")
       }
     }
+
+    /// Else the test above could take it for a program that the lost line has ended.
+    @Test func theProgramWhoseStandardErrorNobodyReadsSaysWhyItsSetUpFailed() async throws {
+      try await withScratch { folder in
+        let path = try realPath(folder) + "/test.db"
+        try Data().write(to: URL(filePath: path))
+        let program = try Child(
+          try productsFolder().appending(path: "OneSQLiteLetGoChild").path,
+          arguments: [path, "--nobody-reads-its-errors"], joiningErrors: true)
+        let ended = try await onAThreadOfItsOwn {
+          try program.toItsEnd(
+            within: patience, awaiting: "the end of a program that cannot make its database")
+        }
+        #expect(ended.status == 3, "\(SIGPIPE) is SIGPIPE")
+        #expect(
+          ended.printed.hasPrefix(
+            "OneSQLiteLetGoChild could not make a database and delete its log: something is at `\(path)` already"
+          ), "\(ended.printed)")
+      }
+    }
   #endif
 }
