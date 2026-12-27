@@ -456,8 +456,10 @@ private struct Parsed {
   ]
 
   /// SQLite gives an ALTER TABLE that checks the rows already there (ADD COLUMN … NOT NULL) a column, the check's own,
-  /// and never a row.
-  var returnsRows: Bool { !altersTable && statement.columnCount > 0 }
+  /// and never a row. The EXPLAIN of one gives the rows of every EXPLAIN.
+  var returnsRows: Bool {
+    (!altersTable || statement.isExplain) && statement.columnCount > 0
+  }
 }
 
 private struct ParseReport {

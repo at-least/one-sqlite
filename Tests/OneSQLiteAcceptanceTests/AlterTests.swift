@@ -1,4 +1,5 @@
 import OneSQLite
+import OneSQLiteTesting
 import TestSupport
 import Testing
 
@@ -25,6 +26,42 @@ import Testing
       }
       let added = text.contains("CONSTRAINT") ? "\"small\"" : "\"y\""
       #expect(kept?.contains(added) == true, "the table is kept as \(kept ?? "nothing")")
+    }
+  }
+
+  @Test(arguments: ["EXPLAIN", "EXPLAIN QUERY PLAN"])
+  func anExplainOfAnAlterReturnsRowsAndChangesNothing(_ explain: String) async throws {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      let sql = SQL(trusted: explain + " ALTER TABLE \"t\" ADD COLUMN \"y\" INTEGER NOT NULL")
+      try await db.write { tx throws in
+        #expect(
+          try tx.prepare(sql)
+            == (explain == "EXPLAIN"
+              ? ["addr", "opcode", "p1", "p2", "p3", "p4", "p5", "comment"]
+              : ["id", "parent", "notused", "detail"]))
+        #expect(try tx.rows(sql).isEmpty == (explain != "EXPLAIN"))
+        #expect(throws: SQLiteError.wrongCall(sql: sql.text, returnsRows: true)) {
+          try tx.execute(sql)
+        }
+        #expect(try tx.prepare("SELECT * FROM \"t\"") == ["x"])
+      }
+    }
+  }
+
+  /// A migration that was rolled back: SQLite takes its statement again after it.
+  @Test func anAlterThatRanHasAPlanWithoutALine() async throws {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      let statements = try await statementsThatRan(on: db) {
+        await #expect(throws: CancellationError.self) {
+          try await db.write { tx in
+            try tx.execute("ALTER TABLE \"t\" ADD COLUMN \"y\" INTEGER")
+            throw CancellationError()
+          }
+        }
+      }
+      #expect(try statements.map { try $0.plan } == [[]])
     }
   }
 
