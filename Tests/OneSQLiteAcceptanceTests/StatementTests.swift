@@ -39,6 +39,26 @@ import Testing
     }
   }
 
+  /// Each pair makes one text, `:value1` for the value and as it is written by hand.
+  @Test(
+    arguments: [
+      ("SELECT \(1) /* :value1 */", "SELECT :value1 /* \(2) */"),
+      ("SELECT ':value1', \(1)", "SELECT '\(2)', :value1"),
+    ] as [(SQL, SQL)])
+  func aParameterWrittenByHandIsRefusedAlsoOnceAStatementOfTheSameTextHasRun(
+    _ right: SQL, _ byHand: SQL
+  ) async throws {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      try #require(right.text == byHand.text)
+      try await db.write { tx in
+        _ = try tx.rows(right)
+        #expect(throws: SQLiteError.handParameter(sql: byHand.text)) { try tx.rows(byHand) }
+        _ = try tx.rows(right)
+      }
+    }
+  }
+
   @Test func aParameterWrittenByHandIsRefused() async throws {
     try await withScratch { folder in
       let db = try await freshDatabase(folder)

@@ -758,15 +758,20 @@ struct ReadLimit: Sendable {
   private var refusalToEmptyTheLog: SQLiteError?
 
   static let keptLimit = 128
-  private var kept: [ExactText: (parsed: Parsed, lastUse: UInt64)] = [:]
+  /// By the pieces of its text, the values between them, and not by the text: one that has `:value1` written by hand is the text of one
+  /// that has a value there, and would be given that one's statement, past the look that refuses it.
+  private var kept: [[ExactText]: (parsed: Parsed, lastUse: UInt64)] = [:]
   private var useCount: UInt64 = 0
   /// Apart from `kept`: prepared with transaction control allowed, which a body's `COMMIT` must never find.
   private var ownKept: [ExactText: Statement] = [:]
   var keptCount: Int { kept.count }
   var ownKeptCount: Int { ownKept.count }
   var busyTimeout: Duration { busyWait.timeout }
-  func keeps(_ sql: String) -> Bool { kept[ExactText(sql)] != nil }
-  func takeSteps(ofKept sql: String) -> Int? { kept[ExactText(sql)]?.parsed.statement.takeSteps() }
+  /// Of a statement without a value, as the next.
+  func keeps(_ sql: String) -> Bool { kept[[ExactText(sql)]] != nil }
+  func takeSteps(ofKept sql: String) -> Int? {
+    kept[[ExactText(sql)]]?.parsed.statement.takeSteps()
+  }
 
   private var limit: ReadLimit?
   private var timedOutError: SQLiteError?
@@ -2034,7 +2039,7 @@ struct ReadLimit: Sendable {
 
   private func keptStatement(for sql: String, pieces: [String]) throws(SQLiteError) -> Parsed {
     useCount += 1
-    let exact = ExactText(sql)
+    let exact = pieces.map(ExactText.init)
     if let found = kept[exact], !found.parsed.isAnsweredAsPrepared {
       kept[exact] = (found.parsed, useCount)
       return found.parsed
@@ -2052,7 +2057,7 @@ struct ReadLimit: Sendable {
     return parsed
   }
 
-  private func keep(_ parsed: Parsed, for exact: ExactText) {
+  private func keep(_ parsed: Parsed, for exact: [ExactText]) {
     if kept.count >= Self.keptLimit,
       let oldest = kept.min(by: { $0.value.lastUse < $1.value.lastUse })
     {
@@ -2072,7 +2077,7 @@ struct ReadLimit: Sendable {
   {
     if found.statement.columnCount == 1, !found.mayReturnAColumnMore { return found }
     try readSchemaAsItStands(inCallOf: sql)
-    kept[ExactText(sql)] = nil
+    kept[pieces.map(ExactText.init)] = nil
     unsafe found.statement.finalize()
     let anew = try keptStatement(for: sql, pieces: pieces)
     guard anew.statement.columnCount == 1 else {
@@ -2796,7 +2801,7 @@ struct ReadLimit: Sendable {
     let statement = parsed.statement
     // no longer among the kept ones while it gives rows: a call of the same text in `body` prepares one of its own, and none
     // that `body` runs drops this one as the one used longest ago
-    let exact = ExactText(sql)
+    let exact = pieces.map(ExactText.init)
     kept[exact] = nil
     var noted: StatementNotes.Run?
     defer {
