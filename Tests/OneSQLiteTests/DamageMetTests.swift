@@ -69,48 +69,49 @@ import Testing
 
   @Test func aReadUnderWayThatFailsAfterTheEmptyingWasCalledKeepsTheLogOutOfTheFile() async throws {
     try await withScratch { folder in
-      let (db, path) = try await Self.database(folder)
-      let reading = Latch()
-      let read = Task {
-        try await db.read { tx in
-          try reading.hold()
-          _ = try tx.oneValue(Self.count) as Int64
+      try await withHolds { holds in
+        let (db, path) = try await Self.database(folder)
+        let reading = holds.latch()
+        let read = holds.task {
+          try await db.read { tx in
+            try reading.hold()
+            _ = try tx.oneValue(Self.count) as Int64
+          }
         }
+        try await reading.waitEntered()
+        try Self.cut(path)
+        let there = Self.atThePath(path)
+        let emptying = try await callWaitingForALock { try await db.emptyWriteAheadLog() }
+        reading.release()
+        await #expect(throws: SQLiteError.self) { try await read.value }
+        let refused = await #expect(throws: SQLiteError.self) { try await emptying.value }
+        #expect(
+          Self.isOfADamagedFile(refused, at: .emptyWriteAheadLog), "\(String(describing: refused))")
+        #expect(Self.atThePath(path) == there)
+        #expect(try await db.lostFiles() == [], "nothing else tells of it")
+        await db.closeGivingUpLostFiles()
+        #expect(Self.atThePath(path) == there)
       }
-      try await reading.waitEntered()
-      try Self.cut(path)
-      let there = Self.atThePath(path)
-      let emptying = try await callWaitingForALock { try await db.emptyWriteAheadLog() }
-      reading.release()
-      await #expect(throws: SQLiteError.self) { try await read.value }
-      let refused = await #expect(throws: SQLiteError.self) { try await emptying.value }
-      #expect(
-        Self.isOfADamagedFile(refused, at: .emptyWriteAheadLog), "\(String(describing: refused))")
-      #expect(Self.atThePath(path) == there)
-      #expect(try await db.lostFiles() == [], "nothing else tells of it")
-      await db.closeGivingUpLostFiles()
-      #expect(Self.atThePath(path) == there)
     }
   }
 
   @Test func aReadThatFailsWhileTheEmptyingWaitsForItsTurnKeepsTheLogOutOfTheFile() async throws {
     try await withScratch { folder in
-      let (db, path) = try await Self.database(folder)
-      let writing = Latch()
-      async let written: Void = db.write { _ in try writing.hold() }
-      try await writing.waitEntered()
-      async let refused = Self.isEmptied(db)
-      try await until(
-        { db.writer.stateNow.callsThatWait == 1 },
-        awaiting: "emptyWriteAheadLog() to wait behind the write")
-      try Self.cut(path)
-      let there = Self.atThePath(path)
-      try await Self.readMeetsTheDamage(of: db)
-      writing.release()
-      try await written
-      #expect(Self.isOfADamagedFile(await refused, at: .emptyWriteAheadLog))
-      #expect(Self.atThePath(path) == there)
-      await db.closeGivingUpLostFiles()
+      try await withHolds { holds in
+        let (db, path) = try await Self.database(folder)
+        let written = try await holds.write(of: db)
+        let refused = holds.task { await Self.isEmptied(db) }
+        try await until(
+          { db.writer.stateNow.callsThatWait == 1 },
+          awaiting: "emptyWriteAheadLog() to wait behind the write")
+        try Self.cut(path)
+        let there = Self.atThePath(path)
+        try await Self.readMeetsTheDamage(of: db)
+        try await written.end()
+        #expect(Self.isOfADamagedFile(try await refused.value, at: .emptyWriteAheadLog))
+        #expect(Self.atThePath(path) == there)
+        await db.closeGivingUpLostFiles()
+      }
     }
   }
 
@@ -177,57 +178,61 @@ import Testing
 
   @Test func readsUnderWayOfWhichNoneFailsAreWaitedForAndTheLogIsEmptied() async throws {
     try await withScratch { folder in
-      let (db, path) = try await Self.database(folder)
-      let readings = (0..<db.readerCount).map { _ in Latch() }
-      let reads = readings.map { reading in
-        Task {
-          try await db.read { tx in
-            try reading.hold()
-            return try tx.oneValue(Self.count) as Int64
+      try await withHolds { holds in
+        let (db, path) = try await Self.database(folder)
+        let readings = (0..<db.readerCount).map { _ in holds.latch() }
+        let reads = readings.map { reading in
+          holds.task {
+            try await db.read { tx in
+              try reading.hold()
+              return try tx.oneValue(Self.count) as Int64
+            }
           }
         }
+        for reading in readings { try await reading.waitEntered() }
+        let there = Self.atThePath(path)
+        let emptying = try await callWaitingForALock { try await db.emptyWriteAheadLog() }
+        #expect(Self.atThePath(path) == there, "nothing is copied before the reads have ended")
+        for reading in readings { reading.release() }
+        for read in reads { #expect(try await read.value == 270_004) }
+        try await emptying.value
+        #expect(Self.atThePath(path)[1] == Data())
+        try await db.closeWithEveryFileThere()
       }
-      for reading in readings { try await reading.waitEntered() }
-      let there = Self.atThePath(path)
-      let emptying = try await callWaitingForALock { try await db.emptyWriteAheadLog() }
-      #expect(Self.atThePath(path) == there, "nothing is copied before the reads have ended")
-      for reading in readings { reading.release() }
-      for read in reads { #expect(try await read.value == 270_004) }
-      try await emptying.value
-      #expect(Self.atThePath(path)[1] == Data())
-      try await db.closeWithEveryFileThere()
     }
   }
 
   @Test func aReadUnderWayThatFailsAfterACloseWasCalledKeepsTheDatabaseOpen() async throws {
     try await withScratch { folder in
-      let (db, path) = try await Self.database(folder)
-      let reading = Latch()
-      let read = Task {
-        try await db.read { tx in
-          try reading.hold()
-          _ = try tx.oneValue(Self.count) as Int64
+      try await withHolds { holds in
+        let (db, path) = try await Self.database(folder)
+        let reading = holds.latch()
+        let read = holds.task {
+          try await db.read { tx in
+            try reading.hold()
+            _ = try tx.oneValue(Self.count) as Int64
+          }
         }
-      }
-      try await reading.waitEntered()
-      try Self.cut(path)
-      let there = Self.atThePath(path)
-      async let met = db.close()
-      try await untilCloseBegan(refusing: { try await db.read { _ in } })
-      reading.release()
-      await #expect(throws: SQLiteError.self) { try await read.value }
-      for answer in [await met, await db.close()] {
-        guard case .stillOpenAsAFileIsDamaged(let error) = answer else {
-          Issue.record("the close answered \(answer)")
-          continue
+        try await reading.waitEntered()
+        try Self.cut(path)
+        let there = Self.atThePath(path)
+        let met = holds.task { await db.close() }
+        try await untilCloseBegan(refusing: { try await db.read { _ in } })
+        reading.release()
+        await #expect(throws: SQLiteError.self) { try await read.value }
+        for answer in [try await met.value, await db.close()] {
+          guard case .stillOpenAsAFileIsDamaged(let error) = answer else {
+            Issue.record("the close answered \(answer)")
+            continue
+          }
+          #expect(Self.isOfADamagedFile(error, at: .close), "\(error)")
         }
-        #expect(Self.isOfADamagedFile(error, at: .close), "\(error)")
+        #expect(Self.atThePath(path) == there)
+        #expect(try await db.read { tx in try tx.oneValue("SELECT 1") as Int64 } == 1)
+        await db.closeGivingUpLostFiles()
+        #expect(Self.atThePath(path) == there)
+        #expect(try openPaths().count { $0.contains(folder.lastPathComponent) } == 0)
       }
-      #expect(Self.atThePath(path) == there)
-      #expect(try await db.read { tx in try tx.oneValue("SELECT 1") as Int64 } == 1)
-      await db.closeGivingUpLostFiles()
-      #expect(Self.atThePath(path) == there)
-      #expect(try openPaths().count { $0.contains(folder.lastPathComponent) } == 0)
     }
   }
 

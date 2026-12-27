@@ -714,29 +714,28 @@ private enum Cut: String, CaseIterable, CustomTestStringConvertible {
 
   @Test func aCopyCancelledWhileItWaitsForAReaderMakesNoFile() async throws {
     try await withScratch { folder in
-      let (db, _) = try await made(folder)
-      let latches = (0..<db.readerCount).map { _ in Latch() }
-      let reads = latches.map { latch in Task { try await db.read { _ in try latch.hold() } } }
-      defer { for latch in latches { latch.release() } }
-      for latch in latches { try await latch.waitEntered() }
-      let copy = folder.appending(path: "copy.db").path
-      let order = CallOrder()
-      let ended = DispatchSemaphore(value: 0)
-      let cancelled = Task(executorPreference: order) {
-        defer { ended.signal() }
-        try await db.writeCopy(to: copy)
+      try await withHolds { holds in
+        let (db, _) = try await made(folder)
+        let reads = try await holds.reads(db.readerCount, of: db)
+        let copy = folder.appending(path: "copy.db").path
+        let order = CallOrder()
+        let ended = DispatchSemaphore(value: 0)
+        let cancelled = holds.task(executorPreference: order) {
+          defer { ended.signal() }
+          try await db.writeCopy(to: copy)
+        }
+        await order.allCalled()
+        cancelled.cancel()
+        // the caller is told at once, while every reader is still held
+        try await waitOffPool(
+          for: ended, awaiting: "the end of the db.writeCopy cancelled while it waited for a reader"
+        )
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        try await reads.end()
+        // the readers have ended every call before it by then
+        try await db.closeWithEveryFileThere()
+        #expect(filesOf(copy) == [])
       }
-      await order.allCalled()
-      cancelled.cancel()
-      // the caller is told at once, while every reader is still held
-      try await waitOffPool(
-        for: ended, awaiting: "the end of the db.writeCopy cancelled while it waited for a reader")
-      await #expect(throws: CancellationError.self) { try await cancelled.value }
-      for latch in latches { latch.release() }
-      for read in reads { try await read.value }
-      // the readers have ended every call before it by then
-      try await db.closeWithEveryFileThere()
-      #expect(filesOf(copy) == [])
     }
   }
 

@@ -80,28 +80,33 @@ import Testing
 
   @Test func aCloseRunsTheCallsMadeBeforeItAndThenLooks() async throws {
     try await withScratch { folder in
-      let (db, path) = try await database(folder)
-      let (reading, writing) = (Latch(), Latch())
-      async let read: Void = db.read { _ in try reading.hold() }
-      async let written: Void = db.write { tx in
-        try writing.hold()
-        try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)")
+      try await withHolds { holds in
+        let (db, path) = try await database(folder)
+        let (reading, writing) = (holds.latch(), holds.latch())
+        let read = holds.task { try await db.read { _ in try reading.hold() } }
+        let written = holds.task {
+          try await db.write { tx in
+            try writing.hold()
+            try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)")
+          }
+        }
+        try await reading.waitEntered()
+        try await writing.waitEntered()
+        let met = holds.task { await db.close() }
+        try await untilCloseBegan(refusing: { _ = try await db.lostFiles() })
+        await #expect(throws: SQLiteError.closed) { try await db.lostFiles() }
+        // lost only now, so that a look before the calls had run would find none
+        try FileManager.default.removeItem(atPath: path + "-wal")
+        reading.release()
+        writing.release()
+        try await read.value
+        try await written.value
+        #expect(
+          try await met.value
+            == .stillOpen(lostFiles: [SQLiteLostFile(path: path + "-wal", loss: .missing)]))
+        #expect(try await rowCountOfT(in: db) == 3)
+        await db.closeGivingUpLostFiles()
       }
-      try await reading.waitEntered()
-      try await writing.waitEntered()
-      async let met = db.close()
-      try await untilCloseBegan(refusing: { _ = try await db.lostFiles() })
-      await #expect(throws: SQLiteError.closed) { try await db.lostFiles() }
-      // lost only now, so that a look before the calls had run would find none
-      try FileManager.default.removeItem(atPath: path + "-wal")
-      reading.release()
-      writing.release()
-      try await read
-      try await written
-      #expect(
-        await met == .stillOpen(lostFiles: [SQLiteLostFile(path: path + "-wal", loss: .missing)]))
-      #expect(try await rowCountOfT(in: db) == 3)
-      await db.closeGivingUpLostFiles()
     }
   }
 

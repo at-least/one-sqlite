@@ -623,63 +623,63 @@ func wholeReads(in plan: [String]) -> [String] {
   /// Both ways out leave no connection noting, by which the next call would be refused, or given what ran before it.
   @Test func aBodyThatThrowsIsThrownAndACancelledTestLeavesNothingBehind() async throws {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder)
-      await #expect(throws: NeverHappened.self) {
-        try await statementsThatRan(on: db) {
-          _ = try await onEveryReader(of: db) { tx, _ in try tx.rows("SELECT 'thrown'").count }
-          throw NeverHappened("a body's own error")
-        }
-      }
-      let inside = Latch()
-      let test = Task {
-        try await statementsThatRan(on: db) {
-          try await db.read { tx in
-            _ = try tx.rows("SELECT 'cancelled'")
-            try inside.hold()
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder)
+        await #expect(throws: NeverHappened.self) {
+          try await statementsThatRan(on: db) {
+            _ = try await onEveryReader(of: db) { tx, _ in try tx.rows("SELECT 'thrown'").count }
+            throw NeverHappened("a body's own error")
           }
-          try Task.checkCancellation()
         }
+        let inside = holds.latch()
+        let test = holds.task {
+          try await statementsThatRan(on: db) {
+            try await db.read { tx in
+              _ = try tx.rows("SELECT 'cancelled'")
+              try inside.hold()
+            }
+            try Task.checkCancellation()
+          }
+        }
+        try await inside.waitEntered()
+        test.cancel()
+        inside.release()
+        await #expect(throws: CancellationError.self) { _ = try await test.value }
+        let texts = try await texts(ofWhatRunsOn: db) {
+          try await db.write { tx in _ = try tx.rows("SELECT 'next'") }
+        }
+        #expect(texts == ["SELECT 'next'"])
+        try await db.closeWithEveryFileThere()
       }
-      try await inside.waitEntered()
-      test.cancel()
-      inside.release()
-      await #expect(throws: CancellationError.self) { _ = try await test.value }
-      let texts = try await texts(ofWhatRunsOn: db) {
-        try await db.write { tx in _ = try tx.rows("SELECT 'next'") }
-      }
-      #expect(texts == ["SELECT 'next'"])
-      try await db.closeWithEveryFileThere()
     }
   }
 
   /// Of two calls at once, while every reader is held, one is refused: the other has the writer then, and waits for the readers.
   @Test func aTestCancelledWhileTheCallWaitsForAReaderLeavesNothingBehind() async throws {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder)
-      let latches = (0..<db.readerCount).map { _ in Latch() }
-      let reads = latches.map { latch in Task { try await db.read { _ in try latch.hold() } } }
-      defer { for latch in latches { latch.release() } }
-      for latch in latches { try await latch.waitEntered() }
-      let refused = Counter()
-      let calls = (0..<2).map { _ in
-        Task {
-          do {
-            _ = try await statementsThatRan(on: db) { try Task.checkCancellation() }
-          } catch is SQLiteTestingError {
-            refused.add()
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder)
+        let reads = try await holds.reads(db.readerCount, of: db)
+        let refused = Counter()
+        let calls = (0..<2).map { _ in
+          holds.task {
+            do {
+              _ = try await statementsThatRan(on: db) { try Task.checkCancellation() }
+            } catch is SQLiteTestingError {
+              refused.add()
+            }
           }
         }
+        try await until({ refused.now == 1 }, awaiting: "the refusal of one of two calls at once")
+        for call in calls { call.cancel() }
+        try await reads.end()
+        for call in calls { _ = await call.result }
+        let texts = try await texts(ofWhatRunsOn: db) {
+          try await db.read { tx in _ = try tx.rows("SELECT 'next'") }
+        }
+        #expect(texts == ["SELECT 'next'"])
+        try await db.closeWithEveryFileThere()
       }
-      try await until({ refused.now == 1 }, awaiting: "the refusal of one of two calls at once")
-      for call in calls { call.cancel() }
-      for latch in latches { latch.release() }
-      for read in reads { try await read.value }
-      for call in calls { _ = await call.result }
-      let texts = try await texts(ofWhatRunsOn: db) {
-        try await db.read { tx in _ = try tx.rows("SELECT 'next'") }
-      }
-      #expect(texts == ["SELECT 'next'"])
-      try await db.closeWithEveryFileThere()
     }
   }
 

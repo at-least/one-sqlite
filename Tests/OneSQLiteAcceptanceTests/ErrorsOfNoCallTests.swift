@@ -70,26 +70,25 @@ import Testing
 
   @Test func aCallThatMeetsALockThrowsTheErrorMadeForIt() async throws {
     try await withScratch { folder in
-      let wait = Duration.milliseconds(20)
-      let db = try await freshDatabase(folder, busyTimeout: wait)
-      let other = try await freshReaderAndWriter(of: folder)
-      let path = try realPath(folder) + "/test.db"
-      let holding = Latch()
-      async let held: Void = other.write { _ in try holding.hold() }
-      try await holding.waitEntered()
-      let write = await #expect(throws: SQLiteError.self) { try await db.write { _ in } }
-      #expect(
-        try write
-          == errorOfACall(.beginWrite, extendedCode: 5, busyTimeout: wait, onDatabaseAt: path))
-      let emptied = await #expect(throws: SQLiteError.self) { try await db.emptyWriteAheadLog() }
-      #expect(
-        try emptied
-          == errorOfACall(
-            .emptyWriteAheadLog, extendedCode: 5, busyTimeout: wait, onDatabaseAt: path))
-      holding.release()
-      try await held
-      try await other.closeWithEveryFileThere()
-      try await db.closeWithEveryFileThere()
+      try await withHolds { holds in
+        let wait = Duration.milliseconds(20)
+        let db = try await freshDatabase(folder, busyTimeout: wait)
+        let other = try await freshReaderAndWriter(of: folder)
+        let path = try realPath(folder) + "/test.db"
+        let held = try await holds.write(of: other)
+        let write = await #expect(throws: SQLiteError.self) { try await db.write { _ in } }
+        #expect(
+          try write
+            == errorOfACall(.beginWrite, extendedCode: 5, busyTimeout: wait, onDatabaseAt: path))
+        let emptied = await #expect(throws: SQLiteError.self) { try await db.emptyWriteAheadLog() }
+        #expect(
+          try emptied
+            == errorOfACall(
+              .emptyWriteAheadLog, extendedCode: 5, busyTimeout: wait, onDatabaseAt: path))
+        try await held.end()
+        try await other.closeWithEveryFileThere()
+        try await db.closeWithEveryFileThere()
+      }
     }
   }
 

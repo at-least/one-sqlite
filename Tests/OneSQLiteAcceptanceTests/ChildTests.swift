@@ -9,10 +9,19 @@ import Testing
     @Test func theOutputOfAChildEndsOnceTheChildClosesIt() async throws {
       // it stays, stopped, so that only its close can end the output
       let child = try Child("/bin/sh", arguments: ["-c", "exec 1>&-; kill -STOP $$"])
-      defer { #expect(throws: Never.self) { try child.kill() } }
-      let ended = Counter()
-      Task { if await child.nextLine() == nil { ended.add() } }
-      try await until({ ended.now == 1 }, awaiting: "the end of the output that sh closed")
+      let answers = Events()
+      let reading = Task {
+        answers.add(await child.nextLine().map { "the line \($0)" } ?? "the end")
+      }
+      let waited = await Result {
+        try await until(
+          { !answers.list.isEmpty }, awaiting: "the end of the output that sh closed")
+      }
+      // by it a read that still waits ends, so that none is left to the task
+      _ = try child.kill()
+      await reading.value
+      try waited.get()
+      #expect(answers.list == ["the end"])
     }
 
     /// A descriptor that was closed may be another file's by the time it is read.

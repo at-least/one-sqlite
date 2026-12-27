@@ -86,10 +86,19 @@ public func waitFor(
 public final class Latch: Sendable {
   private let entered = DispatchSemaphore(value: 0)
   private let released = DispatchSemaphore(value: 0)
+  private let isHeld = Mutex(false)
 
+  @available(
+    *, unavailable,
+    message:
+      "write holds.latch() inside withHolds { holds in … }, which releases it on each way out of the test"
+  )
   public init() {}
 
+  fileprivate init(ofHolds: Void) {}
+
   public func hold(file: String = #fileID, line: Int = #line) throws {
+    isHeld.withLock { $0 = true }
     entered.signal()
     try waitFor(released, awaiting: "release() of the Latch held here", file: file, line: line)
   }
@@ -100,6 +109,11 @@ public final class Latch: Sendable {
   }
 
   public func release() { released.signal() }
+
+  /// For a call that has ended: a wait of `Holds` for it to hold this latch then ends.
+  fileprivate func callEnded() { entered.signal() }
+
+  fileprivate var wasHeld: Bool { isHeld.withLock { $0 } }
 
   /// Waits for each of `latches` to be held, then releases them all, on one thread of its own: from the first hold to the
   /// release nothing waits for a turn on the tests' threads, however many latches there are. Released where one is never held
@@ -392,62 +406,193 @@ public func logPath(besideFileAt path: String) throws -> String {
   try realPath(URL(filePath: path)) + "-wal"
 }
 
-/// What `body` gives on each reader of `db`, with a number of its own from 1 on: each is held until all have a read.
-public func onEveryReader<T: Sendable>(
-  of db: SQLiteDatabase, _ body: @escaping @Sendable (SQLiteReadTx, _ reader: Int) throws -> T
-) async throws -> [T] {
-  let latches = (0..<db.readerCount).map { _ in Latch() }
-  let reads = latches.enumerated().map { n, latch in
-    Task {
-      try await db.read { tx in
-        try latch.hold()
-        return try body(tx, n + 1)
+/// The latches and tasks of one test, which are let go and awaited on each way out of `withHolds`.
+public final class Holds: Sendable {
+  private struct Started: Sendable {
+    let cancel: @Sendable () -> Void
+    let end: @Sendable () async -> Void
+  }
+
+  private let latches = Mutex<[Latch]>([])
+  private let tasks = Mutex<[Started]>([])
+
+  fileprivate init() {}
+
+  /// A latch that is released on each way out. The test may release it before.
+  public func latch() -> Latch {
+    let latch = Latch(ofHolds: ())
+    latches.withLock { $0.append(latch) }
+    return latch
+  }
+
+  /// A task that is awaited on each way out, and cancelled first where the body of `withHolds` threw: what it gives or
+  /// throws is the test's to look at.
+  @discardableResult
+  public func task<T: Sendable>(
+    executorPreference: (any TaskExecutor)? = nil,
+    _ operation: @escaping @Sendable () async throws -> T
+  ) -> Task<T, any Error> {
+    keep(Task(executorPreference: executorPreference, operation: operation))
+  }
+
+  /// As `task`, for a task that something else began, as the one that `callWaitingForALock` gives.
+  @discardableResult
+  public func keep<T: Sendable, Failure>(_ task: Task<T, Failure>) -> Task<T, Failure> {
+    tasks.withLock {
+      $0.append(Started(cancel: { task.cancel() }, end: { _ = await task.result }))
+    }
+    return task
+  }
+
+  /// A write of `db` that has done `first` and is held in its body. Returns once it is.
+  public func write(
+    of db: SQLiteDatabase,
+    after first: @escaping @Sendable (SQLiteWriteTx) throws -> Void = { _ in },
+    file: String = #fileID, line: Int = #line
+  ) async throws -> HeldCalls {
+    let latch = latch()
+    let write = call(holdingAt: latch) {
+      try await db.write { tx in
+        try first(tx)
+        try latch.hold(file: file, line: line)
       }
     }
+    let held = HeldCalls(latches: [latch], calls: [write])
+    try await Self.untilHeld(held, file: file, line: line)
+    return held
   }
-  for latch in latches { try await latch.waitEntered() }
-  for latch in latches { latch.release() }
-  var values: [T] = []
-  for read in reads { values.append(try await read.value) }
-  return values
+
+  /// `count` reads of `db`, each of which has done `first` and is held in its body, and so on a reader of its own. Returns
+  /// once all are.
+  public func reads(
+    _ count: Int, of db: SQLiteDatabase,
+    eachAfter first: @escaping @Sendable (SQLiteReadTx) throws -> Void = { _ in },
+    file: String = #fileID, line: Int = #line
+  ) async throws -> HeldCalls {
+    let latches = (0..<count).map { _ in latch() }
+    let reads = latches.map { latch in
+      call(holdingAt: latch) {
+        try await db.read { tx in
+          try first(tx)
+          try latch.hold(file: file, line: line)
+        }
+      }
+    }
+    let held = HeldCalls(latches: latches, calls: reads)
+    try await Self.untilHeld(held, file: file, line: line)
+    return held
+  }
+
+  fileprivate func call<T: Sendable>(
+    holdingAt latch: Latch, _ call: @escaping @Sendable () async throws -> T
+  ) -> Task<T, any Error> {
+    task {
+      defer { latch.callEnded() }
+      return try await call()
+    }
+  }
+
+  /// Returns once each of the calls holds its latch. Where one ended without that, its error is thrown.
+  private static func untilHeld(_ held: HeldCalls, file: String, line: Int) async throws {
+    try await untilHeld(held.latches, held.calls, file: file, line: line)
+  }
+
+  fileprivate static func untilHeld<T: Sendable>(
+    _ latches: [Latch], _ calls: [Task<T, any Error>], file: String, line: Int
+  ) async throws {
+    for (latch, call) in zip(latches, calls) {
+      do {
+        try await latch.waitEntered(file: file, line: line)
+      } catch {
+        // a call that threw says why another never came to be held: each is let go and ended first
+        for latch in latches { latch.release() }
+        for call in calls { call.cancel() }
+        for call in calls {
+          if case .failure(let thrown) = await call.result, !(thrown is CancellationError) {
+            throw thrown
+          }
+        }
+        throw error
+      }
+      if latch.wasHeld { continue }
+      _ = try await call.value
+      throw TestSupportFailure(
+        "a call that was to hold a Latch, waited for at \(file):\(line), returned without that, wanted it held: have the body of the call reach hold()"
+      )
+    }
+  }
+
+  fileprivate func letGo(cancelling: Bool) async {
+    let started = tasks.withLock { $0 }
+    if cancelling { for task in started { task.cancel() } }
+    for latch in latches.withLock({ $0 }) { latch.release() }
+    for task in started { await task.end() }
+  }
 }
 
-/// Runs `body` while `count` readers of `db` are held, each by a read of its own that has done `first`. Whichever way it ends, also
-/// where a reader never came to be held, they are let go and their reads have ended before this returns or throws, so that a
-/// caller may delete the folder. An error of `body` goes before one of theirs.
+/// Calls of a database that are held in their bodies, as `Holds` made them.
+public struct HeldCalls: Sendable {
+  fileprivate let latches: [Latch]
+  fileprivate let calls: [Task<Void, any Error>]
+
+  /// Lets the calls go on.
+  public func release() { for latch in latches { latch.release() } }
+
+  /// Lets the calls go on and waits for their ends, and throws what one of them threw.
+  public func end() async throws {
+    release()
+    for call in calls { try await call.value }
+  }
+}
+
+/// Runs `body` with latches and tasks of its own. Whichever way it ends, each latch is released and each task has ended before
+/// this returns or throws, so that no thread stays held and a caller may delete the folder.
+public func withHolds<T>(_ body: (Holds) async throws -> T) async throws -> T {
+  let holds = Holds()
+  do {
+    let value = try await body(holds)
+    await holds.letGo(cancelling: false)
+    return value
+  } catch {
+    await holds.letGo(cancelling: true)
+    throw error
+  }
+}
+
+/// What `body` gives on each reader of `db`, with a number of its own from 1 on: each is held until all have a read.
+public func onEveryReader<T: Sendable>(
+  of db: SQLiteDatabase, file: String = #fileID, line: Int = #line,
+  _ body: @escaping @Sendable (SQLiteReadTx, _ reader: Int) throws -> T
+) async throws -> [T] {
+  try await withHolds { holds in
+    let latches = (0..<db.readerCount).map { _ in holds.latch() }
+    let reads = latches.enumerated().map { n, latch in
+      holds.call(holdingAt: latch) {
+        try await db.read { tx in
+          try latch.hold(file: file, line: line)
+          return try body(tx, n + 1)
+        }
+      }
+    }
+    try await Holds.untilHeld(latches, reads, file: file, line: line)
+    for latch in latches { latch.release() }
+    var values: [T] = []
+    for read in reads { values.append(try await read.value) }
+    return values
+  }
+}
+
+/// Runs `body` while `count` readers of `db` are held, each by a read of its own that has done `first`, and lets them go as
+/// `withHolds` does. An error of `body` goes before one of theirs.
 public func withReadersHeld<T>(
   _ count: Int, of db: SQLiteDatabase,
   eachAfter first: @escaping @Sendable (SQLiteReadTx) throws -> Void = { _ in },
   file: String = #fileID, line: Int = #line, _ body: () async throws -> T
 ) async throws -> T {
-  let latches = (0..<count).map { _ in Latch() }
-  let reads = latches.map { latch in
-    Task {
-      try await db.read { tx in
-        try first(tx)
-        try latch.hold(file: file, line: line)
-      }
-    }
+  try await withHolds { holds in
+    let reads = try await holds.reads(count, of: db, eachAfter: first, file: file, line: line)
+    let value = try await body()
+    try await reads.end()
+    return value
   }
-  func letGo() async -> [any Error] {
-    for latch in latches { latch.release() }
-    var errors: [any Error] = []
-    for read in reads {
-      if case .failure(let error) = await read.result { errors.append(error) }
-    }
-    return errors
-  }
-  do {
-    for latch in latches { try await latch.waitEntered(file: file, line: line) }
-  } catch {
-    // that of `first`, where it threw, says why its reader was never held
-    throw await letGo().first ?? error
-  }
-  let value: T
-  do { value = try await body() } catch {
-    _ = await letGo()
-    throw error
-  }
-  if let error = await letGo().first { throw error }
-  return value
 }

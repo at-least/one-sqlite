@@ -100,28 +100,27 @@ import Testing
 
   @Test func aReadThatWaitsItsWholeLimitForAReaderIsToldWhileTheReadersAreHeld() async throws {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder)
-      let held = (0..<db.readerCount).map { _ in Latch() }
-      let holders = held.map { latch in Task { try await db.read { _ in try latch.hold() } } }
-      for latch in held { try await latch.waitEntered() }
-      let limit = Duration.seconds(1)
-      let ran = Counter()
-      let ended = DispatchSemaphore(value: 0)
-      let waiting = Task {
-        defer { ended.signal() }
-        try await db.read(within: limit) { _ in ran.add() }
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder)
+        let holders = try await holds.reads(db.readerCount, of: db)
+        let limit = Duration.seconds(1)
+        let ran = Counter()
+        let ended = DispatchSemaphore(value: 0)
+        let waiting = holds.task {
+          defer { ended.signal() }
+          try await db.read(within: limit) { _ in ran.add() }
+        }
+        try await waitOffPool(
+          for: ended,
+          awaiting: "the end of db.read(within: \(limit)) called while all four readers are held")
+        await #expect(throws: SQLiteError.timedOut(sql: nil, limit: limit)) {
+          try await waiting.value
+        }
+        try await holders.end()
+        // a read after them: had the refused one stayed queued, it ran before this one
+        #expect(try await rowCountOfT(in: db) == 0)
+        #expect(ran.now == 0, "the refused read's body ran \(ran.now) times, want 0")
       }
-      try await waitOffPool(
-        for: ended,
-        awaiting: "the end of db.read(within: \(limit)) called while all four readers are held")
-      await #expect(throws: SQLiteError.timedOut(sql: nil, limit: limit)) {
-        try await waiting.value
-      }
-      for latch in held { latch.release() }
-      for holder in holders { try await holder.value }
-      // a read after them: had the refused one stayed queued, it ran before this one
-      #expect(try await rowCountOfT(in: db) == 0)
-      #expect(ran.now == 0, "the refused read's body ran \(ran.now) times, want 0")
     }
   }
 

@@ -29,27 +29,31 @@ import Testing
 
   @Test func filesThatAreGivenUpAreSoForACloseThatHasBegunBefore() async throws {
     try await withScratch { folder in
-      let (db, log) = try await Self.database(folder)
-      let (writing, reading) = (Latch(), Latch())
-      async let written: Void = db.write { _ in try writing.hold() }
-      try await writing.waitEntered()
-      try FileManager.default.removeItem(atPath: log)
-      async let met = db.close()
-      try await Self.untilTheLookOfACloseWaits(for: db)
-      async let held = db.readers.afterTheCalls { _ in Result { try reading.hold() } }
-      try await reading.waitEntered()
-      async let givenUp: Void = db.closeGivingUpLostFiles()
-      try await until(
-        { db.writer.stateNow.givesUpLostFiles },
-        awaiting: "the writer to be told that the files are given up, with a reader held still")
-      writing.release()
-      try await written
-      reading.release()
-      try await held?.get()
-      await givenUp
-      #expect(await met == .closed)
-      #expect(try Self.openFiles(in: folder) == 0, "no connection stays open")
-      await #expect(throws: SQLiteError.closed) { try await db.lostFiles() }
+      try await withHolds { holds in
+        let (db, log) = try await Self.database(folder)
+        let (writing, reading) = (holds.latch(), holds.latch())
+        let written = holds.task { try await db.write { _ in try writing.hold() } }
+        try await writing.waitEntered()
+        try FileManager.default.removeItem(atPath: log)
+        let met = holds.task { await db.close() }
+        try await Self.untilTheLookOfACloseWaits(for: db)
+        let held = holds.task {
+          await db.readers.afterTheCalls { _ in Result { try reading.hold() } }
+        }
+        try await reading.waitEntered()
+        let givenUp = holds.task { await db.closeGivingUpLostFiles() }
+        try await until(
+          { db.writer.stateNow.givesUpLostFiles },
+          awaiting: "the writer to be told that the files are given up, with a reader held still")
+        writing.release()
+        try await written.value
+        reading.release()
+        try await held.value?.get()
+        try await givenUp.value
+        #expect(try await met.value == .closed)
+        #expect(try Self.openFiles(in: folder) == 0, "no connection stays open")
+        await #expect(throws: SQLiteError.closed) { try await db.lostFiles() }
+      }
     }
   }
 
@@ -59,24 +63,24 @@ import Testing
     of db: SQLiteDatabase, whenTheWriter hasBegun: @escaping @Sendable (Connection) -> Bool,
     _ helper: @escaping @Sendable (Task<SQLiteClose, Never>) async throws -> T
   ) async throws -> T {
-    let reading = Latch()
-    async let held: Void = db.read { _ in try reading.hold() }
-    try await reading.waitEntered()
-    let (closes, close) = AsyncStream.makeStream(of: Void.self)
-    let met = Task {
-      for await _ in closes {}
-      return await db.close()
+    try await withHolds { holds in
+      let held = try await holds.reads(1, of: db)
+      let (closes, close) = AsyncStream.makeStream(of: Void.self)
+      let met = holds.keep(
+        Task {
+          for await _ in closes {}
+          return await db.close()
+        })
+      let helped = holds.task { try await helper(met) }
+      var hasTheWriter = false
+      try await until(
+        { hasTheWriter }, after: { hasTheWriter = await db.writer.afterTheCalls(hasBegun) == true },
+        awaiting: "the helper to have the writer")
+      close.finish()
+      try await untilCloseBegan(refusing: { try await db.read { _ in } })
+      try await held.end()
+      return try await helped.value
     }
-    async let helped = helper(met)
-    var hasTheWriter = false
-    try await until(
-      { hasTheWriter }, after: { hasTheWriter = await db.writer.afterTheCalls(hasBegun) == true },
-      awaiting: "the helper to have the writer")
-    close.finish()
-    try await untilCloseBegan(refusing: { try await db.read { _ in } })
-    reading.release()
-    try await held
-    return try await helped
   }
 
   @Test func aCloseThatBeginsWhileTheLookIsBeingRefusedLeavesNoConnectionRefusing() async throws {
@@ -129,29 +133,31 @@ import Testing
         processExitsWith: .success, observing: [\.standardErrorContent]
       ) {
         try await withScratch { folder in
-          let (db, log) = try await Self.database(folder)
-          let file = String(log.dropLast(4))
-          let writing = Latch()
-          async let written: Void = db.write { _ in try writing.hold() }
-          try await writing.waitEntered()
-          async let first = db.close()
-          try await Self.untilTheLookOfACloseWaits(for: db)
-          async let second = db.close()
-          async let taken = db.writer.afterTheCalls { _ in
-            Result { try FileManager.default.removeItem(atPath: log) }
+          try await withHolds { holds in
+            let (db, log) = try await Self.database(folder)
+            let file = String(log.dropLast(4))
+            let written = try await holds.write(of: db)
+            let first = holds.task { await db.close() }
+            try await Self.untilTheLookOfACloseWaits(for: db)
+            let second = holds.task { await db.close() }
+            let taken = holds.task {
+              await db.writer.afterTheCalls { _ in
+                Result { try FileManager.default.removeItem(atPath: log) }
+              }
+            }
+            try await until(
+              { db.writer.stateNow.callsThatWait == 2 },
+              awaiting: "the loss to wait behind the look")
+            let there = FileManager.default.contents(atPath: file)
+            try await written.end()
+            try await taken.value?.get()
+            let met = try await [first.value, second.value]
+            try #require(met == [.closed, .closed])
+            await #expect(throws: SQLiteError.closed) { try await db.write { _ in } }
+            try #require(FileManager.default.contents(atPath: file) == there)
+            try #require(!FileManager.default.fileExists(atPath: log))
+            try #require(try Self.openFiles(in: folder, of: "-wal") == 1, "the writer has it open")
           }
-          try await until(
-            { db.writer.stateNow.callsThatWait == 2 }, awaiting: "the loss to wait behind the look")
-          let there = FileManager.default.contents(atPath: file)
-          writing.release()
-          try await written
-          try await taken?.get()
-          let met = await [first, second]
-          try #require(met == [.closed, .closed])
-          await #expect(throws: SQLiteError.closed) { try await db.write { _ in } }
-          try #require(FileManager.default.contents(atPath: file) == there)
-          try #require(!FileManager.default.fileExists(atPath: log))
-          try #require(try Self.openFiles(in: folder, of: "-wal") == 1, "the writer has it open")
         }
       }
       let line = String(decoding: ended.standardErrorContent, as: UTF8.self)

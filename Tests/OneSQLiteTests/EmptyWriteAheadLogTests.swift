@@ -37,30 +37,30 @@ import Testing
     async throws
   {
     try await withScratch { folder in
-      let db = try await databaseHoldingTheText(folder, busyTimeout: .milliseconds(50))
-      if readIsNewest { try await db.write { tx in try tx.execute(Self.removing) } }
-      let reading = Latch()
-      let read = Task { try await db.read { _ in try reading.hold() } }
-      try await reading.waitEntered()
-      if !readIsNewest { try await db.write { tx in try tx.execute(Self.removing) } }
+      try await withHolds { holds in
+        let db = try await databaseHoldingTheText(folder, busyTimeout: .milliseconds(50))
+        if readIsNewest { try await db.write { tx in try tx.execute(Self.removing) } }
+        let read = try await holds.reads(1, of: db)
+        if !readIsNewest { try await db.write { tx in try tx.execute(Self.removing) } }
 
-      let log = try logPath(besideFileAt: folder.appending(path: "test.db").path)
-      await #expect(
-        throws: busy(
-          "a read under way, of this database or of another connection, or another connection's write held the log for the whole wait of 0.05 seconds",
-          after: .milliseconds(50), log: log
+        let log = try logPath(besideFileAt: folder.appending(path: "test.db").path)
+        await #expect(
+          throws: busy(
+            "a read under way, of this database or of another connection, or another connection's write held the log for the whole wait of 0.05 seconds",
+            after: .milliseconds(50), log: log
+          )
+        ) { try await db.emptyWriteAheadLog() }
+        #expect(
+          try filesHolding(textToForget, ofDatabaseAt: folder.appending(path: "test.db").path)
+            .contains("test.db-wal"))
+
+        try await read.end()
+        try await db.emptyWriteAheadLog()
+        #expect(
+          try filesHolding(textToForget, ofDatabaseAt: folder.appending(path: "test.db").path) == []
         )
-      ) { try await db.emptyWriteAheadLog() }
-      #expect(
-        try filesHolding(textToForget, ofDatabaseAt: folder.appending(path: "test.db").path)
-          .contains("test.db-wal"))
-
-      reading.release()
-      try await read.value
-      try await db.emptyWriteAheadLog()
-      #expect(
-        try filesHolding(textToForget, ofDatabaseAt: folder.appending(path: "test.db").path) == [])
-      try await db.closeWithEveryFileThere()
+        try await db.closeWithEveryFileThere()
+      }
     }
   }
 
@@ -124,53 +124,53 @@ import Testing
   /// that waits throws nothing and fails the test.
   @Test func aLogAnotherConnectionIsCopyingIsToldSoAtOnce() async throws {
     try await withScratch { folder in
-      let db = try await databaseHoldingTheText(folder, busyTimeout: longerThanPatience)
-      // of another database, as a read of this one is waited for before SQLite is asked
-      let holding = try SQLiteDatabase(
-        path: folder.appending(path: "test.db").path, file: .mustExist)
-      let reading = Latch()
-      let read = Task { try await holding.read { _ in try reading.hold() } }
-      try await reading.waitEntered()
-      try await db.write { tx in try tx.execute(Self.removing) }
-      let copying = Latch()
-      let copied = DispatchSemaphore(value: 0)
-      let path = folder.appending(path: "test.db").path
-      let thread = Thread {
-        defer { copied.signal() }
-        guard
-          let other = try? unsafe otherConnection(
-            path, flags: SQLITE_OPEN_READWRITE, running: "SELECT count(*) FROM \"t\"")
-        else { return }
-        unsafe sqlite3_busy_handler(
-          other,
-          { latch, _ in
-            guard let latch = unsafe latch else { return 0 }
-            try? unsafe Unmanaged<Latch>.fromOpaque(latch).takeUnretainedValue().hold()
-            return 0
-          }, unsafe Unmanaged.passUnretained(copying).toOpaque())
-        unsafe sqlite3_wal_checkpoint_v2(other, "main", SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
-        unsafe sqlite3_close_v2(other)
-      }
-      thread.start()
-      try await copying.waitEntered()
+      try await withHolds { holds in
+        let db = try await databaseHoldingTheText(folder, busyTimeout: longerThanPatience)
+        // of another database, as a read of this one is waited for before SQLite is asked
+        let holding = try SQLiteDatabase(
+          path: folder.appending(path: "test.db").path, file: .mustExist)
+        let read = try await holds.reads(1, of: holding)
+        try await db.write { tx in try tx.execute(Self.removing) }
+        let copying = holds.latch()
+        let copied = DispatchSemaphore(value: 0)
+        let path = folder.appending(path: "test.db").path
+        let thread = Thread {
+          defer { copied.signal() }
+          guard
+            let other = try? unsafe otherConnection(
+              path, flags: SQLITE_OPEN_READWRITE, running: "SELECT count(*) FROM \"t\"")
+          else { return }
+          unsafe sqlite3_busy_handler(
+            other,
+            { latch, _ in
+              guard let latch = unsafe latch else { return 0 }
+              try? unsafe Unmanaged<Latch>.fromOpaque(latch).takeUnretainedValue().hold()
+              return 0
+            }, unsafe Unmanaged.passUnretained(copying).toOpaque())
+          unsafe sqlite3_wal_checkpoint_v2(other, "main", SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
+          unsafe sqlite3_close_v2(other)
+        }
+        thread.start()
+        try await copying.waitEntered()
 
-      let log = try logPath(besideFileAt: folder.appending(path: "test.db").path)
-      await #expect(
-        throws: busy(
-          "another connection was copying the log into the file, or recovering the log after a crash, which SQLite does not wait for",
-          after: longerThanPatience, log: log
+        let log = try logPath(besideFileAt: folder.appending(path: "test.db").path)
+        await #expect(
+          throws: busy(
+            "another connection was copying the log into the file, or recovering the log after a crash, which SQLite does not wait for",
+            after: longerThanPatience, log: log
+          )
+        ) { try await db.emptyWriteAheadLog() }
+
+        copying.release()
+        try await waitOffPool(for: copied, awaiting: "the other connection to end its checkpoint")
+        try await read.end()
+        try await db.emptyWriteAheadLog()
+        #expect(
+          try filesHolding(textToForget, ofDatabaseAt: folder.appending(path: "test.db").path) == []
         )
-      ) { try await db.emptyWriteAheadLog() }
-
-      copying.release()
-      try await waitOffPool(for: copied, awaiting: "the other connection to end its checkpoint")
-      reading.release()
-      try await read.value
-      try await db.emptyWriteAheadLog()
-      #expect(
-        try filesHolding(textToForget, ofDatabaseAt: folder.appending(path: "test.db").path) == [])
-      try await holding.closeWithEveryFileThere()
-      try await db.closeWithEveryFileThere()
+        try await holding.closeWithEveryFileThere()
+        try await db.closeWithEveryFileThere()
+      }
     }
   }
 
@@ -178,40 +178,36 @@ import Testing
   /// read reads the file alone.
   @Test func aReadThatStartsOnceTheLogIsCopiedIsNotWaitedFor() async throws {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder, readers: 2, busyTimeout: longerThanPatience)
-      let holding = try SQLiteDatabase(
-        path: folder.appending(path: "test.db").path, file: .mustExist)
-      let reading = Latch()
-      let read = Task { try await holding.read { _ in try reading.hold() } }
-      try await reading.waitEntered()
-      let other = try unsafe otherConnection(
-        folder.appending(path: "test.db").path, flags: SQLITE_OPEN_READWRITE,
-        running: "SELECT count(*) FROM \"t\"")
-      defer { unsafe sqlite3_close_v2(other) }
-      let emptying = Task { try await db.emptyWriteAheadLog() }
-      try await until(
-        {
-          var frames: Int32 = 0
-          var copied: Int32 = 0
-          let code = unsafe sqlite3_wal_checkpoint_v2(
-            other, "main", SQLITE_CHECKPOINT_NOOP, &frames, &copied)
-          return code == SQLITE_OK && frames > 0 && copied == frames
-        },
-        awaiting:
-          "emptyWriteAheadLog() to copy the whole log while a read of another database is under way"
-      )
-      let readingLater = Latch()
-      let laterRead = Task { try await db.read { _ in try readingLater.hold() } }
-      try await readingLater.waitEntered()
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder, readers: 2, busyTimeout: longerThanPatience)
+        let holding = try SQLiteDatabase(
+          path: folder.appending(path: "test.db").path, file: .mustExist)
+        let read = try await holds.reads(1, of: holding)
+        let other = try unsafe otherConnection(
+          folder.appending(path: "test.db").path, flags: SQLITE_OPEN_READWRITE,
+          running: "SELECT count(*) FROM \"t\"")
+        defer { unsafe sqlite3_close_v2(other) }
+        let emptying = holds.task { try await db.emptyWriteAheadLog() }
+        try await until(
+          {
+            var frames: Int32 = 0
+            var copied: Int32 = 0
+            let code = unsafe sqlite3_wal_checkpoint_v2(
+              other, "main", SQLITE_CHECKPOINT_NOOP, &frames, &copied)
+            return code == SQLITE_OK && frames > 0 && copied == frames
+          },
+          awaiting:
+            "emptyWriteAheadLog() to copy the whole log while a read of another database is under way"
+        )
+        let laterRead = try await holds.reads(1, of: db)
 
-      reading.release()
-      try await read.value
-      try await emptying.value
+        try await read.end()
+        try await emptying.value
 
-      readingLater.release()
-      try await laterRead.value
-      try await holding.closeWithEveryFileThere()
-      try await db.closeWithEveryFileThere()
+        try await laterRead.end()
+        try await holding.closeWithEveryFileThere()
+        try await db.closeWithEveryFileThere()
+      }
     }
   }
 

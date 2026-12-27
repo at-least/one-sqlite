@@ -15,23 +15,25 @@ import Testing
   /// SQLite's connection is used by one thread at a time, and the compiler does not see a lane give the same one to two.
   @Test func callsThatRunSideBySideEachHaveAConnectionOfTheirOwn() async throws {
     try await withScratch { folder in
-      let lane = Lane(try connections(4, in: folder))
-      try lane.start(named: "sqlite test")
-      let latches = (0..<4).map { _ in Latch() }
-      let calls = latches.map { latch in
-        Task {
-          try await lane.perform { connection in
-            try latch.hold()
-            return ObjectIdentifier(connection)
+      try await withHolds { holds in
+        let lane = Lane(try connections(4, in: folder))
+        try lane.start(named: "sqlite test")
+        let latches = (0..<4).map { _ in holds.latch() }
+        let calls = latches.map { latch in
+          holds.task {
+            try await lane.perform { connection in
+              try latch.hold()
+              return ObjectIdentifier(connection)
+            }
           }
         }
+        for latch in latches { try await latch.waitEntered() }
+        for latch in latches { latch.release() }
+        var had: Set<ObjectIdentifier> = []
+        for call in calls { had.insert(try await call.value) }
+        #expect(had.count == 4, "four calls side by side ran on \(had.count) connections, want 4")
+        await lane.closeAndWait()
       }
-      for latch in latches { try await latch.waitEntered() }
-      for latch in latches { latch.release() }
-      var had: Set<ObjectIdentifier> = []
-      for call in calls { had.insert(try await call.value) }
-      #expect(had.count == 4, "four calls side by side ran on \(had.count) connections, want 4")
-      await lane.closeAndWait()
     }
   }
 

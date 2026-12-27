@@ -610,35 +610,37 @@ import Testing
   /// The reader with the row is held first, so that all calls meet the other three, each of which is free again at once.
   @Test func anAnswerWithoutTheRowOfOneReaderSaysSoWhereTheOtherThreeCannotBegin() async throws {
     try await withScratch { folder in
-      let db = try await databaseWithItsLogCut(folder, readersHavingTheRow: 1)
-      let latch = Latch()
-      let holding = Task {
-        // each other reader throws before it holds anything
-        while true {
-          do {
-            return try await db.read { _ in try latch.hold() }
-          } catch let error as SQLiteError {
-            guard case .failed = error else { throw error }
+      try await withHolds { holds in
+        let db = try await databaseWithItsLogCut(folder, readersHavingTheRow: 1)
+        let latch = holds.latch()
+        let holding = holds.task {
+          // each other reader throws before it holds anything
+          while true {
+            do {
+              return try await db.read { _ in try latch.hold() }
+            } catch let error as SQLiteError {
+              guard case .failed = error else { throw error }
+            }
           }
         }
-      }
-      try await latch.waitEntered()
-      let without = await Program().askEachReader(of: db, Self.row)
-      #expect(!without.contains("7"))
-      #expect(without.contains { $0.hasPrefix("-- a reader failed: SQLite failed (522): ") })
-      #expect(
-        without.contains { $0.hasPrefix(Self.notKnown(0)) },
-        "the answer that lacks the row: \(without)")
-      latch.release()
-      try await holding.value
+        try await latch.waitEntered()
+        let without = await Program().askEachReader(of: db, Self.row)
+        #expect(!without.contains("7"))
+        #expect(without.contains { $0.hasPrefix("-- a reader failed: SQLite failed (522): ") })
+        #expect(
+          without.contains { $0.hasPrefix(Self.notKnown(0)) },
+          "the answer that lacks the row: \(without)")
+        latch.release()
+        try await holding.value
 
-      var answer: [String] = []
-      try await until(
-        { answer.contains("7") },
-        after: { answer = await Program().askEachReader(of: db, Self.row) },
-        awaiting: "an answer of askEachReader with the row that one reader has")
-      #expect(answer.contains { $0.hasPrefix(Self.notKnown(1)) }, "\(answer)")
-      #expect(!answer.contains(Self.notAll), "no other read is under way: \(answer)")
+        var answer: [String] = []
+        try await until(
+          { answer.contains("7") },
+          after: { answer = await Program().askEachReader(of: db, Self.row) },
+          awaiting: "an answer of askEachReader with the row that one reader has")
+        #expect(answer.contains { $0.hasPrefix(Self.notKnown(1)) }, "\(answer)")
+        #expect(!answer.contains(Self.notAll), "no other read is under way: \(answer)")
+      }
     }
   }
 

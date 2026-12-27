@@ -891,46 +891,47 @@ import Testing
   /// SQLite answers SQLITE_OK to that copy. The words would send a person to end the program that has the row alone.
   @Test func anOpenWhoseLogWasDeletedSaysThatAReadElsewhereHeldItsLastWritesBack() async throws {
     try await withScratch { folder in
-      try requireVFSByFileName()
-      let first = try await killedDatabase("first.db", holding: 1, in: folder)
-      let db = try SQLiteDatabase(
-        path: first, file: .mustExist, readers: 1, busyTimeout: .seconds(5))
-      let latch = Latch()
-      let read = Task {
-        try await db.read { tx in
-          let _: Int64 = try tx.oneValue("SELECT count(*) FROM \"t\"")
-          try latch.hold()
+      try await withHolds { holds in
+        try requireVFSByFileName()
+        let first = try await killedDatabase("first.db", holding: 1, in: folder)
+        let db = try SQLiteDatabase(
+          path: first, file: .mustExist, readers: 1, busyTimeout: .seconds(5))
+        let latch = holds.latch()
+        let read = holds.task {
+          try await db.read { tx in
+            let _: Int64 = try tx.oneValue("SELECT count(*) FROM \"t\"")
+            try latch.hold()
+          }
         }
+        try await latch.waitEntered()
+        try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)") }
+        // its opens are not among those that the name counts
+        let path = folder.appending(path: VFSByFileName.actedOnBeforeItsSecondOpen).path
+        for end in ["", "-wal", "-shm"] {
+          try FileManager.default.moveItem(atPath: first + end, toPath: path + end)
+        }
+        VFSByFileName.once(in: folder) {
+          unsafe unlink(path + "-wal") == 0 ? SQLITE_OK : SQLITE_IOERR
+        }
+        let (refused, lostLog) = try refusalAndLostLog(of: path)
+        let found = try #require(
+          refused?.firstMatch(of: #/of the ([0-9]+) pages .* could copy ([0-9]+) into/#),
+          "the words name no pages held back: \(refused ?? "the open was not refused")")
+        let (pages, copied) = (try #require(Int(found.1)), try #require(Int(found.2)))
+        #expect(copied < pages)
+        #expect(try lostLog == lost(path, .copiedInPart(pages: pages, copied: copied)))
+        #expect(
+          try refused
+            == words(
+              Self.logIsLost, at: path,
+              then:
+                ". What became of the lost log: of the \(pages) pages in the log from before this open could copy \(copied) into the file, as a read under way elsewhere holds the rest back: only the programs that have that log open have those still"
+            ))
+        latch.release()
+        try await read.value
+        #expect(try await rowCountOfT(in: db) == 2)
+        await db.closeGivingUpLostFiles()
       }
-      defer { latch.release() }
-      try await latch.waitEntered()
-      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)") }
-      // its opens are not among those that the name counts
-      let path = folder.appending(path: VFSByFileName.actedOnBeforeItsSecondOpen).path
-      for end in ["", "-wal", "-shm"] {
-        try FileManager.default.moveItem(atPath: first + end, toPath: path + end)
-      }
-      VFSByFileName.once(in: folder) {
-        unsafe unlink(path + "-wal") == 0 ? SQLITE_OK : SQLITE_IOERR
-      }
-      let (refused, lostLog) = try refusalAndLostLog(of: path)
-      let found = try #require(
-        refused?.firstMatch(of: #/of the ([0-9]+) pages .* could copy ([0-9]+) into/#),
-        "the words name no pages held back: \(refused ?? "the open was not refused")")
-      let (pages, copied) = (try #require(Int(found.1)), try #require(Int(found.2)))
-      #expect(copied < pages)
-      #expect(try lostLog == lost(path, .copiedInPart(pages: pages, copied: copied)))
-      #expect(
-        try refused
-          == words(
-            Self.logIsLost, at: path,
-            then:
-              ". What became of the lost log: of the \(pages) pages in the log from before this open could copy \(copied) into the file, as a read under way elsewhere holds the rest back: only the programs that have that log open have those still"
-          ))
-      latch.release()
-      try await read.value
-      #expect(try await rowCountOfT(in: db) == 2)
-      await db.closeGivingUpLostFiles()
     }
   }
 
