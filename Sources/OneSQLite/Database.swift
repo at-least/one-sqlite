@@ -205,8 +205,8 @@ public final class SQLiteDatabase: Sendable {
     return refusal
   }
 
-  /// Without `close()` it closes itself, on its own threads and some time after this returns. Where a file is lost, or a call has met a damaged
-  /// one, it copies and deletes nothing, and the connection that writes stays open to the end of the process, as said at `close()`.
+  /// Without `close()` it closes itself, on its own threads and some time after this returns. `close()` says what a database that is let go
+  /// does, also where a file of it is lost or damaged.
   deinit {
     writer.close()
     readers.close()
@@ -223,8 +223,8 @@ public final class SQLiteDatabase: Sendable {
   /// made while it waits and looks throws `SQLiteError.closed`, also where the database then stays open.
   ///
   /// **Nor does it close anything where a call has met a damaged file**, one that it waited for too: it returns
-  /// `SQLiteClose.stillOpenAsAFileIsDamaged`, with nothing copied or deleted. `emptyWriteAheadLog()` says what counts as that. It returns this also
-  /// where a file is lost besides, as the program writes no copy at first then.
+  /// `SQLiteClose.stillOpenAsAFileIsDamaged`, with nothing copied or deleted. `emptyWriteAheadLog()` says what counts as that and how long it
+  /// holds. It returns this also where a file is lost besides, as the program writes no copy at first then.
   ///
   /// The writer closes last, and SQLite then copies the log (the `-wal` file) into the database file and removes it, so that
   /// the file alone is the whole database. It does so only where nothing else has the file open, neither another program nor
@@ -241,9 +241,9 @@ public final class SQLiteDatabase: Sendable {
   ///   returned, no call is taken any more, and the connection that writes stays open, as of a database that is let go.
   ///
   /// **A database that is let go without a call of this closes itself**, some time after its last reference goes. Where a file is
-  /// lost then, or a call has met a damaged one, nothing is copied or deleted, and the connection that writes stays open until the process ends, so that a file or
-  /// a log that was deleted is not gone before: on Linux it stands under `/proc/<pid>/fd`. No call reaches that connection, so what
-  /// stood in the memory of the database alone is gone. A line on the standard error of the process says so, with the files and
+  /// lost then, or a call has met a damaged one, nothing is copied or deleted, and the connection that writes stays open until the
+  /// process ends, so that a file or a log that was deleted is not gone before: on Linux it stands under `/proc/<pid>/fd`. No call
+  /// reaches that connection, so what stood in the memory of the database alone is gone. A line on the standard error of the process says so, with the files and
   /// the address of the steps, as no caller is there to be told. Each such database keeps a few files open: a test that deletes
   /// its files closes it first, or calls `closeGivingUpLostFiles()`.
   ///
@@ -487,9 +487,10 @@ public final class SQLiteDatabase: Sendable {
   /// **A call has met a damaged file** where SQLite came upon one in a read, a write, a `writeCopy(to:)` or any other call on this database,
   /// also where the body caught the error: that the file is malformed (11), is no database (26), or lacks a page of the log or of a copy
   /// (522). So it is where a transaction meets it as it begins and its caller was told already, of its cancel or of its limit: nobody is told
-  /// of the damage then before another call meets it, or one of the three here refuses by it. The database remembers it from before that call's read ends until the database is closed, and nothing takes it away. From then on
-  /// SQLite copies the log into the file by itself no more, as it otherwise does after some commits, and no write begins the log anew: the log
-  /// grows with each. `close()` closes nothing and `vacuum()` rebuilds nothing.
+  /// of the damage then before another call meets it, or this one, `close()` or `vacuum()` refuses by it, as each of the two says itself.
+  /// The database remembers it from before that call's read ends until the database is closed, and nothing takes it away. From then on
+  /// SQLite copies the log into the file by itself no more, as it otherwise does after some commits, and no write begins the log anew: the
+  /// log grows with each.
   ///
   /// The code 267, of a full-text index that does not fit its table, does not count, though `isOfDamagedFiles` is true of it: the file may be
   /// whole, and a write mends the index. Where a page of the file is damaged under it, SQLite comes upon that by itself. A line of `PRAGMA

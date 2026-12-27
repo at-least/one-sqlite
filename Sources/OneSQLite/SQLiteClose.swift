@@ -10,10 +10,10 @@ public enum SQLiteClose: Hashable, Sendable {
   /// The database is open as before too, as the system did not say whether a file is lost: the error is what `db.lostFiles()`
   /// throws then. Call `db.close()` again.
   case stillOpenAsTheLookFailed(SQLiteError)
-  /// The database is open as before too, and nothing was copied or deleted, as a call on it has met a damaged file since it was opened,
-  /// which `db.lostFiles()` does not tell: a copy of the log could cost the last place where rows are. The error is the one that
-  /// `db.emptyWriteAheadLog()` throws then, with the step `close`. The program does not end, and does what README's "Watch the files of an
-  /// open database" says of one that met damage. Every later close answers so too, and `db.closeGivingUpLostFiles()` closes it once the rows are
-  /// saved.
+  /// The database is open as before too, and nothing was copied or deleted, as a call on it has met a damaged file, which
+  /// `db.lostFiles()` does not tell. `SQLiteDatabase.emptyWriteAheadLog()` says what counts as that and what the database does from
+  /// then on. The error is the one that it throws then, with the step `close`. Every later close answers so too. The program does not
+  /// end, and does what README's "Watch the files of an open database" says of one that met damage. Once that has saved the rows,
+  /// `db.closeGivingUpLostFiles()` closes it.
   case stillOpenAsAFileIsDamaged(SQLiteError)
 }
