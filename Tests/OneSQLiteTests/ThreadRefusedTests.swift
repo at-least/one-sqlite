@@ -18,7 +18,7 @@ import Testing
 
   private let addressSpace = __rlimit_resource_t(RLIMIT_AS.rawValue)
 
-  private func limitTheAddressSpace(toWhatItHasAnd megabytes: Int) -> Bool {
+  func limitTheAddressSpace(toWhatItHasAnd megabytes: Int) -> Bool {
     var limit = rlimit()
     guard let statm = try? String(contentsOfFile: "/proc/self/statm", encoding: .utf8),
       let pages = statm.split(separator: " ").first.flatMap({ rlim_t($0) }),

@@ -76,8 +76,11 @@ import Foundation
       let text = unsafe sqlite3_column_text(pointer, column)
       return unsafe .text(text, count: Int(sqlite3_column_bytes(pointer, column)))
     case SQLITE_BLOB:
-      let blob = unsafe sqlite3_column_blob(pointer, column)
-      return unsafe .blob(blob, count: Int(sqlite3_column_bytes(pointer, column)))
+      // the count before the bytes: the call that gives the bytes writes out the zeros of a `zeroblob`, and where SQLite has no memory
+      // for them, the column has no byte after it and is no BLOB any more
+      let count = unsafe Int(sqlite3_column_bytes(pointer, column))
+      return unsafe count == 0
+        ? .value(.blob(Data())) : .blob(sqlite3_column_blob(pointer, column), count: count)
     default: return .value(.null)
     }
   }
@@ -106,9 +109,9 @@ enum ColumnReading: Equatable {
     return .value(.text(string))
   }
 
-  /// SQLite gives an empty BLOB no address: none is one it had no memory for only where the BLOB has bytes.
+  /// Of a BLOB that has bytes: SQLite gives an empty one no address, as it does one that it had no memory for.
   static func blob(_ blob: UnsafeRawPointer?, count: Int) -> ColumnReading {
-    guard let blob = unsafe blob else { return count > 0 ? .outOfMemory : .value(.blob(Data())) }
+    guard let blob = unsafe blob else { return .outOfMemory }
     return unsafe .value(.blob(Data(bytes: blob, count: count)))
   }
 }
