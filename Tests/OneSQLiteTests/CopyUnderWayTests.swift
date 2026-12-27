@@ -75,30 +75,31 @@ import Testing
   /// database has, and nothing shows afterwards that the copy began without that.
   @Test func aCopyOfAnEmptiedFileIsRefusedAlsoWhereAWriteWouldBeCommittedMeanwhile() async throws {
     try await withScratch { folder in
-      let (db, path) = try await reopened(folder)
-      let (latch, ended) = (Latch(), DispatchSemaphore(value: 0))
-      let write = Task {
-        defer { ended.signal() }
-        try await db.write { tx in
-          try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)")
-          // which writes the file's first page: no later question then meets the empty file
-          try tx.execute("CREATE TABLE \"u\" (\"x\" INTEGER NOT NULL) STRICT")
-          try latch.hold()
+      try await withHolds { holds in
+        let (db, path) = try await reopened(folder)
+        let (latch, ended) = (holds.latch(), DispatchSemaphore(value: 0))
+        let write = holds.task {
+          defer { ended.signal() }
+          try await db.write { tx in
+            try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)")
+            // which writes the file's first page: no later question then meets the empty file
+            try tx.execute("CREATE TABLE \"u\" (\"x\" INTEGER NOT NULL) STRICT")
+            try latch.hold()
+          }
         }
-      }
-      defer { latch.release() }
-      try await latch.waitEntered()
-      try #require(unsafe truncate(path, 0) == 0)
-      VFSByFileName.once(in: folder) {
+        try await latch.waitEntered()
+        try #require(unsafe truncate(path, 0) == 0)
+        VFSByFileName.once(in: folder) {
+          latch.release()
+          let isCommitted = (try? waitFor(ended, awaiting: "the commit of the write")) != nil
+          return isCommitted ? SQLITE_OK : SQLITE_IOERR
+        }
+        let copy = folder.appending(path: VFSByFileName.actedOnBeforeItsFirstWrite).path
+        #expect(try await refusal(ofACopyOf: db, at: copy) == 522)
         latch.release()
-        let isCommitted = (try? waitFor(ended, awaiting: "the commit of the write")) != nil
-        return isCommitted ? SQLITE_OK : SQLITE_IOERR
+        try await write.value
+        await db.closeGivingUpLostFiles()
       }
-      let copy = folder.appending(path: VFSByFileName.actedOnBeforeItsFirstWrite).path
-      #expect(try await refusal(ofACopyOf: db, at: copy) == 522)
-      latch.release()
-      try await write.value
-      await db.closeGivingUpLostFiles()
     }
   }
 
@@ -107,40 +108,41 @@ import Testing
   @Test func aCopyOfAFileThatWasCutIsToldSoWhereAWriteIsCommittedAsItsPagesAreCounted() async throws
   {
     try await withScratch { folder in
-      try requireVFSByFileName()
-      let path = folder.appending(path: VFSByFileName.actedOnOnceItsSizeIsAsked).path
-      let made = try SQLiteDatabase(path: path, file: .mustBeNew)
-      try await made.write { tx in
-        for name in ["t", "last"] {
-          try tx.execute("CREATE TABLE \(identifier: name) (\"x\" INTEGER NOT NULL) STRICT")
+      try await withHolds { holds in
+        try requireVFSByFileName()
+        let path = folder.appending(path: VFSByFileName.actedOnOnceItsSizeIsAsked).path
+        let made = try SQLiteDatabase(path: path, file: .mustBeNew)
+        try await made.write { tx in
+          for name in ["t", "last"] {
+            try tx.execute("CREATE TABLE \(identifier: name) (\"x\" INTEGER NOT NULL) STRICT")
+          }
         }
-      }
-      try await made.closeWithEveryFileThere()
-      let db = try SQLiteDatabase(path: path, file: .mustExist)
-      let (latch, ended) = (Latch(), DispatchSemaphore(value: 0))
-      let write = Task {
-        defer { ended.signal() }
-        try await db.write { tx in
-          try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)")
-          try latch.hold()
+        try await made.closeWithEveryFileThere()
+        let db = try SQLiteDatabase(path: path, file: .mustExist)
+        let (latch, ended) = (holds.latch(), DispatchSemaphore(value: 0))
+        let write = holds.task {
+          defer { ended.signal() }
+          try await db.write { tx in
+            try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)")
+            try latch.hold()
+          }
         }
-      }
-      defer { latch.release() }
-      try await latch.waitEntered()
-      try #require(unsafe truncate(path, 2 * 4096) == 0)
-      let acts = Counter()
-      VFSByFileName.once(in: folder) {
-        acts.add()
+        try await latch.waitEntered()
+        try #require(unsafe truncate(path, 2 * 4096) == 0)
+        let acts = Counter()
+        VFSByFileName.once(in: folder) {
+          acts.add()
+          latch.release()
+          let isCommitted = (try? waitFor(ended, awaiting: "the commit of the write")) != nil
+          return isCommitted ? SQLITE_OK : SQLITE_IOERR
+        }
+        let copy = folder.appending(path: "copy.db").path
+        #expect(try await refusal(ofACopyOf: db, at: copy) == 522)
+        #expect(acts.now == 1, "the write was committed as the pages were counted")
         latch.release()
-        let isCommitted = (try? waitFor(ended, awaiting: "the commit of the write")) != nil
-        return isCommitted ? SQLITE_OK : SQLITE_IOERR
+        try await write.value
+        await db.closeGivingUpLostFiles()
       }
-      let copy = folder.appending(path: "copy.db").path
-      #expect(try await refusal(ofACopyOf: db, at: copy) == 522)
-      #expect(acts.now == 1, "the write was committed as the pages were counted")
-      latch.release()
-      try await write.value
-      await db.closeGivingUpLostFiles()
     }
   }
 

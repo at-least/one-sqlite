@@ -145,10 +145,7 @@ extension FileTests {
         "after the write that removed the text, it is in \(before), want both the file and its log: else the emptying below shows nothing"
       )
       // each reader has read, and none reads now
-      try await withThrowingTaskGroup { group in
-        for _ in 0..<8 { group.addTask { _ = try await rowCountOfT(in: db) } }
-        try await group.waitForAll()
-      }
+      _ = try await onEveryReader(of: db) { tx, _ in try tx.rows("SELECT \"x\" FROM \"t\"").count }
 
       try await db.emptyWriteAheadLog()
 
@@ -204,69 +201,76 @@ extension FileTests {
   @Test(.timeLimit(.minutes(testLimitInMinutes)))
   func emptyingTheLogWaitsForAReadThatTakesItsRowsFromTheFileAlone() async throws {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder, busyTimeout: longerThanPatience)
-      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)") }
-      try await db.emptyWriteAheadLog()
-      let reading = Latch()
-      let read = Task {
-        try await db.read { tx in
-          try reading.hold()
-          return try tx.oneValue("SELECT \"x\" FROM \"t\"") as Int
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder, busyTimeout: longerThanPatience)
+        try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)") }
+        try await db.emptyWriteAheadLog()
+        let reading = holds.latch()
+        let read = holds.task {
+          try await db.read { tx in
+            try reading.hold()
+            return try tx.oneValue("SELECT \"x\" FROM \"t\"") as Int
+          }
         }
+        try await reading.waitEntered()
+        let emptying = try await callWaitingForALock { try await db.emptyWriteAheadLog() }
+        reading.release()
+        #expect(try await read.value == 1)
+        try await emptying.value
+        try await db.closeWithEveryFileThere()
       }
-      try await reading.waitEntered()
-      let emptying = try await callWaitingForALock { try await db.emptyWriteAheadLog() }
-      reading.release()
-      #expect(try await read.value == 1)
-      try await emptying.value
-      try await db.closeWithEveryFileThere()
     }
   }
 
   @Test(.timeLimit(.minutes(testLimitInMinutes)))
   func emptyingTheLogWaitsForAReadUnderWayAndTheNextWriteWaitsForItWhileReadsGoOn() async throws {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder, busyTimeout: longerThanPatience)
-      try await db.write { tx in
-        try tx.execute("CREATE TABLE \"notes\" (\"body\" TEXT) STRICT")
-        try tx.execute("INSERT INTO \"notes\" (\"body\") VALUES (\(textToForget))")
-      }
-      try await db.write { tx in try tx.execute("UPDATE \"notes\" SET \"body\" = 'copied-by-now'") }
-      let reading = Latch()
-      let read = Task { try await db.read { _ in try reading.hold() } }
-      try await reading.waitEntered()
-
-      let emptying = try await callWaitingForALock { try await db.emptyWriteAheadLog() }
-      #expect(
-        try filesHolding("copied-by-now", ofDatabaseAt: folder.appending(path: "test.db").path)
-          == ["test.db-wal"],
-        "emptyWriteAheadLog() waits for the read before it copies the log into test.db")
-      let logPath = folder.appending(path: "test.db-wal")
-      let logAtTheWrite = Task {
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder, busyTimeout: longerThanPatience)
         try await db.write { tx in
-          let bytes = try Data(contentsOf: logPath).count
-          try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)")
-          return bytes
+          try tx.execute("CREATE TABLE \"notes\" (\"body\" TEXT) STRICT")
+          try tx.execute("INSERT INTO \"notes\" (\"body\") VALUES (\(textToForget))")
         }
+        try await db.write { tx in try tx.execute("UPDATE \"notes\" SET \"body\" = 'copied-by-now'")
+        }
+        let read = try await holds.reads(1, of: db)
+
+        let emptying = holds.keep(
+          try await callWaitingForALock { try await db.emptyWriteAheadLog() })
+        #expect(
+          try filesHolding("copied-by-now", ofDatabaseAt: folder.appending(path: "test.db").path)
+            == ["test.db-wal"],
+          "emptyWriteAheadLog() waits for the read before it copies the log into test.db")
+        let logPath = folder.appending(path: "test.db-wal")
+        let order = CallOrder()
+        let logAtTheWrite = holds.task(executorPreference: order) {
+          try await db.write { tx in
+            let bytes = try Data(contentsOf: logPath).count
+            try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)")
+            return bytes
+          }
+        }
+        // it stands in the writer's queue once that returns
+        await order.allCalled()
+        #expect(try await rowCountOfT(in: db) == 0, "a read while emptyWriteAheadLog() waits")
+        #expect(
+          try filesHolding(textToForget, ofDatabaseAt: folder.appending(path: "test.db").path) == [
+            "test.db-wal"
+          ],
+          "the files holding the text while a read holds the log")
+        try await read.end()
+        try await emptying.value
+        let bytes = try await logAtTheWrite.value
+        #expect(
+          bytes == 0,
+          "the log had \(bytes) bytes when the write called after emptyWriteAheadLog() began, want none"
+        )
+        let after = try filesHolding(
+          textToForget, ofDatabaseAt: folder.appending(path: "test.db").path)
+        #expect(
+          after == [], "after emptyWriteAheadLog() the text is still in \(after), want no file")
+        try await db.closeWithEveryFileThere()
       }
-      #expect(try await rowCountOfT(in: db) == 0, "a read while emptyWriteAheadLog() waits")
-      #expect(
-        try filesHolding(textToForget, ofDatabaseAt: folder.appending(path: "test.db").path) == [
-          "test.db-wal"
-        ],
-        "the files holding the text while a read holds the log")
-      reading.release()
-      try await read.value
-      try await emptying.value
-      let bytes = try await logAtTheWrite.value
-      #expect(
-        bytes == 0,
-        "the log had \(bytes) bytes when the write called after emptyWriteAheadLog() began, want none"
-      )
-      let after = try filesHolding(
-        textToForget, ofDatabaseAt: folder.appending(path: "test.db").path)
-      #expect(after == [], "after emptyWriteAheadLog() the text is still in \(after), want no file")
-      try await db.closeWithEveryFileThere()
     }
   }
 }

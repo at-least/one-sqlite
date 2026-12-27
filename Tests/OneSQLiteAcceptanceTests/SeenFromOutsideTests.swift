@@ -419,30 +419,32 @@ extension FileTests {
 
   @Test func closeWaitsForTheWriteUnderWayAndRefusesTheCallsMadeAfterIt() async throws {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder)
-      let latch = Latch()
-      let closed = Counter()
-      let holder = Task {
-        try await db.write { tx in
-          try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (\(1))")
-          try latch.hold()
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder)
+        let latch = holds.latch()
+        let closed = Counter()
+        let holder = holds.task {
+          try await db.write { tx in
+            try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (\(1))")
+            try latch.hold()
+          }
         }
+        try await latch.waitEntered()
+        let closing = holds.task {
+          try await db.closeWithEveryFileThere()
+          closed.add()
+          // read here, as `holder` may go on later than this task though its write came first
+          return try await rowCountOfT(
+            in: try SQLiteDatabase(path: folder.appending(path: "test.db").path, file: .mustExist))
+        }
+        try await untilCloseBegan(refusing: {
+          _ = try await db.read { tx in try tx.rows("SELECT 1 AS \"x\"") }
+        })
+        #expect(closed.now == 0)
+        latch.release()
+        try await holder.value
+        #expect(try await closing.value == 1, "the rows in the file once close() returned")
       }
-      try await latch.waitEntered()
-      let closing = Task {
-        try await db.closeWithEveryFileThere()
-        closed.add()
-        // read here, as `holder` may go on later than this task though its write came first
-        return try await rowCountOfT(
-          in: try SQLiteDatabase(path: folder.appending(path: "test.db").path, file: .mustExist))
-      }
-      try await untilCloseBegan(refusing: {
-        _ = try await db.read { tx in try tx.rows("SELECT 1 AS \"x\"") }
-      })
-      #expect(closed.now == 0)
-      latch.release()
-      try await holder.value
-      #expect(try await closing.value == 1, "the rows in the file once close() returned")
     }
   }
 }

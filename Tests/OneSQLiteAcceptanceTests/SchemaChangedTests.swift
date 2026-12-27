@@ -50,25 +50,14 @@ enum Changer: String, CaseIterable, Sendable {
     try await withScratch { folder in
       let db = try await freshDatabase(folder)
       func rowsOfEachReader(afterAStatement: Bool) async throws -> [Int] {
-        let latches = (0..<db.readerCount).map { _ in Latch() }
-        defer { for latch in latches { latch.release() } }
-        let reads = latches.map { latch in
-          Task {
-            try await db.read { tx in
-              if afterAStatement { let _: Int = try tx.oneValue("SELECT count(*) FROM \"t\"") }
-              let count = try tx.rows(pragma).count
-              try latch.hold()
-              return count
-            }
-          }
+        try await onEveryReader(of: db) { tx, _ in
+          if afterAStatement { let _: Int = try tx.oneValue("SELECT count(*) FROM \"t\"") }
+          return try tx.rows(pragma).count
         }
-        for latch in latches { try await latch.waitEntered() }
-        for latch in latches { latch.release() }
-        var counts: [Int] = []
-        for read in reads { counts.append(try await read.value) }
-        return counts
       }
-      #expect(try await rowsOfEachReader(afterAStatement: true) == [0, 0, 0, 0])
+      #expect(
+        try await rowsOfEachReader(afterAStatement: true)
+          == Array(repeating: 0, count: db.readerCount))
       let other = try SQLiteDatabase(
         path: folder.appending(path: "test.db").path, file: .mustExist)
       try await other.write { tx in
@@ -81,7 +70,9 @@ enum Changer: String, CaseIterable, Sendable {
         try tx.execute("UPDATE OR REPLACE \"c\" SET \"slug\" = 'a' WHERE \"id\" = 2")
       }
       try await other.closeWithEveryFileThere()
-      #expect(try await rowsOfEachReader(afterAStatement: false) == [1, 1, 1, 1])
+      #expect(
+        try await rowsOfEachReader(afterAStatement: false)
+          == Array(repeating: 1, count: db.readerCount))
       try await db.closeWithEveryFileThere()
     }
   }
@@ -181,23 +172,11 @@ enum Changer: String, CaseIterable, Sendable {
     try await withScratch { folder in
       let db = try await freshDatabase(folder)
       try await db.write { tx in try tx.execute("CREATE TABLE \"n\" (\"a\" INTEGER) STRICT") }
-      // four reads under way at one time are on four readers
+      // reads under way at one time are each on a reader of its own
       @Sendable func readOnEach() async throws -> [[Read]] {
-        let latches = (0..<db.readerCount).map { _ in Latch() }
-        return try await withThrowingTaskGroup { group in
-          for latch in latches {
-            group.addTask {
-              try await db.read { tx in
-                let sql: SQL = "SELECT * FROM \"n\""
-                let read = [try Self.read(sql, tx), .refused(columns: try tx.prepare(sql))]
-                try latch.hold()
-                return read
-              }
-            }
-          }
-          for latch in latches { try await latch.waitEntered() }
-          for latch in latches { latch.release() }
-          return try await group.reduce(into: []) { $0.append($1) }
+        try await onEveryReader(of: db) { tx, _ in
+          let sql: SQL = "SELECT * FROM \"n\""
+          return [try Self.read(sql, tx), .refused(columns: try tx.prepare(sql))]
         }
       }
       #expect(

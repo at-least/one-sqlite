@@ -515,17 +515,9 @@ extension TransactionTests {
     try await withScratch { folder in
       let db = try await freshDatabase(folder)
       try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)") }
-      let reading = Latch()
-      let read = Task {
-        try await db.read { tx in
-          _ = try tx.rows("SELECT \"x\" FROM \"t\"")
-          try reading.hold()
-        }
-      }
-      try await reading.waitEntered()
-      let whileRead = try await db.vacuum()
-      reading.release()
-      try await read.value
+      let whileRead = try await withReadersHeld(
+        1, of: db, eachAfter: { tx in _ = try tx.rows("SELECT \"x\" FROM \"t\"") }
+      ) { try await db.vacuum() }
       #expect(
         !whileRead,
         "db.vacuum() returned true while a read held the log, want false: the file gets its new size at a later write"

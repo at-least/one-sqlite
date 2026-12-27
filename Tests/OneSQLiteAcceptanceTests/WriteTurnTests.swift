@@ -11,20 +11,20 @@ import Testing
   private struct CallsThatWait {
     let db: SQLiteDatabase
     let ran = Events()
-    private let latch = Latch()
     private let order = CallOrder()
-    private let holder: Task<Void, any Error>
+    private let underWay: HeldCalls
+    private let holds: Holds
 
-    init(on db: SQLiteDatabase) async throws {
+    init(on db: SQLiteDatabase, in holds: Holds) async throws {
       self.db = db
-      holder = Task { [latch] in try await db.write { _ in try latch.hold() } }
-      try await latch.waitEntered()
+      self.holds = holds
+      underWay = try await holds.write(of: db)
     }
 
     /// Returns once `call` waits.
     func call(_ call: @escaping @Sendable () async throws -> Void) async -> Ending {
       let ended = DispatchSemaphore(value: 0)
-      let task = Task(executorPreference: order) {
+      let task = holds.task(executorPreference: order) {
         defer { ended.signal() }
         try await call()
       }
@@ -49,8 +49,7 @@ import Testing
 
     /// Ends the write under way.
     func letGo() async throws {
-      latch.release()
-      try await holder.value
+      try await underWay.end()
     }
   }
 
@@ -69,17 +68,19 @@ import Testing
     _ calls: [(name: String, turn: SQLiteWriteTurn?)]
   ) async throws -> [String] {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder)
-      let waiting = try await CallsThatWait(on: db)
-      var writes: [(String, Ending)] = []
-      for (name, turn) in calls {
-        writes.append((name, await waiting.write(name, turn: turn)))
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder)
+        let waiting = try await CallsThatWait(on: db, in: holds)
+        var writes: [(String, Ending)] = []
+        for (name, turn) in calls {
+          writes.append((name, await waiting.write(name, turn: turn)))
+        }
+        try #require(waiting.ran.list == [], "each waits behind the write under way")
+        try await waiting.letGo()
+        for (name, write) in writes { try await write.value(of: "the write \(name)") }
+        try await db.closeWithEveryFileThere()
+        return waiting.ran.list
       }
-      try #require(waiting.ran.list == [], "each waits behind the write under way")
-      try await waiting.letGo()
-      for (name, write) in writes { try await write.value(of: "the write \(name)") }
-      try await db.closeWithEveryFileThere()
-      return waiting.ran.list
     }
   }
 
@@ -107,32 +108,34 @@ import Testing
     async throws
   {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder)
-      let (latch, order, ran) = (Latch(), CallOrder(), Events())
-      let underWay = Task {
-        try await db.write { tx in
-          var rows = 0
-          try tx.forEachRow("SELECT 1 AS \"n\" UNION ALL SELECT 2") { _ in
-            if rows == 0 { try latch.hold() }
-            rows += 1
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder)
+        let (latch, order, ran) = (holds.latch(), CallOrder(), Events())
+        let underWay = holds.task {
+          try await db.write { tx in
+            var rows = 0
+            try tx.forEachRow("SELECT 1 AS \"n\" UNION ALL SELECT 2") { _ in
+              if rows == 0 { try latch.hold() }
+              rows += 1
+            }
+            try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (\(rows))")
+            ran.add("the end of the one under way")
           }
-          try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (\(rows))")
-          ran.add("the end of the one under way")
         }
-      }
-      try await latch.waitEntered()
-      let next = Task(executorPreference: order) {
-        try await db.write(turn: .beforeOrdinaryWritesThatWait) { tx in
-          ran.add("the next")
-          return try tx.values("SELECT \"x\" FROM \"t\"") as [Int]
+        try await latch.waitEntered()
+        let next = holds.task(executorPreference: order) {
+          try await db.write(turn: .beforeOrdinaryWritesThatWait) { tx in
+            ran.add("the next")
+            return try tx.values("SELECT \"x\" FROM \"t\"") as [Int]
+          }
         }
+        await order.allCalled()
+        latch.release()
+        await #expect(throws: Never.self) { try await underWay.value }
+        #expect(try await next.value == [2], "what the one under way has committed")
+        #expect(ran.list == ["the end of the one under way", "the next"])
+        try await db.closeWithEveryFileThere()
       }
-      await order.allCalled()
-      latch.release()
-      await #expect(throws: Never.self) { try await underWay.value }
-      #expect(try await next.value == [2], "what the one under way has committed")
-      #expect(ran.list == ["the end of the one under way", "the next"])
-      try await db.closeWithEveryFileThere()
     }
   }
 
@@ -141,76 +144,82 @@ import Testing
     async throws
   {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder)
-      let waiting = try await CallsThatWait(on: db)
-      let cancelled = await waiting.write("cancelled", turn: turn)
-      let behind = await waiting.write("behind it", turn: turn)
-      cancelled.task.cancel()
-      // while the write under way is held still
-      await #expect(throws: CancellationError.self) {
-        try await cancelled.value(of: "the write cancelled while it waited")
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder)
+        let waiting = try await CallsThatWait(on: db, in: holds)
+        let cancelled = await waiting.write("cancelled", turn: turn)
+        let behind = await waiting.write("behind it", turn: turn)
+        cancelled.task.cancel()
+        // while the write under way is held still
+        await #expect(throws: CancellationError.self) {
+          try await cancelled.value(of: "the write cancelled while it waited")
+        }
+        try await waiting.letGo()
+        try await behind.value(of: "the write behind the cancelled one")
+        #expect(waiting.ran.list == ["behind it"])
+        #expect(try await rowCountOfT(in: db) == 1)
+        try await db.closeWithEveryFileThere()
       }
-      try await waiting.letGo()
-      try await behind.value(of: "the write behind the cancelled one")
-      #expect(waiting.ran.list == ["behind it"])
-      #expect(try await rowCountOfT(in: db) == 1)
-      try await db.closeWithEveryFileThere()
     }
   }
 
   @Test func closeRunsTheWritesOfBothTurnsCalledBeforeItAndNoneCalledAfter() async throws {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder)
-      let waiting = try await CallsThatWait(on: db)
-      let ordinary = await waiting.write("ordinary", turn: .ordinary)
-      let first = await waiting.write("a person's", turn: .beforeOrdinaryWritesThatWait)
-      let closed = DispatchSemaphore(value: 0)
-      let closing = Task {
-        defer { closed.signal() }
-        try await db.closeWithEveryFileThere()
-      }
-      // a read is refused once the writer takes no call any more
-      try await untilCloseBegan(refusing: { try await db.read { _ in } })
-      for turn in [SQLiteWriteTurn.ordinary, .beforeOrdinaryWritesThatWait] {
-        let late = await waiting.write("late", turn: turn)
-        await #expect(throws: SQLiteError.closed) {
-          try await late.value(of: "a write called after close()")
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder)
+        let waiting = try await CallsThatWait(on: db, in: holds)
+        let ordinary = await waiting.write("ordinary", turn: .ordinary)
+        let first = await waiting.write("a person's", turn: .beforeOrdinaryWritesThatWait)
+        let closed = DispatchSemaphore(value: 0)
+        let closing = Task {
+          defer { closed.signal() }
+          try await db.closeWithEveryFileThere()
         }
+        // a read is refused once the writer takes no call any more
+        try await untilCloseBegan(refusing: { try await db.read { _ in } })
+        for turn in [SQLiteWriteTurn.ordinary, .beforeOrdinaryWritesThatWait] {
+          let late = await waiting.write("late", turn: turn)
+          await #expect(throws: SQLiteError.closed) {
+            try await late.value(of: "a write called after close()")
+          }
+        }
+        try await waiting.letGo()
+        try await first.value(of: "the write of that turn called before close()")
+        try await ordinary.value(of: "the ordinary write called before close()")
+        try await waitOffPool(for: closed, awaiting: "the end of close()")
+        try await closing.value
+        #expect(waiting.ran.list == ["a person's", "ordinary"])
+        let path = folder.appending(path: "test.db").path
+        #expect(try await rows(ofDatabaseAt: path) == [1, 1])
       }
-      try await waiting.letGo()
-      try await first.value(of: "the write of that turn called before close()")
-      try await ordinary.value(of: "the ordinary write called before close()")
-      try await waitOffPool(for: closed, awaiting: "the end of close()")
-      try await closing.value
-      #expect(waiting.ran.list == ["a person's", "ordinary"])
-      let path = folder.appending(path: "test.db").path
-      #expect(try await rows(ofDatabaseAt: path) == [1, 1])
     }
   }
 
   /// The rows deleted leave free pages, which the vacuum takes away.
   @Test func aWriteWithTheTurnBeforeOrdinaryWritesThatWaitGoesBeforeAVacuum() async throws {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder)
-      try await db.write { tx in
-        try tx.execute("CREATE TABLE \"long\" (\"data\" BLOB NOT NULL) STRICT")
-        try tx.execute("INSERT INTO \"long\" VALUES (randomblob(100000))")
-      }
-      try await db.write { tx in try tx.execute("DELETE FROM \"long\"") }
-      let waiting = try await CallsThatWait(on: db)
-      let vacuum = await waiting.call { try await db.vacuum() }
-      let write = await waiting.call {
-        let free: Int = try await db.write(turn: .beforeOrdinaryWritesThatWait) { tx in
-          try tx.oneValue("PRAGMA freelist_count")
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder)
+        try await db.write { tx in
+          try tx.execute("CREATE TABLE \"long\" (\"data\" BLOB NOT NULL) STRICT")
+          try tx.execute("INSERT INTO \"long\" VALUES (randomblob(100000))")
         }
-        #expect(free > 0, "the vacuum called before it has run already")
+        try await db.write { tx in try tx.execute("DELETE FROM \"long\"") }
+        let waiting = try await CallsThatWait(on: db, in: holds)
+        let vacuum = await waiting.call { try await db.vacuum() }
+        let write = await waiting.call {
+          let free: Int = try await db.write(turn: .beforeOrdinaryWritesThatWait) { tx in
+            try tx.oneValue("PRAGMA freelist_count")
+          }
+          #expect(free > 0, "the vacuum called before it has run already")
+        }
+        try await waiting.letGo()
+        try await write.value(of: "the write called behind a vacuum")
+        try await vacuum.value(of: "the vacuum")
+        let free: Int = try await db.read { tx in try tx.oneValue("PRAGMA freelist_count") }
+        #expect(free == 0, "the vacuum ran")
+        try await db.closeWithEveryFileThere()
       }
-      try await waiting.letGo()
-      try await write.value(of: "the write called behind a vacuum")
-      try await vacuum.value(of: "the vacuum")
-      let free: Int = try await db.read { tx in try tx.oneValue("PRAGMA freelist_count") }
-      #expect(free == 0, "the vacuum ran")
-      try await db.closeWithEveryFileThere()
     }
   }
 
@@ -220,26 +229,28 @@ import Testing
     async throws
   {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder)
-      let log = folder.appending(path: "test.db-wal")
-      let waiting = try await CallsThatWait(on: db)
-      let ran = waiting.ran
-      let emptying = await waiting.call { try await db.emptyWriteAheadLog() }
-      let migration = await waiting.call {
-        try await db.writeWithoutForeignKeys { _ in ran.add("without foreign keys") }
-      }
-      let write = await waiting.call {
-        try await db.write(turn: .beforeOrdinaryWritesThatWait) { _ in
-          ran.add("a person's, with \(try Data(contentsOf: log).isEmpty ? "no" : "a") log")
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder)
+        let log = folder.appending(path: "test.db-wal")
+        let waiting = try await CallsThatWait(on: db, in: holds)
+        let ran = waiting.ran
+        let emptying = await waiting.call { try await db.emptyWriteAheadLog() }
+        let migration = await waiting.call {
+          try await db.writeWithoutForeignKeys { _ in ran.add("without foreign keys") }
         }
+        let write = await waiting.call {
+          try await db.write(turn: .beforeOrdinaryWritesThatWait) { _ in
+            ran.add("a person's, with \(try Data(contentsOf: log).isEmpty ? "no" : "a") log")
+          }
+        }
+        try await waiting.letGo()
+        try await write.value(of: "the write called behind the two")
+        try await emptying.value(of: "the emptying of the log")
+        try await migration.value(of: "the write without foreign keys")
+        #expect(ran.list == ["a person's, with a log", "without foreign keys"])
+        #expect(try Data(contentsOf: log).isEmpty, "the log was emptied")
+        try await db.closeWithEveryFileThere()
       }
-      try await waiting.letGo()
-      try await write.value(of: "the write called behind the two")
-      try await emptying.value(of: "the emptying of the log")
-      try await migration.value(of: "the write without foreign keys")
-      #expect(ran.list == ["a person's, with a log", "without foreign keys"])
-      #expect(try Data(contentsOf: log).isEmpty, "the log was emptied")
-      try await db.closeWithEveryFileThere()
     }
   }
 
@@ -248,20 +259,22 @@ import Testing
     async throws
   {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder)
-      let before = try await db.pagesWritten()
-      let waiting = try await CallsThatWait(on: db)
-      let ran = waiting.ran
-      let count = await waiting.call {
-        let pages = try await db.pagesWritten()
-        ran.add(pages > before ? "counted with the write" : "counted without the write")
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder)
+        let before = try await db.pagesWritten()
+        let waiting = try await CallsThatWait(on: db, in: holds)
+        let ran = waiting.ran
+        let count = await waiting.call {
+          let pages = try await db.pagesWritten()
+          ran.add(pages > before ? "counted with the write" : "counted without the write")
+        }
+        let write = await waiting.write("a person's", turn: .beforeOrdinaryWritesThatWait)
+        try await waiting.letGo()
+        try await write.value(of: "the write called behind a pagesWritten()")
+        try await count.value(of: "the pagesWritten()")
+        #expect(ran.list == ["a person's", "counted with the write"])
+        try await db.closeWithEveryFileThere()
       }
-      let write = await waiting.write("a person's", turn: .beforeOrdinaryWritesThatWait)
-      try await waiting.letGo()
-      try await write.value(of: "the write called behind a pagesWritten()")
-      try await count.value(of: "the pagesWritten()")
-      #expect(ran.list == ["a person's", "counted with the write"])
-      try await db.closeWithEveryFileThere()
     }
   }
 
@@ -271,60 +284,62 @@ import Testing
     async throws
   {
     try await withScratch { folder in
-      let other = try await freshDatabase(folder)
-      let db = try SQLiteDatabase(
-        path: folder.appending(path: "test.db").path, file: .mustExist,
-        busyTimeout: longerThanPatience)
-      let (lock, body, order, ran) = (Latch(), Latch(), CallOrder(), Events())
-      func pagesWritten() async -> Task<Void, any Error> {
-        let task = Task(executorPreference: order) {
-          _ = try await db.pagesWritten()
-          ran.add("pagesWritten() returned")
+      try await withHolds { holds in
+        let other = try await freshDatabase(folder)
+        let db = try SQLiteDatabase(
+          path: folder.appending(path: "test.db").path, file: .mustExist,
+          busyTimeout: longerThanPatience)
+        let (lock, body, order, ran) = (holds.latch(), holds.latch(), CallOrder(), Events())
+        func pagesWritten() async -> Task<Void, any Error> {
+          let task = holds.task(executorPreference: order) {
+            _ = try await db.pagesWritten()
+            ran.add("pagesWritten() returned")
+          }
+          await order.allCalled()
+          return task
+        }
+
+        let holder = holds.task { try await other.write { _ in try lock.hold() } }
+        try await lock.waitEntered()
+        let cancelled = try await callWaitingForALock {
+          try await db.write { _ in ran.add("the body of a write that was cancelled before it") }
+        }
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        let throwing = holds.task(executorPreference: order) {
+          try await db.write { _ in
+            ran.add("the write that throws")
+            throw NeverHappened("a body's own error")
+          }
         }
         await order.allCalled()
-        return task
-      }
+        let counted = await pagesWritten()
+        ran.add("the lock is let go")
+        lock.release()
+        try await holder.value
+        await #expect(throws: NeverHappened.self) { try await throwing.value }
+        try await counted.value
 
-      let holder = Task { try await other.write { _ in try lock.hold() } }
-      try await lock.waitEntered()
-      let cancelled = try await callWaitingForALock {
-        try await db.write { _ in ran.add("the body of a write that was cancelled before it") }
-      }
-      cancelled.cancel()
-      await #expect(throws: CancellationError.self) { try await cancelled.value }
-      let throwing = Task(executorPreference: order) {
-        try await db.write { _ in
-          ran.add("the write that throws")
-          throw NeverHappened("a body's own error")
+        let inItsBody = holds.task {
+          try await db.write { _ in
+            try body.hold()
+            ran.add("the body that was cancelled under way ended")
+          }
         }
+        try await body.waitEntered()
+        inItsBody.cancel()
+        let countedAfterIt = await pagesWritten()
+        body.release()
+        _ = await inItsBody.result
+        try await countedAfterIt.value
+        #expect(
+          ran.list == [
+            "the lock is let go", "the write that throws", "pagesWritten() returned",
+            "the body that was cancelled under way ended", "pagesWritten() returned",
+          ])
+        try await db.closeWithEveryFileThere()
+        try await other.closeWithEveryFileThere()
       }
-      await order.allCalled()
-      let counted = await pagesWritten()
-      ran.add("the lock is let go")
-      lock.release()
-      try await holder.value
-      await #expect(throws: NeverHappened.self) { try await throwing.value }
-      try await counted.value
-
-      let inItsBody = Task {
-        try await db.write { _ in
-          try body.hold()
-          ran.add("the body that was cancelled under way ended")
-        }
-      }
-      try await body.waitEntered()
-      inItsBody.cancel()
-      let countedAfterIt = await pagesWritten()
-      body.release()
-      _ = await inItsBody.result
-      try await countedAfterIt.value
-      #expect(
-        ran.list == [
-          "the lock is let go", "the write that throws", "pagesWritten() returned",
-          "the body that was cancelled under way ended", "pagesWritten() returned",
-        ])
-      try await db.closeWithEveryFileThere()
-      try await other.closeWithEveryFileThere()
     }
   }
 
@@ -333,27 +348,29 @@ import Testing
     async throws
   {
     try await withScratch { folder in
-      let other = try await freshDatabase(folder)
-      let db = try SQLiteDatabase(
-        path: folder.appending(path: "test.db").path, file: .mustExist,
-        busyTimeout: longerThanPatience)
-      let (latch, order, ran) = (Latch(), CallOrder(), Events())
-      let holder = Task { try await other.write { _ in try latch.hold() } }
-      try await latch.waitEntered()
-      let underWay = try await callWaitingForALock {
-        try await db.write { _ in ran.add("the one that waits for the lock") }
+      try await withHolds { holds in
+        let other = try await freshDatabase(folder)
+        let db = try SQLiteDatabase(
+          path: folder.appending(path: "test.db").path, file: .mustExist,
+          busyTimeout: longerThanPatience)
+        let (latch, order, ran) = (holds.latch(), CallOrder(), Events())
+        let holder = holds.task { try await other.write { _ in try latch.hold() } }
+        try await latch.waitEntered()
+        let underWay = try await callWaitingForALock {
+          try await db.write { _ in ran.add("the one that waits for the lock") }
+        }
+        let next = holds.task(executorPreference: order) {
+          try await db.write(turn: .beforeOrdinaryWritesThatWait) { _ in ran.add("the next") }
+        }
+        await order.allCalled()
+        latch.release()
+        try await holder.value
+        try await underWay.value
+        try await next.value
+        #expect(ran.list == ["the one that waits for the lock", "the next"])
+        try await db.closeWithEveryFileThere()
+        try await other.closeWithEveryFileThere()
       }
-      let next = Task(executorPreference: order) {
-        try await db.write(turn: .beforeOrdinaryWritesThatWait) { _ in ran.add("the next") }
-      }
-      await order.allCalled()
-      latch.release()
-      try await holder.value
-      try await underWay.value
-      try await next.value
-      #expect(ran.list == ["the one that waits for the lock", "the next"])
-      try await db.closeWithEveryFileThere()
-      try await other.closeWithEveryFileThere()
     }
   }
 }

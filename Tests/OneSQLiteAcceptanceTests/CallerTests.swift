@@ -23,18 +23,20 @@ private enum Caller {
 
   @Test func aBodyDoesNotSeeThatItsCallerWasCancelled() async throws {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder)
-      let latch = Latch()
-      let task = Task {
-        try await db.write { _ in
-          try latch.hold()
-          return Task.isCancelled
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder)
+        let latch = holds.latch()
+        let task = holds.task {
+          try await db.write { _ in
+            try latch.hold()
+            return Task.isCancelled
+          }
         }
+        try await latch.waitEntered()
+        task.cancel()
+        latch.release()
+        #expect(try await task.value == false)
       }
-      try await latch.waitEntered()
-      task.cancel()
-      latch.release()
-      #expect(try await task.value == false)
     }
   }
 
@@ -65,21 +67,23 @@ private enum Caller {
 
   @Test func aReadRunsWhileAWriteIsUnderWayAndSeesTheRowsBeforeIt() async throws {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder)
-      let latch = Latch()
-      let write = Task {
-        try await db.write { tx in
-          try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)")
-          try latch.hold()
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder)
+        let latch = holds.latch()
+        let write = holds.task {
+          try await db.write { tx in
+            try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)")
+            try latch.hold()
+          }
         }
+        try await latch.waitEntered()
+        // the write is held until this read has returned: a read that waited for it would end both by `patience`
+        let seen = try await rowCountOfT(in: db)
+        latch.release()
+        try await write.value
+        #expect(seen == 0, "the read saw \(seen) rows of a write not committed")
+        #expect(try await rowCountOfT(in: db) == 1)
       }
-      try await latch.waitEntered()
-      // the write is held until this read has returned: a read that waited for it would end both by `patience`
-      let seen = try await rowCountOfT(in: db)
-      latch.release()
-      try await write.value
-      #expect(seen == 0, "the read saw \(seen) rows of a write not committed")
-      #expect(try await rowCountOfT(in: db) == 1)
     }
   }
 }

@@ -14,20 +14,8 @@ import Testing
       let db = try await freshDatabase(folder)
       try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)") }
       for end in ["", "-wal", "-shm"] { try FileManager.default.removeItem(atPath: path + end) }
-      let latches = (0..<db.readerCount).map { _ in Latch() }
-      let counts = try await withThrowingTaskGroup(of: Int64.self) { group in
-        for latch in latches {
-          group.addTask {
-            try await db.read { tx in
-              try latch.hold()
-              return try tx.oneValue("SELECT count(*) FROM \"t\"")
-            }
-          }
-        }
-        defer { for latch in latches { latch.release() } }
-        for latch in latches { try await latch.waitEntered() }
-        for latch in latches { latch.release() }
-        return try await group.reduce(into: []) { $0.append($1) }
+      let counts = try await onEveryReader(of: db) { tx, _ in
+        try tx.oneValue("SELECT count(*) FROM \"t\"") as Int64
       }
       #expect(counts == [1, 1, 1, 1])
       await db.closeGivingUpLostFiles()
@@ -81,30 +69,28 @@ import Testing
   @Test func aWriteThatThrowsForALostFileWritesNothingAndWaitsForNoReader() async throws {
     struct FilesAreLost: Error { let files: [SQLiteLostFile] }
     try await withScratch { folder in
-      let (db, path) = try await database(folder)
-      let latches = (0..<db.readerCount).map { _ in Latch() }
-      let reads = latches.map { latch in Task { try await db.read { _ in try latch.hold() } } }
-      defer { for latch in latches { latch.release() } }
-      for latch in latches { try await latch.waitEntered() }
-      try FileManager.default.removeItem(atPath: path + "-wal")
-      let ended = DispatchSemaphore(value: 0)
-      let write = Task {
-        defer { ended.signal() }
-        try await db.write { tx in
-          try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)")
-          let lost = try tx.lostFiles()
-          if !lost.isEmpty { throw FilesAreLost(files: lost) }
+      try await withHolds { holds in
+        let (db, path) = try await database(folder)
+        let reads = try await holds.reads(db.readerCount, of: db)
+        try FileManager.default.removeItem(atPath: path + "-wal")
+        let ended = DispatchSemaphore(value: 0)
+        let write = holds.task {
+          defer { ended.signal() }
+          try await db.write { tx in
+            try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)")
+            let lost = try tx.lostFiles()
+            if !lost.isEmpty { throw FilesAreLost(files: lost) }
+          }
         }
+        try await waitOffPool(
+          for: ended,
+          awaiting: "the end of a write that asks tx.lostFiles() while four reads are held")
+        let refused = await #expect(throws: FilesAreLost.self) { try await write.value }
+        #expect(refused?.files == [SQLiteLostFile(path: path + "-wal", loss: .missing)])
+        try await reads.end()
+        #expect(try await rowCountOfT(in: db) == 1)
+        await db.closeGivingUpLostFiles()
       }
-      try await waitOffPool(
-        for: ended,
-        awaiting: "the end of a write that asks tx.lostFiles() while four reads are held")
-      let refused = await #expect(throws: FilesAreLost.self) { try await write.value }
-      #expect(refused?.files == [SQLiteLostFile(path: path + "-wal", loss: .missing)])
-      for latch in latches { latch.release() }
-      for read in reads { try await read.value }
-      #expect(try await rowCountOfT(in: db) == 1)
-      await db.closeGivingUpLostFiles()
     }
   }
 
@@ -156,16 +142,14 @@ import Testing
 
   @Test func theFilesAreAskedForWhileAWriteIsUnderWay() async throws {
     try await withScratch { folder in
-      let (db, path) = try await database(folder)
-      let latch = Latch()
-      let write = Task { try await db.write { _ in try latch.hold() } }
-      defer { latch.release() }
-      try await latch.waitEntered()
-      try FileManager.default.removeItem(atPath: path)
-      #expect(try await db.lostFiles() == [SQLiteLostFile(path: path, loss: .missing)])
-      latch.release()
-      try await write.value
-      await db.closeGivingUpLostFiles()
+      try await withHolds { holds in
+        let (db, path) = try await database(folder)
+        let write = try await holds.write(of: db)
+        try FileManager.default.removeItem(atPath: path)
+        #expect(try await db.lostFiles() == [SQLiteLostFile(path: path, loss: .missing)])
+        try await write.end()
+        await db.closeGivingUpLostFiles()
+      }
     }
   }
 

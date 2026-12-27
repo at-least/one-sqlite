@@ -10,13 +10,32 @@ func commandOfREADME(_ command: String) throws -> String {
     "README does not give the command `\(command)`: correct it, or what this test runs")
 }
 
-/// What a line of README's commands prints, given in the folder, with this package's own `sqlite3`.
+/// What a line of README's commands prints, given in the folder, with this package's own `sqlite3`. Throws where it ends with
+/// another status than 0, or where a command of a pipe of it does.
 func shell(_ command: String, in folder: URL) async throws -> String {
-  let line = "cd '\(folder.path)' && PATH='\(try productsFolder().path)':$PATH && \(command)"
-  let child = try Child("/bin/sh", arguments: ["-c", line], joiningErrors: true)
+  let ended = try await shellToItsEnd(command, in: folder)
+  guard ended.status == 0 else {
+    throw TestSupportFailure(
+      "shell(_:in:) ran `\(command)` in \(folder.path), which ended with \(ended.status) and printed \(ended.printed.debugDescription), wanted 0: "
+        + "mend the command, or take shellToItsEnd(_:in:) where another status is what it is to end with"
+    )
+  }
+  return ended.printed
+}
+
+/// As `shell(_:in:)`, for a command that is to end with another status than 0.
+func shellToItsEnd(_ command: String, in folder: URL) async throws -> Child.Ended {
+  // the paths as arguments, so that none is read as a part of the line; the command in braces, so that all of it is behind the cd
+  let child = try Child(
+    "/bin/sh",
+    arguments: [
+      "-c", "set -o pipefail; cd \"$1\" && PATH=\"$2:$PATH\" && {\n\(command)\n}", "sh",
+      folder.path,
+      try productsFolder().path,
+    ], joiningErrors: true)
   return try await onAThreadOfItsOwn {
     try child.toItsEnd(within: patience, awaiting: "the end of \(command)")
-  }.printed
+  }
 }
 
 /// The lines of a function of Swift in README or in a test's own file, from its first line of documentation to its end, without

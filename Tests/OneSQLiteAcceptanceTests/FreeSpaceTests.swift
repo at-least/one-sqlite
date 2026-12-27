@@ -89,6 +89,17 @@ import Testing
     }
   }
 
+  @Test func aChildThatCannotReadIsToldWithWhatItWroteToItsStandardError() async throws {
+    try await withScratch { folder in
+      let refused = await #expect(throws: TestSupportFailure.self) {
+        _ = try await MeasuredRead("rows", of: folder.appending(path: "none").path)
+      }
+      #expect(
+        refused?.description.contains("which was opened as .mustExist") == true,
+        "\(String(describing: refused))")
+    }
+  }
+
   /// By the path of a link, or with a `/` at its end, no log stands under the path's own name: SQLite's is beside the file
   /// it opened.
   @Test(arguments: ["link.db", "test.db/", "missing/../test.db"])

@@ -9,10 +9,141 @@ import Testing
     @Test func theOutputOfAChildEndsOnceTheChildClosesIt() async throws {
       // it stays, stopped, so that only its close can end the output
       let child = try Child("/bin/sh", arguments: ["-c", "exec 1>&-; kill -STOP $$"])
-      defer { #expect(throws: Never.self) { try child.kill() } }
-      let ended = Counter()
-      Task { if await child.nextLine() == nil { ended.add() } }
-      try await until({ ended.now == 1 }, awaiting: "the end of the output that sh closed")
+      let answers = Events()
+      let reading = Task {
+        answers.add(await child.nextLine().map { "the line \($0)" } ?? "the end")
+      }
+      let waited = await Result {
+        try await until(
+          { !answers.list.isEmpty }, awaiting: "the end of the output that sh closed")
+      }
+      // by it a read that still waits ends, so that none is left to the task
+      _ = try child.kill()
+      await reading.value
+      try waited.get()
+      #expect(answers.list == ["the end"])
+    }
+
+    /// A descriptor that was closed may be another file's by the time it is read.
+    @Test(arguments: [false, true])
+    func aLineAskedOfAProgramThatWasEndedStopsTheTestsAndNamesTheCall(_ isAwaited: Bool)
+      async throws
+    {
+      let stopped: ExitTest.Result
+      if isAwaited {
+        stopped = try await #require(
+          processExitsWith: .failure, observing: [\.standardErrorContent]
+        ) {
+          let child = try Child("/bin/sh", arguments: ["-c", "exit 0"])
+          _ = try child.toItsEnd(within: patience, awaiting: "the end of sh")
+          _ = await child.nextLine()
+        }
+      } else {
+        stopped = try await #require(
+          processExitsWith: .failure, observing: [\.standardErrorContent]
+        ) {
+          let child = try Child("/bin/sh", arguments: ["-c", "exit 0"])
+          _ = try child.kill()
+          _ = await child.nextLine()
+        }
+      }
+      let said = String(decoding: stopped.standardErrorContent, as: UTF8.self)
+      #expect(
+        said.contains("Child's nextLine(), called at OneSQLiteAcceptanceTests/ChildTests.swift:"),
+        "\(said)")
+    }
+
+    /// The one that took another group holds the output open past the kill, and ends once it is told: a kill does not close
+    /// under a read that waits.
+    @Test func aKillWhileALineIsAwaitedLeavesTheOutputOpenUntilTheReadHasEnded() async throws {
+      try await withScratch { folder in
+        let go = try NamedPipe(in: folder, named: "go")
+        let child = try Child(
+          "/usr/bin/perl",
+          arguments: [
+            "-e",
+            "$| = 1; if (!fork) { setpgrp(0, 0); print qq(started\\n); open(F, '<', $ARGV[0]); <F>; print qq(late\\n); exit } select(undef, undef, undef, \(patienceInSeconds))",
+            go.path,
+          ])
+        let first = await child.nextLine()
+        #expect(first == "started")
+        let (answers, order) = (Events(), CallOrder())
+        let reading = Task(executorPreference: order) {
+          answers.add(await child.nextLine() ?? "the end")
+        }
+        // the read has begun once that returns: the line was asked for before the kill
+        await order.allCalled()
+        _ = try child.kill()
+        try await go.write("go\n")
+        await reading.value
+        #expect(answers.list == ["late"])
+      }
+    }
+
+    /// In a process of its own, as it changes what a signal does. A signal that the process gets says nothing of the output.
+    #if os(Linux)
+      @Test func aReadThatASignalCutShortGoesOn() async {
+        await #expect(processExitsWith: .success) {
+          try await withScratch { folder in
+            let go = try NamedPipe(in: folder, named: "go")
+            var action = sigaction()
+            unsafe action.__sigaction_handler.sa_handler = { _ in }
+            // without SA_RESTART, so that the read is cut short
+            try #require(unsafe sigaction(SIGUSR1, &action, nil) == 0)
+            let child = try Child("/bin/sh", arguments: ["-c", "read x < '\(go.path)'; echo said"])
+            let answers = Events()
+            let ended = DispatchSemaphore(value: 0)
+            // the threads of the tests block the signal, and a thread that one of them starts does too
+            Thread {
+              var set = sigset_t()
+              unsafe sigemptyset(&set)
+              unsafe sigaddset(&set, SIGUSR1)
+              unsafe pthread_sigmask(SIG_UNBLOCK, &set, nil)
+              do {
+                let end = try child.toItsEnd(within: patience, awaiting: "the end of sh")
+                answers.add("\(end.status) \(end.printed)")
+              } catch { answers.add("\(error)") }
+              ended.signal()
+            }.start()
+            var reader: pid_t = 0
+            try await until(
+              {
+                reader = threadThatReadsAPipe() ?? 0
+                return reader != 0
+              }, awaiting: "a thread of this process to wait in a read of a pipe")
+            // to that thread, which Linux asks first whether it takes the signal
+            #expect(Foundation.kill(reader, SIGUSR1) == 0)
+            try await go.write("go\n")
+            try await waitOffPool(for: ended, awaiting: "the end of the output of sh")
+            #expect(answers.list == ["0 said\n"])
+          }
+        }
+      }
+    #endif
+
+    /// In a process of its own, whose limit on open files it lowers. A -1 that was kept would be given to each later program.
+    @Test func aFirstOpenOfDevNullThatFailsIsThrownAndNothingIsKeptOfIt() async {
+      await #expect(processExitsWith: .success) {
+        var limit = rlimit()
+        #if canImport(Glibc)
+          let openFiles = __rlimit_resource_t(RLIMIT_NOFILE.rawValue)
+        #else
+          let openFiles = RLIMIT_NOFILE
+        #endif
+        try #require(unsafe getrlimit(openFiles, &limit) == 0)
+        var none = limit
+        none.rlim_cur = 0
+        try #require(unsafe setrlimit(openFiles, &none) == 0)
+        let refused = #expect(throws: TestSupportFailure.self) {
+          _ = try Child("/bin/sh", arguments: ["-c", "exit 0"])
+        }
+        try #require(unsafe setrlimit(openFiles, &limit) == 0)
+        #expect(
+          refused?.description.contains("open() failed with errno \(EMFILE)") == true,
+          "\(String(describing: refused))")
+        let child = try Child("/bin/sh", arguments: ["-c", "exit 3"])
+        #expect(try child.toItsEnd(within: patience, awaiting: "the end of sh").status == 3)
+      }
     }
 
     @Test func aProgramsOutputAndErrorsComeInOneTextWithTheStatusItEndedWith() async throws {
@@ -166,6 +297,23 @@ import Testing
       }
     }
 
+    /// Of `shell(_:in:)`, by which the tests run the commands of README. The folder has a quote and a space in its name.
+    @Test func aCommandThatFailsIsThrownWithItsStatusAndWhatItPrinted() async throws {
+      try await withScratch { scratch in
+        let folder = scratch.appending(path: "it's here")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        #expect(try await shell("basename \"$PWD\"", in: folder) == "it's here\n")
+        for (command, status) in [("echo said; exit 3", 3), ("false | echo said", 1)] {
+          let failure = await #expect(throws: TestSupportFailure.self) {
+            _ = try await shell(command, in: folder)
+          }
+          #expect(
+            failure?.description.contains("ended with \(status) and printed \"said\\n\"") == true,
+            "\(String(describing: failure))")
+        }
+      }
+    }
+
     private func toItsEnd(_ script: String, within patience: DispatchTimeInterval) async throws
       -> Child.Ended
     {
@@ -176,19 +324,65 @@ import Testing
     }
   }
 
+  #if os(Linux)
+    /// The thread of this process that waits in a read of a pipe and takes SIGUSR1, or nil where none does.
+    private func threadThatReadsAPipe() -> pid_t? {
+      #if arch(x86_64)
+        let readCall = "0"
+      #else
+        let readCall = "63"
+      #endif
+      let threads = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/self/task")) ?? []
+      return threads.lazy.compactMap { thread -> pid_t? in
+        guard
+          let call = try? String(
+            contentsOfFile: "/proc/self/task/\(thread)/syscall", encoding: .utf8)
+        else { return nil }
+        let parts = call.split(separator: " ")
+        guard parts.count > 1, parts[0] == readCall,
+          let descriptor = Int(parts[1].dropFirst(2), radix: 16),
+          let what = try? FileManager.default.destinationOfSymbolicLink(
+            atPath: "/proc/self/fd/\(descriptor)"), what.hasPrefix("pipe:"),
+          let status = try? String(
+            contentsOfFile: "/proc/self/task/\(thread)/status", encoding: .utf8),
+          let line = status.split(separator: "\n").first(where: { $0.hasPrefix("SigBlk:") }),
+          let blocked = line.split(separator: "\t").last.flatMap({ UInt64($0, radix: 16) }),
+          blocked & 1 << (SIGUSR1 - 1) == 0
+        else { return nil }
+        return pid_t(thread)
+      }.first
+    }
+  #endif
+
   /// Shows whether a program that a test has killed still runs: it opens the pipe for writing, and its end closes it.
   private struct NamedPipe {
     let path: String
     private let reading: FileHandle
 
-    init(in folder: URL) throws {
-      path = folder.appending(path: "written-by-a-child").path
+    init(in folder: URL, named name: String = "written-by-a-child") throws {
+      path = folder.appending(path: name).path
       let made = unsafe mkfifo(path, 0o600)
       try #require(made == 0, "mkfifo(\(path)) ended with \(made), want 0")
       let descriptor = unsafe open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
       try #require(
         descriptor >= 0, "\(path) opened for reading gave \(descriptor), want a descriptor")
       reading = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    }
+
+    /// To the program that reads the pipe, once it has opened it.
+    func write(_ words: String) async throws {
+      var descriptor: Int32 = -1
+      try await until(
+        {
+          descriptor = unsafe open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC)
+          return descriptor >= 0
+        }, awaiting: "a program to open \(path) for reading")
+      defer { close(descriptor) }
+      let bytes = Array(words.utf8)
+      let count = bytes.withUnsafeBytes {
+        unsafe Foundation.write(descriptor, $0.baseAddress, $0.count)
+      }
+      try #require(count == words.utf8.count, "write gave \(count), want \(words.utf8.count)")
     }
 
     func untilAProgramWroteALine() async throws {

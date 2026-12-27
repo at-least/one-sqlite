@@ -44,42 +44,42 @@ import Testing
 
   @Test func eachKindOfACallThatFailsIsToldApart() async throws {
     try await withScratch { folder in
-      let path = folder.appending(path: "test.db").path
-      let db = try await freshDatabase(folder)
-      try await db.write { tx in
-        try tx.execute(
-          "CREATE VIRTUAL TABLE \"f\" USING fts5(\"x\", content=\"t\", content_rowid=\"x\")")
-        try tx.execute("INSERT INTO \"f\" (\"rowid\", \"x\") VALUES (1, 'whale')")
-      }
-      let search = await #expect(throws: SQLiteError.self) {
-        try await db.read { tx in _ = try tx.rows("SELECT * FROM \"f\" WHERE \"f\" MATCH 'whale'") }
-      }
-      #expect(trouble(of: try #require(search)) == .indexDoesNotFit)
-
-      let other = try SQLiteDatabase(
-        path: path, file: .mustExist, busyTimeout: .milliseconds(20))
-      let latch = Latch()
-      let holding = Task { try await db.write { _ in try latch.hold() } }
-      try await latch.waitEntered()
-      let busy = await #expect(throws: SQLiteError.self) { try await other.write { _ in } }
-      #expect(trouble(of: try #require(busy)) == .heldByAnother)
-      latch.release()
-      try await holding.value
-      try await other.closeWithEveryFileThere()
-
-      let wrong = await #expect(throws: SQLiteError.self) {
-        try await db.read { tx in _ = try tx.rows("SELECT \"x\" FROM \"none\"") }
-      }
-      #expect(trouble(of: try #require(wrong)) == .other)
-
-      try #require(unsafe truncate(path + "-wal", 0) == 0)
-      let cut = await #expect(throws: SQLiteError.self) {
-        for _ in 0..<db.readerCount {
-          try await db.read { tx in _ = try tx.rows("SELECT * FROM \"t\"") }
+      try await withHolds { holds in
+        let path = folder.appending(path: "test.db").path
+        let db = try await freshDatabase(folder)
+        try await db.write { tx in
+          try tx.execute(
+            "CREATE VIRTUAL TABLE \"f\" USING fts5(\"x\", content=\"t\", content_rowid=\"x\")")
+          try tx.execute("INSERT INTO \"f\" (\"rowid\", \"x\") VALUES (1, 'whale')")
         }
-        try await db.writeCopy(to: folder.appending(path: "copy.db").path)
+        let search = await #expect(throws: SQLiteError.self) {
+          try await db.read { tx in _ = try tx.rows("SELECT * FROM \"f\" WHERE \"f\" MATCH 'whale'")
+          }
+        }
+        #expect(trouble(of: try #require(search)) == .indexDoesNotFit)
+
+        let other = try SQLiteDatabase(
+          path: path, file: .mustExist, busyTimeout: .milliseconds(20))
+        let holding = try await holds.write(of: db)
+        let busy = await #expect(throws: SQLiteError.self) { try await other.write { _ in } }
+        #expect(trouble(of: try #require(busy)) == .heldByAnother)
+        try await holding.end()
+        try await other.closeWithEveryFileThere()
+
+        let wrong = await #expect(throws: SQLiteError.self) {
+          try await db.read { tx in _ = try tx.rows("SELECT \"x\" FROM \"none\"") }
+        }
+        #expect(trouble(of: try #require(wrong)) == .other)
+
+        try #require(unsafe truncate(path + "-wal", 0) == 0)
+        let cut = await #expect(throws: SQLiteError.self) {
+          for _ in 0..<db.readerCount {
+            try await db.read { tx in _ = try tx.rows("SELECT * FROM \"t\"") }
+          }
+          try await db.writeCopy(to: folder.appending(path: "copy.db").path)
+        }
+        #expect(trouble(of: try #require(cut)) == .damaged)
       }
-      #expect(trouble(of: try #require(cut)) == .damaged)
     }
   }
 

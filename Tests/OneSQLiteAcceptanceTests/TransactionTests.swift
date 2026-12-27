@@ -9,70 +9,73 @@ import Testing
     async throws
   {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder)
-      let latch = Latch()
-      let read = Task {
-        try await db.read { tx in
-          let first: Int64? =
-            afterFirstSelect ? try tx.oneValue("SELECT count(*) FROM \"t\"") : nil
-          try latch.hold()
-          let second: Int64 = try tx.oneValue("SELECT count(*) FROM \"t\"")
-          return [first, second]
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder)
+        let latch = holds.latch()
+        let read = holds.task {
+          try await db.read { tx in
+            let first: Int64? =
+              afterFirstSelect ? try tx.oneValue("SELECT count(*) FROM \"t\"") : nil
+            try latch.hold()
+            let second: Int64 = try tx.oneValue("SELECT count(*) FROM \"t\"")
+            return [first, second]
+          }
         }
+        try await latch.waitEntered()
+        try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)") }
+        latch.release()
+        #expect(try await read.value == [afterFirstSelect ? 0 : nil, 0])
+        #expect(try await rowCountOfT(in: db) == 1)
       }
-      try await latch.waitEntered()
-      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)") }
-      latch.release()
-      #expect(try await read.value == [afterFirstSelect ? 0 : nil, 0])
-      #expect(try await rowCountOfT(in: db) == 1)
     }
   }
 
   @Test func aCallerCancelledBeforeItsWriteNeverRunsTheBody() async throws {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder)
-      let ran = Counter()
-      let started = DispatchSemaphore(value: 0)
-      let go = DispatchSemaphore(value: 0)
-      let task = Task {
-        started.signal()
-        // the cancel lands before the write is called
-        try await waitOffPool(
-          for: go, awaiting: "the test to cancel this task, which then calls db.write")
-        try await db.write { tx in
-          ran.add()
-          try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)")
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder)
+        let ran = Counter()
+        let go = holds.latch()
+        let task = holds.task {
+          // the cancel lands before the write is called
+          try await onAThreadOfItsOwn { try go.hold() }
+          try await db.write { tx in
+            ran.add()
+            try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)")
+          }
         }
+        try await go.waitEntered()
+        task.cancel()
+        go.release()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(ran.now == 0)
+        #expect(try await rowCountOfT(in: db) == 0)
       }
-      try await waitOffPool(for: started, awaiting: "the task that is to call db.write to start")
-      task.cancel()
-      go.signal()
-      await #expect(throws: CancellationError.self) { try await task.value }
-      #expect(ran.now == 0)
-      #expect(try await rowCountOfT(in: db) == 0)
     }
   }
 
   @Test func aWriteCancelledInsideItsBodyRunsToItsEndAndCommits() async throws {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder)
-      let latch = Latch()
-      let task = Task {
-        try await db.write { tx in
-          try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)")
-          try latch.hold()
-          try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)")
-          return "done"
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder)
+        let latch = holds.latch()
+        let task = holds.task {
+          try await db.write { tx in
+            try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)")
+            try latch.hold()
+            try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)")
+            return "done"
+          }
         }
+        try await latch.waitEntered()
+        task.cancel()
+        latch.release()
+        #expect(
+          try await task.value == "done", "a write that committed is reported, never as cancelled")
+        #expect(try await rowCountOfT(in: db) == 2)
+        try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)") }
+        #expect(try await rowCountOfT(in: db) == 3)
       }
-      try await latch.waitEntered()
-      task.cancel()
-      latch.release()
-      #expect(
-        try await task.value == "done", "a write that committed is reported, never as cancelled")
-      #expect(try await rowCountOfT(in: db) == 2)
-      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)") }
-      #expect(try await rowCountOfT(in: db) == 3)
     }
   }
 

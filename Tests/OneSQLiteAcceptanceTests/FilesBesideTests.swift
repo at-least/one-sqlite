@@ -403,29 +403,28 @@ func ownUser() -> String {
   @Test(.timeLimit(.minutes(testLimitInMinutes)))
   func anOpenWhileAnotherConnectionWritesIsTakenAndDoesNotWaitForIt() async throws {
     try await withScratch { folder in
-      let first = try await freshDatabase(folder)
-      let latch = Latch()
-      let holding = Task { try await first.write { _ in try latch.hold() } }
-      try await latch.waitEntered()
-      let path = folder.appending(path: "test.db").path
-      let opened = DispatchSemaphore(value: 0)
-      let opening = Task {
-        try await onAThreadOfItsOwn {
-          defer { opened.signal() }
-          return try SQLiteDatabase(
-            path: path, file: .mustExist, busyTimeout: longerThanPatience)
+      try await withHolds { holds in
+        let first = try await freshDatabase(folder)
+        let holding = try await holds.write(of: first)
+        let path = folder.appending(path: "test.db").path
+        let opened = DispatchSemaphore(value: 0)
+        let opening = holds.task {
+          try await onAThreadOfItsOwn {
+            defer { opened.signal() }
+            return try SQLiteDatabase(
+              path: path, file: .mustExist, busyTimeout: longerThanPatience)
+          }
         }
+        let came = await Result {
+          try await waitOffPool(for: opened, awaiting: "an open while another connection writes")
+        }
+        try await holding.end()
+        let second = try await opening.value
+        try came.get()
+        try await second.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)") }
+        try await second.closeWithEveryFileThere()
+        try await first.closeWithEveryFileThere()
       }
-      let came = await Result {
-        try await waitOffPool(for: opened, awaiting: "an open while another connection writes")
-      }
-      latch.release()
-      try await holding.value
-      let second = try await opening.value
-      try came.get()
-      try await second.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)") }
-      try await second.closeWithEveryFileThere()
-      try await first.closeWithEveryFileThere()
     }
   }
 }

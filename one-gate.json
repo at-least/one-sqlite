@@ -24,7 +24,7 @@
         {
           "check": "waits",
           "refuse-lines": { "pattern": "sleep|\\.wait\\(\\)|waitUntilExit", "among": ["Tests"], "endings": [".swift"] },
-          "fix": "a test forces its order and bounds its wait: use TestSupport (Latch, until, waitOffPool, waitFor), each of which throws when patience runs out; a program is waited for with Child's toItsEnd(within:awaiting:), and in Tests/RepositoryTests with runToItsEnd(_:in:searching:)"
+          "fix": "a test forces its order and bounds its wait: use TestSupport (withHolds, until, waitOffPool, waitFor), each of which throws when patience runs out; a program is waited for with Child's toItsEnd(within:awaiting:), and in Tests/RepositoryTests with runToItsEnd(_:in:searching:)"
         },
         {
           "check": "limits",
@@ -79,7 +79,7 @@
           "swift-test": { "package": ".", "targets": ["OneSQLiteAcceptanceTests", "OneSQLiteTests"] },
           "stops-after": 900,
           "reads": ["Package.swift", "README.md", "Sources", "Tests"],
-          "fix": "when the run was stopped past its bound: a test that waits does so through TestSupport (Latch, until, waitOffPool, waitFor), bounded by patience, so give such a wait to each test named above as started and not ended"
+          "fix": "when the run was stopped past its bound: a test that waits does so through TestSupport (withHolds, until, waitOffPool, waitFor), bounded by patience, so give such a wait to each test named above as started and not ended"
         },
         {
           "step": "upstream",

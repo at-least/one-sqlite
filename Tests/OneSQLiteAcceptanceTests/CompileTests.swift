@@ -294,13 +294,15 @@ private final class Anchor {}
     /// to begin would last until the first gave up. The holders are started in `CallOrder`, so none waits for a turn on the
     /// tests' threads while the first is held.
     @Test func workThatHoldsItsThreadLeavesTheTestsTheirs() async throws {
-      let held = (0..<128).map { _ in Latch() }
-      let calls = CallOrder()
-      let holders = held.map { latch in
-        Task(executorPreference: calls) { try await onAThreadOfItsOwn { try latch.hold() } }
+      try await withHolds { holds in
+        let held = (0..<128).map { _ in holds.latch() }
+        let calls = CallOrder()
+        let holders = held.map { latch in
+          holds.task(executorPreference: calls) { try await onAThreadOfItsOwn { try latch.hold() } }
+        }
+        try await Latch.releaseOnceAllAreHeld(held)
+        for holder in holders { try await holder.value }
       }
-      try await Latch.releaseOnceAllAreHeld(held)
-      for holder in holders { try await holder.value }
     }
 
     @Test func theSameCommandBuildsWhatIsWrittenRight() async throws {
