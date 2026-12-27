@@ -931,14 +931,18 @@ of a machine that shuts down. It gives what it still has first, as all of that i
 - Have it catch SIGTERM from its start on, with `signal(SIGTERM, SIG_IGN)` and a `DispatchSource.makeSignalSource`, whose handler
   in a `main.swift` is written `{ @Sendable in … }`: without that word it belongs to the main actor, and ends the program by a
   trap. A program that does not catch it is ended by the signal at once, and gives nothing.
-- It stops its work first, as what was under way can still meet a loss or damage. Where `db.damageMet` is nil after that, and
-  `await seen.isNone` is true, it calls `db.close()`, and ends where that returns `.closed`. In each other case it ends by
-  `end`. Where it returns `.stillOpen(lostFiles:)` a file was lost since the last look: it notes those files in `seen`, and
-  ends by `end` below. Where it returns `.stillOpenAsAFileIsDamaged(error)` a call has met a damaged file, and it ends by
-  `end` too. Where it returns `.stillOpenAsTheLookFailed(error)` a file may be lost, and it ends by `end` at that first
-  answer. **`.closed` does not show that no file was written over by `cp`**: where no read or write has failed by that, the
-  close writes the log into it, and rows that the memory alone had are gone. A read can also give the older rows of that file
-  with no error. So a program asks two things in one `db.read` before it calls `db.close()`:
+- It stops its work first, as what was under way can still meet a loss or damage. **Then it calls
+  `try await seen.look(at: db)` once more, before it reads anything**: a file can have been lost since the last look, and
+  the two questions below read so many pages that a reader lets go of rows for them which its memory alone has by then.
+  The look costs none, as it reads no page of the database. Where it throws, or `await seen.isNone` is false after it, the
+  program asks neither question, and ends by `end`. Otherwise it asks the two and calls `db.close()`, and ends where that
+  returns `.closed`. In each other case it ends by `end` too. Where the close returns `.stillOpen(lostFiles:)` a file was
+  lost since the last look: it notes those files in `seen`, and ends by `end` below. Where it returns
+  `.stillOpenAsAFileIsDamaged(error)` a call has met a damaged file, and it ends by `end` too. Where it returns
+  `.stillOpenAsTheLookFailed(error)` a file may be lost, and it ends by `end` at that first answer. **`.closed` does not
+  show that no file was written over by `cp`**: where no read or write has failed by that, the close writes the log into
+  it, and rows that the memory alone had are gone. A read can also give the older rows of that file with no error. So a
+  program asks two things in one `db.read` before it calls `db.close()`:
   - the highest key of each table whose highest rows it never deletes. One that is lower than the one that it noted, as is
     said of `rows` below, shows that an older file was copied over this one;
   - `SELECT "quick_check" FROM pragma_quick_check`, as rows that were written after such a copy make the highest key look
@@ -2744,6 +2748,21 @@ without one. Then ask it for its rows as any other.
    to give before, as nothing is read after it but this copy, and then `VACUUM INTO '<new path>';`. Such a copy takes the
    place of no row that you read: where it has another value for one, show the owner both. Where it has no way to, or that
    fails, or gives without an error no more than the backup has, the rows that you read are all that it gives.
+
+   **Where the file or the log was emptied, cut or written over, look for more rows in the log, before you count one as
+   lost**, also where the owner misses none, as nobody may know of one. The last rows can stand in the log and in no answer:
+   once another program has written, this one lets go of all that its memory has of the database, and where the first page of
+   the file is gone too, each of its reads says "file is not a database", also of a row that the log has whole.
+   - Copy the file at `F` and the log at `L` together to one new folder, while the program runs and its work stands still.
+     Where the log was deleted, take the one that you took out of the program in place of that at `L`. Where the program has
+     ended by itself, the case *There are `.sql` files* of "Watch the files of an open database" above has you do all this:
+     do it once.
+   - Take "Read the rows out of a damaged file" below with that copy. It asks that no program has the database open, and none
+     has the copy open. Leave out what it does with `F`, and come back here with the file with which it ends. That one does
+     not go to `F`: it is one answer more.
+   - Show the owner each row in it whose key no answer has, and each that has other values than an answer has under the same
+     key. Such a row can be an older one, or one that was deleted since. Write those that they want into the database of the
+     rows alone.
 
    **Then end the program**, unless the step that sent you here says only to go this far: go back to that one then, which says
    when it is ended. What it writes after your reads is lost. Where you took a deleted log out of it before, do not end it

@@ -628,6 +628,49 @@ actor LossesSeen {
     }
   }
 
+  /// What a program asks after `stopWork()` where a file was lost since the last look: the log here, after which another program changed the
+  /// file. One reader alone has the row 7. README has the look come first, as the check reads the whole file.
+  @Test(arguments: [true, false])
+  func theLookBeforeTheTwoQuestionsTellsOfALossAndCostsNoRowAndTheCheckCostsOne(looksFirst: Bool)
+    async throws
+  {
+    try await withScratch { folder in
+      let (path, backup) = (folder.appending(path: "test.db").path, folder.appending(path: "old"))
+      let db = try await freshDatabase(folder)
+      try await db.write { tx in
+        try tx.execute("CREATE TABLE \"long\" (\"id\" INTEGER PRIMARY KEY, \"note\" TEXT NOT NULL)")
+        for _ in 1...1000 {
+          try tx.execute(
+            "INSERT INTO \"long\" (\"note\") VALUES (\(String(repeating: "n", count: 3500)))")
+        }
+      }
+      try await db.writeCopy(to: backup.path)
+      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (7)") }
+      try await db.emptyWriteAheadLog()
+
+      try await withReadersHeld(db.readerCount - 1, of: db) {
+        let row: SQL = "SELECT \"x\" FROM \"t\""
+        #expect(try await db.read { tx in try tx.values(row) as [Int] } == [7])
+        try FileManager.default.removeItem(atPath: path + "-wal")
+        let file = try FileHandle(forWritingTo: URL(filePath: path))
+        try file.write(contentsOf: Data(contentsOf: backup))
+        try file.close()
+
+        let seen = LossesSeen()
+        if looksFirst {
+          #expect(try await seen.look(at: db).map(\.path) == [path + "-wal"])
+          #expect(await !seen.isNone)
+        } else {
+          _ = try await db.read { tx in
+            try tx.values("SELECT \"quick_check\" FROM pragma_quick_check") as [String]
+          }
+        }
+        #expect(try await db.read { tx in try tx.values(row) as [Int] } == (looksFirst ? [7] : []))
+      }
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
   @Test func anAnswerSaysThatNotAllReadersWereAskedWhereAnotherReadHoldsOne() async throws {
     try await withScratch { folder in
       let db = try await freshDatabase(folder)

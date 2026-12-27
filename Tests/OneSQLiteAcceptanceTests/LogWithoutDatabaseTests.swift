@@ -1024,6 +1024,57 @@ private let refusedForTheLog = everyKind.flatMap { file in
     }
   }
 
+  /// So README has a person look into the log before a row counts as lost, after a running program gave its answers: the row that another
+  /// program wrote last is in none of them, neither is any other row, and the log has it.
+  @Test func theLastRowOfAnotherProgramIsInNoAnswerWhereTheFileWasEmptiedAndTheLogHasIt()
+    async throws
+  {
+    try await withScratch { folder in
+      let (kept, copy) = (folder.appending(path: "kept"), folder.appending(path: "copy"))
+      for made in [kept, copy] {
+        try FileManager.default.createDirectory(at: made, withIntermediateDirectories: false)
+      }
+      let path = kept.appending(path: "app.db").path
+      let first = try SQLiteDatabase(path: path, file: .mustBeNew)
+      try await first.write { tx in
+        try tx.execute("CREATE TABLE \"n\" (\"id\" INTEGER PRIMARY KEY, \"note\" TEXT NOT NULL)")
+      }
+      try await first.closeWithEveryFileThere()
+      let db = try SQLiteDatabase(path: path, file: .mustExist)
+      try await db.write { tx in
+        try tx.execute("INSERT INTO \"n\" (\"note\") VALUES ('of this program')")
+      }
+      _ = try await shell(
+        "sqlite3 kept/app.db \"INSERT INTO n (note) VALUES ('of another program')\"", in: folder)
+      let file = try FileHandle(forWritingTo: URL(filePath: path))
+      try file.truncate(atOffset: 0)
+      try file.close()
+
+      let isNoDatabase: @Sendable (any Error) -> Bool = {
+        if case SQLiteError.failed(let failure) = $0 { failure.isNotADatabase } else { false }
+      }
+      for id in [1, 2] {
+        let row: SQL = "SELECT \"note\" FROM \"n\" WHERE \"id\" = \(id)"
+        await #expect(
+          performing: {
+            try await db.write { tx in _ = try tx.values(row) as [String] }
+          }, throws: isNoDatabase)
+        await #expect(
+          performing: {
+            try await db.read { tx in _ = try tx.values(row) as [String] }
+          }, throws: isNoDatabase)
+      }
+      for command in Self.makeAFileOfTheLog + [Self.takeTheRowsOut] {
+        _ = try await shell(commandOfREADME(command), in: folder)
+      }
+      let rows = try String(contentsOf: folder.appending(path: "rows.sql"), encoding: .utf8)
+      for row in ["'of this program'", "'of another program'"] {
+        #expect(rows.contains(row), "\(rows)")
+      }
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
   static let makeAFileOfTheLog = [
     "sqlite3 copy/app.db \"PRAGMA page_size = 4096; PRAGMA user_version = 0\"",
     "dd if=/dev/zero of=copy/app.db bs=1 count=1 seek=1073741823 conv=notrunc",
