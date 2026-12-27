@@ -4,7 +4,7 @@ import Testing
 
 @testable import OneSQLite
 
-/// The numbers that README says and the code has. The wait of an open that names none is not among them, as README does not say
+/// The numbers that README says and the code or the manifest has. The wait of an open that names none is not among them, as README does not say
 /// it.
 @Suite struct ReadmeNumbersTests {
   private static let words = [
@@ -38,6 +38,17 @@ import Testing
     return Double((10...limit).reduce(0) { $0 + ($1 - 9) * ($1 - 9) * pause }) / 1_000_000
   }
 
+  /// The versions of macOS and iOS that Package.swift names, without a ".0".
+  private func platforms() throws -> (macOS: String, iOS: String) {
+    let manifest = try String(
+      contentsOf: packageRoot.appending(path: "Package.swift"), encoding: .utf8)
+    let said = try #require(
+      manifest.firstMatch(of: /platforms: \[\.macOS\("([0-9.]+)"\), \.iOS\("([0-9.]+)"\)\]/),
+      "Package.swift names its platforms in another form: read them here as it has them now")
+    let short = { (version: Substring) in String(version).replacing(/\.0$/, with: "") }
+    return (short(said.1), short(said.2))
+  }
+
   @Test func eachNumberThatREADMESaysIsTheOneTheCodeHas() throws {
     let readme = try readme()
     let readers = SQLiteDatabase.readersOfEachOpen
@@ -53,8 +64,21 @@ import Testing
       "as all \(number) were asked then.",
       "does not prove that all \(number) were asked:",
     ].map { ($0, "SQLiteDatabase.readersOfEachOpen") }
+    let platforms = try platforms()
     let sentences =
       ofTheReaders + [
+        (
+          "It runs on macOS \(platforms.macOS), iOS \(platforms.iOS) and later",
+          "platforms of Package.swift"
+        ),
+        (
+          "within \(WordsInALogThatCutsThemTests.bound) bytes of UTF-8 where the path that the program gave has no more than \(WordsInALogThatCutsThemTests.lengthOfThePath).",
+          "bound and lengthOfThePath of WordsInALogThatCutsThemTests"
+        ),
+        (
+          "has the link, within the same \(WordsInALogThatCutsThemTests.bound) bytes",
+          "WordsInALogThatCutsThemTests.bound"
+        ),
         (
           "gives no thread for one of the \(Self.words[1 + readers]) throws",
           "SQLiteDatabase.readersOfEachOpen and the writer"
@@ -85,11 +109,44 @@ import Testing
       )
     }
     // and in a sentence that is not among those above
-    for said in readme.matches(of: /(\w+) readers/).map({ String($0.1) })
+    for said in readme.matches(of: /(\w+) readers/).map({ $0.1.lowercased() })
     where Self.words.contains(said) || Int(said) != nil {
       #expect(
         said == Self.words[readers],
         "README says \"\(said) readers\", and SQLiteDatabase.readersOfEachOpen is \(readers)")
+    }
+  }
+
+  /// The first and the last millisecond of the years that README names are stored, and one past each end is refused.
+  @Test func theYearsOfADateThatREADMENamesAreTheOnesThatAreStored() async throws {
+    let said = try #require(
+      try readme().firstMatch(of: /`Date` lies outside the years (\d+) to (\d+)/),
+      "README does not say \"an interpolated `Date` lies outside the years … to …\": correct README, or the pattern here where it has other words for it"
+    )
+    let (first, last) = (try #require(Int(said.1)), try #require(Int(said.2)))
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+    func start(of year: Int) throws -> Date {
+      try #require(calendar.date(from: DateComponents(year: year, month: 1, day: 1)))
+    }
+    let (from, pastTheEnd) = (try start(of: first), try start(of: last + 1))
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      try await db.read { tx in
+        for (date, stored) in [
+          (from, "\(first)-01-01 00:00:00.000"), (pastTheEnd - 0.001, "\(last)-12-31 23:59:59.999"),
+        ] {
+          let text: String = try tx.oneValue("SELECT \(date)")
+          #expect(text == stored)
+        }
+        for date in [from - 0.001, pastTheEnd] {
+          let sql: SQL = "SELECT \(date)"
+          #expect(throws: SQLiteError.dateOutOfRange(date, sql: sql.text, valueNumber: 1)) {
+            _ = try tx.oneValue(sql) as String
+          }
+        }
+      }
+      try await db.closeWithEveryFileThere()
     }
   }
 }
