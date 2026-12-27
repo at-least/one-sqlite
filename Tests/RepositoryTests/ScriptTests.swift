@@ -135,19 +135,22 @@ import Testing
       }
     }
 
-    /// `git` and `curl` are what the programs of those names do.
+    /// `git` and `curl` are what the programs of those names do; `errors` is what the standard error holds, nil where it holds nothing.
     @Test(arguments: [
       (
         "exit 124", answeringCurl,
-        "SQLite: could not find the tag version-3.10.0: https://github.com/sqlite/sqlite did not answer within 120 s, so run this again later\n"
+        "SQLite: could not find the tag version-3.10.0: https://github.com/sqlite/sqlite did not answer within 120 s, so run this again later\n",
+        nil
       ),
       (
         "exit 128", answeringCurl,
-        "SQLite: could not find the tag version-3.10.0: git ls-remote of https://github.com/sqlite/sqlite ended with 128, for what git says above, so run this again later\n"
+        "SQLite: could not find the tag version-3.10.0: git ls-remote of https://github.com/sqlite/sqlite ended with 128, for what git says above, so run this again later\n",
+        nil
       ),
       (
         "exit 0", answeringCurl,
-        "SQLite: https://github.com/sqlite/sqlite has no tag version-3.10.0, so give a release of SQLite's as x.y.z\n"
+        "SQLite: https://github.com/sqlite/sqlite has no tag version-3.10.0, so give a release of SQLite's as x.y.z\n",
+        nil
       ),
       (
         answeringGit,
@@ -157,11 +160,13 @@ import Testing
           *) echo '{}' ;;
         esac
         """,
-        "SQLite: could not read the newest release: curl of https://sqlite.org/download.html ended with 7, for what it says above, so run this again later\n"
+        "SQLite: could not read the newest release: curl of https://sqlite.org/download.html ended with 7, for what it says above, so run this again later\n",
+        nil
       ),
       (
         answeringGit, "echo '{}'",
-        "SQLite: could not read the newest release: https://sqlite.org/download.html has no PRODUCT line of an amalgamation as this script reads them, so mend how it reads them\n"
+        "SQLite: could not read the newest release: https://sqlite.org/download.html has no PRODUCT line of an amalgamation as this script reads them, so mend how it reads them\n",
+        nil
       ),
       (
         answeringGit,
@@ -171,15 +176,45 @@ import Testing
           *) exit 22 ;;
         esac
         """,
-        "SQLite: could not read what OSV knows: curl of https://api.osv.dev ended with 22, for what it says above, so run this again later\n"
+        "SQLite: could not read what OSV knows: curl of https://api.osv.dev ended with 22, for what it says above, so run this again later\n",
+        nil
+      ),
+      (
+        answeringGit,
+        """
+        case "$*" in
+          *sqlite.org/download.html) echo PRODUCT,3.10.0,2026/sqlite-amalgamation-3100000.zip,1,abcd ;;
+          *) echo '{"next_page_token": "x"}' ;;
+        esac
+        """,
+        "SQLite: could not read what OSV knows: the answer of https://api.osv.dev has another form, for what python3 says above, so mend how this script reads it\n",
+        "AssertionError: {'next_page_token': 'x'}"
+      ),
+      (
+        answeringGit,
+        """
+        case "$*" in
+          *sqlite.org/download.html) echo PRODUCT,3.10.0,2026/sqlite-amalgamation-3100000.zip,1,abcd ;;
+          *) echo '<html>503</html>' ;;
+        esac
+        """,
+        "SQLite: could not read what OSV knows: the answer of https://api.osv.dev has another form, for what python3 says above, so mend how this script reads it\n",
+        "json.decoder.JSONDecodeError"
       ),
     ])
-    func upstreamCheckTellsHowASourceFailed(git: String, curl: String, said: String) async throws {
+    func upstreamCheckTellsHowASourceFailed(
+      git: String, curl: String, said: String, errors: String?
+    ) async throws {
       try await withCheckout(programs: ["git": git, "curl": curl]) { checkout in
         let ended = try await checkout.run("upstream-check.sh", arguments: ["3.10.0"])
         #expect(ended.status == 2, "upstream-check.sh said: \(ended.printed + ended.errors)")
         #expect(ended.printed.contains(said), "upstream-check.sh said: \(ended.printed)")
-        #expect(ended.errors == "", "no program is given what a failed one did not answer")
+        if let errors {
+          #expect(
+            ended.errors.contains(errors), "upstream-check.sh wrote as errors: \(ended.errors)")
+        } else {
+          #expect(ended.errors == "", "no program is given what a failed one did not answer")
+        }
       }
     }
 
