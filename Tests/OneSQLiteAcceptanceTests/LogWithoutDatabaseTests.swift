@@ -1024,7 +1024,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
     }
   }
 
-  private static let makeAFileOfTheLog = [
+  static let makeAFileOfTheLog = [
     "sqlite3 copy/app.db \"PRAGMA page_size = 4096; PRAGMA user_version = 0\"",
     "dd if=/dev/zero of=copy/app.db bs=1 count=1 seek=1073741823 conv=notrunc",
     "dd if=/dev/zero of=copy/app.db bs=1 count=4 seek=92 conv=notrunc",
@@ -1166,10 +1166,13 @@ private let refusedForTheLog = everyKind.flatMap { file in
   /// Of a value whose write makes the log longer than the 1000 pages past which SQLite copies it into the file at the commit.
   private static let bytesOfALongLog = 4_200_000
 
-  /// As a program that opens again and again until it is let in. SQLite copies the pages that were written since into the empty
-  /// file, and the first page with them where a write made the database longer: the file is then a database again, and those
-  /// pages that no write touched are zeros. SQLite makes the copy by itself once the log is long.
-  @Test func theRefusalOfAnEmptiedFileEndsByItselfAndTheOpenThatGoesThroughLacksRows() async throws
+  /// As a program that opens again and again until it is let in, while another one, which uses SQLite by itself and had the database open
+  /// before the loss, copies the log into the empty file. SQLite copies the pages that were written since, and the first page with them
+  /// where a write made the database longer: the file is then a database again, and those pages that no write touched are zeros.
+  /// SQLite makes such a copy by itself too, once the log is long.
+  @Test
+  func theRefusalOfAnEmptiedFileEndsOnceAnotherProgramCopiesTheLogAndTheOpenThatGoesThroughLacksRows()
+    async throws
   {
     try await withScratch { folder in
       let path = try newPath(folder)
@@ -1185,6 +1188,14 @@ private let refusedForTheLog = everyKind.flatMap { file in
         try tx.execute("INSERT INTO \"long\" VALUES (1, \(long))")
       }
       try await program.emptyWriteAheadLog()
+      let go = folder.appending(path: "go").path
+      try #require(unsafe mkfifo(go, 0o600) == 0)
+      let other = try Child(
+        try productsFolder().appending(path: "sqlite3").path,
+        arguments: [
+          path, "SELECT count(*) FROM \"t\"", ".shell cat '\(go)'", "PRAGMA wal_checkpoint",
+        ], joiningErrors: true)
+      #expect(await other.nextLine() == "1", "it has the database open")
       let emptied = unsafe truncate(path, 0)
       try #require(emptied == 0, "errno \(errno)")
       let open = { try SQLiteDatabase(path: path, file: .mustExist) }
@@ -1198,19 +1209,11 @@ private let refusedForTheLog = everyKind.flatMap { file in
         _ = try open()
       }
 
-      // so many pages in the log, and so few different ones that the writer keeps in its memory what it had there
-      let bytes = 400_000
-      try await program.write { tx in
-        try tx.execute("INSERT INTO \"long\" VALUES (3, printf('%.*c', \(bytes), 'x'))")
+      try await onAThreadOfItsOwn { try Data("on\n".utf8).write(to: URL(filePath: go)) }
+      let copied = try await onAThreadOfItsOwn {
+        try other.toItsEnd(within: patience, awaiting: "the end of the program that copies the log")
       }
-      // another letter each time: SQLite writes no page that stays as it is
-      for turn in 0..<Self.bytesOfALongLog / bytes {
-        let letter = turn.isMultiple(of: 2) ? "y" : "x"
-        try await program.write { tx in
-          try tx.execute(
-            "UPDATE \"long\" SET \"x\" = printf('%.*c', \(bytes), \(letter)) WHERE \"id\" = 3")
-        }
-      }
+      #expect(copied.status == 0 && copied.printed.contains("\n0|"), "\(copied.printed)")
       let second = try open()
       let ofU: Int64 = try await second.read { tx in try tx.oneValue("SELECT count(*) FROM \"u\"") }
       #expect(ofU == 2000)

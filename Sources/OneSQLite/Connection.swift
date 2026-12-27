@@ -1160,14 +1160,12 @@ struct ReadLimit: Sendable {
   /// which it is.
   enum LostBeside { case log, sharedMemory }
 
-  /// Of a test alone, as `statementNotes` is: whether `lostFiles()` throws as where the system does not answer.
+  /// Of a test alone, as `statementNotes` is: whether the system is taken not to answer how long the database's file is, by which `lostFiles()`
+  /// throws.
   var isTheLookForLostFilesRefused = false
 
   /// Asks the system alone, and takes no lock.
   func lostFiles() throws(SQLiteError) -> [SQLiteLostFile] {
-    if isTheLookForLostFilesRefused {
-      throw refusalOfTheFile(SQLITE_IOERR | (7 << 8), during: .lostFiles)
-    }
     var lost: [SQLiteLostFile] = []
     let its = itsFile
     if !its.isStillThere {
@@ -1175,7 +1173,7 @@ struct ReadLimit: Sendable {
         SQLiteLostFile(
           path: FileLayer.text(of: its.path),
           loss: FileIdentity.loss(at: its.path)))
-    } else if try sizeOfItsFile(during: .lostFiles) == 0 {
+    } else if try isItsFileEmptied {
       lost.append(SQLiteLostFile(path: FileLayer.text(of: its.path), loss: .emptied))
     }
     let sharedMemory = FileIdentity(at: pathOfItsSharedMemory)
@@ -1189,6 +1187,16 @@ struct ReadLimit: Sendable {
           loss: FileIdentity.loss(at: path)))
     }
     return lost
+  }
+
+  /// Of the file that is open here, also where it is at its path no more. A database that was opened has bytes in its file.
+  private var isItsFileEmptied: Bool {
+    get throws(SQLiteError) {
+      if isTheLookForLostFilesRefused {
+        throw refusalOfTheFile(SQLITE_IOERR | (7 << 8), during: .lostFiles)
+      }
+      return try sizeOfItsFile(during: .lostFiles) == 0
+    }
   }
 
   /// Of a log at `path` that has another number than the one that was noted. On macOS a FAT or exFAT volume gives a file of no
@@ -1945,6 +1953,11 @@ struct ReadLimit: Sendable {
   /// database that has met damage, as it does by itself after a commit, and lets none begin anew: the writes that follow go behind what the log
   /// has. Nor does one begin anew where a file is lost, or the system does not say whether one is: the log is in the file whole by then, and that
   /// file can be the one that is gone or emptied. SQLite takes the answer for another connection's lock then, and the write goes on.
+  ///
+  /// Nor does it copy the log into a file that has no bytes, or of which the system does not say how many it has. SQLite copies only the pages
+  /// that were written since its last copy: the others would be zeros, the file would have bytes again, and nothing would tell of the loss. Into
+  /// every other lost file it copies on: where the log is gone from its path the file is what lasts longer than this program, and a file
+  /// that was moved gets what it lacks.
   fileprivate func answer(toItsRequestFor lock: csqlite_lock_of_the_log) -> Int32 {
     if isEmptyingTheLog {
       if refusalToEmptyTheLog == nil {
@@ -1954,7 +1967,11 @@ struct ReadLimit: Sendable {
       return refusalToEmptyTheLog == nil ? SQLITE_OK : SQLITE_ABORT
     }
     switch lock {
-    case csqlite_lock_to_copy: return damage?.extendedCode == nil ? SQLITE_OK : SQLITE_BUSY
+    case csqlite_lock_to_copy:
+      guard damage?.extendedCode == nil, (try? isItsFileEmptied) == false else {
+        return SQLITE_BUSY
+      }
+      return SQLITE_OK
     // asked for by the first write after the whole log was copied into the file, so the look at the files is not made at each write
     case csqlite_lock_to_begin_anew: return whyItStaysOpen() == nil ? SQLITE_OK : SQLITE_BUSY
     default: return SQLITE_OK
