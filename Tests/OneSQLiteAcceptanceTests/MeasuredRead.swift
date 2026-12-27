@@ -12,16 +12,18 @@ struct MeasuredRead {
 
   init(_ call: String, of path: String) async throws {
     let child = try Child(
-      try productsFolder().appending(path: "OneSQLiteMemoryChild").path, arguments: [call, path])
+      try productsFolder().appending(path: "OneSQLiteMemoryChild").path, arguments: [call, path],
+      joiningErrors: true)
     let ended = try await onAThreadOfItsOwn {
       try child.toItsEnd(
         within: patienceForLongWork, awaiting: "the end of OneSQLiteMemoryChild \(call)")
     }
-    let said = ended.printed.split(whereSeparator: \.isWhitespace).compactMap { Int($0) }
-    guard ended.status == 0, said.count == 2 else {
+    let words = ended.printed.split(whereSeparator: \.isWhitespace)
+    let said = words.compactMap { Int($0) }
+    guard ended.status == 0, words.count == 2, said.count == 2 else {
       throw TestSupportFailure(
-        "OneSQLiteMemoryChild \(call) \(path) ended with \(ended.status) and printed \(ended.printed.debugDescription), wanted 0 and two numbers, what it read and the kilobytes that its memory grew by: "
-          + "what stopped it is on standard error")
+        "OneSQLiteMemoryChild \(call) \(path) ended with \(ended.status) and printed \(ended.printed.debugDescription), wanted 0 and two numbers alone, what it read and the kilobytes that its memory grew by: "
+          + "mend what it printed beside them, or the call that it was given")
     }
     (count, kilobytesGrown) = (said[0], said[1])
   }

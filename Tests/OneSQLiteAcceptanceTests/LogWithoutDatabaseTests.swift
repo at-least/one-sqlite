@@ -651,10 +651,18 @@ private let refusedForTheLog = everyKind.flatMap { file in
         let copied = try await shell(try #require(makeAFileOfTheLog.last), in: folder)
         #expect(copied.wholeMatch(of: /0\|([1-9][0-9]*)\|\1\n/) != nil, "it said: \(copied)")
       }
+      // of a file that it takes for no database, `.recover` ends with 26, SQLITE_NOTADB
+      func takeTheRowsOut() async throws -> String {
+        let ended = try await shellToItsEnd(recover, in: folder)
+        #expect(
+          ended.status == (ended.printed.contains("file is not a database") ? 26 : 0),
+          "it ended with \(ended.status) and said: \(ended.printed)")
+        return ended.printed
+      }
       var said = "file is not a database"
       if file?.isEmpty == false {
         try makeTheCopy()
-        said = try await shell(recover, in: folder)
+        said = try await takeTheRowsOut()
         #expect(
           said.contains("file is not a database") == harm.isRefusedAtFirst, "it said: \(said)")
         if harm == .zeros, encoding != .utf8 {
@@ -667,12 +675,12 @@ private let refusedForTheLog = everyKind.flatMap { file in
         if harm.leavesThePagesBehindTheHeader {
           try makeTheCopy()
           _ = try await shell(giveAHeader, in: folder)
-          said = try await shell(recover, in: folder)
+          said = try await takeTheRowsOut()
         }
       }
       if said.contains("file is not a database") {
         try await makeTheCopyOfTheLogAlone()
-        said = try await shell(recover, in: folder)
+        said = try await takeTheRowsOut()
       }
       #expect(said == "")
       _ = try await shell(write, in: folder)
@@ -978,7 +986,8 @@ private let refusedForTheLog = everyKind.flatMap { file in
     try await withScratch { folder in
       #expect(try await shell(look, in: folder).split(separator: "\n").contains("BEGIN;"))
       #expect(
-        try await shell("sqlite3 :memory: .unknown", in: folder).contains("unknown command"))
+        try await shellToItsEnd("sqlite3 :memory: .unknown", in: folder).printed.contains(
+          "unknown command"))
       try Data().write(to: folder.appending(path: "rows.sql"))
       for command in after { #expect(try await shell(command, in: folder) == "") }
       let made = try FileManager.default.contentsOfDirectory(atPath: folder.path)
@@ -1071,7 +1080,11 @@ private let refusedForTheLog = everyKind.flatMap { file in
       try bytes.write(to: file)
 
       var said: [String] = []
-      for command in commands { said.append(try await shell(command, in: folder)) }
+      for command in commands.dropLast() { said.append(try await shell(command, in: folder)) }
+      // the last ends with 1 where sqlite3 refused a row that it wrote
+      let named = try await shellToItsEnd(commands[commands.count - 1], in: folder)
+      said.append(named.printed)
+      #expect(named.status == (harm == .onePageTwice ? 1 : 0), "it said: \(named.printed)")
       #expect(said[0] == "")
       #expect(said[1].trimmingCharacters(in: .whitespacesAndNewlines) == "defensive off")
       let found = try SQLiteDatabase(
@@ -1732,7 +1745,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
         sqlite3 app.db 'PRAGMA journal_mode = WAL' 'CREATE TABLE "t" ("x" INTEGER NOT NULL)' > made
         sqlite3 app.db 'INSERT INTO "t" VALUES (1)' '.shell rm app.db-wal' 'BEGIN IMMEDIATE' 'PRAGMA user_version = 0' \
           'SELECT "x" FROM "t"' \(rollsBack ? "'\(end)'" : "") "VACUUM INTO 'copy.db';" || true
-        test -e copy.db && sqlite3 copy.db 'SELECT "x" FROM "t"'
+        if test -e copy.db; then sqlite3 copy.db 'SELECT "x" FROM "t"'; fi
         """, in: folder)
       if rollsBack {
         #expect(printed == "1\n1\n")

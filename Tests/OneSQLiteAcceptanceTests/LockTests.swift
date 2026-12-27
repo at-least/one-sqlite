@@ -12,10 +12,29 @@ import Testing
   /// As a process of its own is told it.
   private func holderOfTheLock(on path: String) async throws -> String {
     let asker = try Child(
-      try productsFolder().appending(path: "OneSQLiteLockAsker").path, arguments: [path])
-    let answer = await asker.nextLine()
-    _ = try asker.kill()
-    return answer ?? "not told: see standard error"
+      try productsFolder().appending(path: "OneSQLiteLockAsker").path, arguments: [path],
+      joiningErrors: true)
+    let ended = try await onAThreadOfItsOwn {
+      try asker.toItsEnd(within: patience, awaiting: "the end of OneSQLiteLockAsker on \(path)")
+    }
+    guard ended.status == 0, ended.printed.hasSuffix("\n") else {
+      throw TestSupportFailure(
+        "OneSQLiteLockAsker \(path) ended with \(ended.status) and printed \(ended.printed.debugDescription), wanted 0 and a line that names who holds the lock: "
+          + "mend what it says there")
+    }
+    return String(ended.printed.dropLast())
+  }
+
+  @Test(.timeLimit(.minutes(testLimitInMinutes)))
+  func anAskerThatCannotAskIsThrownWithWhatItSaid() async throws {
+    try await withScratch { folder in
+      let refused = await #expect(throws: TestSupportFailure.self) {
+        _ = try await holderOfTheLock(on: folder.appending(path: "none").path)
+      }
+      #expect(
+        refused?.description.contains("ended with 2") == true, "\(String(describing: refused))")
+      #expect(refused?.description.contains("No such file") == true)
+    }
   }
 
   @Test(.timeLimit(.minutes(testLimitInMinutes)))

@@ -288,6 +288,23 @@ import Testing
       }
     }
 
+    /// Of `shell(_:in:)`, by which the tests run the commands of README. The folder has a quote and a space in its name.
+    @Test func aCommandThatFailsIsThrownWithItsStatusAndWhatItPrinted() async throws {
+      try await withScratch { scratch in
+        let folder = scratch.appending(path: "it's here")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        #expect(try await shell("basename \"$PWD\"", in: folder) == "it's here\n")
+        for (command, status) in [("echo said; exit 3", 3), ("false | echo said", 1)] {
+          let failure = await #expect(throws: TestSupportFailure.self) {
+            _ = try await shell(command, in: folder)
+          }
+          #expect(
+            failure?.description.contains("ended with \(status) and printed \"said\\n\"") == true,
+            "\(String(describing: failure))")
+        }
+      }
+    }
+
     private func toItsEnd(_ script: String, within patience: DispatchTimeInterval) async throws
       -> Child.Ended
     {

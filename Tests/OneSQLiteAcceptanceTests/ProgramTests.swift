@@ -38,6 +38,22 @@ import Testing
       }
     }
 
+    @Test func aStatementThatTheProgramRefusesIsThrownWithWhatItSaid() async throws {
+      try await withScratch { folder in
+        // held open to the end: let go, it would close beside the program's open
+        let db = try await freshDatabase(folder)
+        let refused = await #expect(throws: TestSupportFailure.self) {
+          _ = try await sqlite3(reading(folder), "SELECT \"x\" FROM \"none\"")
+        }
+        try await db.closeWithEveryFileThere()
+        #expect(
+          refused?.description.contains("ended with 1") == true, "\(String(describing: refused))")
+        #expect(
+          refused?.description.contains("no such table: none") == true,
+          "\(String(describing: refused))")
+      }
+    }
+
     /// `.recover` is what README has in the section to which the words of a damaged file link.
     @Test func theProgramRecoversTheRowsOfADamagedFileThatStandOnNoDamagedPage() async throws {
       try await withScratch { folder in
@@ -93,9 +109,14 @@ import Testing
     let program = try Child(
       try productsFolder().appending(path: "sqlite3").path,
       // -init: not the settings of whoever runs the tests
-      arguments: ["-init", "/dev/null", "-batch"] + file + statements)
+      arguments: ["-init", "/dev/null", "-batch"] + file + statements, joiningErrors: true)
     let ended = try await onAThreadOfItsOwn {
       try program.toItsEnd(within: patience, awaiting: "the end of sqlite3 for \(statements)")
+    }
+    guard ended.status == 0 else {
+      throw TestSupportFailure(
+        "sqlite3 \(file) \(statements) ended with \(ended.status) and printed \(ended.printed.debugDescription), wanted 0: "
+          + "mend the statement that it names, or what made the file")
     }
     // the last is what stands behind the last newline: nothing
     return ended.printed.components(separatedBy: "\n").dropLast()
