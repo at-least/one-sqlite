@@ -276,7 +276,8 @@ public final class SQLiteDatabase: Sendable {
   ///
   /// A write that waits for another program's lock is under way: until that wait is over, by the lock or by the end of the
   /// `busyTimeout`, every other write waits behind it, whatever its turn. Where its caller is cancelled it lets go of that wait, within about a
-  /// tenth of a second, and the next one has its turn.
+  /// tenth of a second, and the next one has its turn. Only where SQLite makes its own tries for the log's index, which last some ten seconds, as
+  /// where a program was stopped in the middle of a commit, does it go on to their end.
   ///
   /// `body` runs on the writer's thread, outside the caller's task: a `@TaskLocal` has its default value there and
   /// `Task.isCancelled` is false. Read either before the call, into a constant `body` captures.
@@ -506,7 +507,8 @@ public final class SQLiteDatabase: Sendable {
   ///
   /// It returns once every write called before it has ended, one that threw or was cancelled too, whose caller can be told
   /// before that: a write that is cancelled while it waits for another program's lock tells its caller at once, and has the
-  /// connection until it has let go of that wait, about a tenth of a second at the longest. So a program that stops its work calls it last, to know that no write is under way.
+  /// connection until it has let go of that wait, as said at `write`. So a program that stops its work calls it last, to know that no write is
+  /// under way.
   /// It waits for no read. Cancelled until its turn comes, it throws `CancellationError` at once, and says nothing of the writes.
   public func pagesWritten() async throws -> Int64 {
     try await writer.perform { connection in connection.pagesWritten }

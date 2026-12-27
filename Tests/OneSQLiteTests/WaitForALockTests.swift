@@ -192,30 +192,43 @@ import Testing
     }
   }
 
-  /// The lock is held to the end: what comes next on the connection has its turn all the same, though the `busyTimeout` is longer than a
-  /// test waits.
+  /// The lock is held until the write behind the cancelled one waits for it itself, though the `busyTimeout` is longer than a test waits.
   @Test(arguments: Write.allCases)
-  func aWriteCancelledWhileItWaitsForTheLockLetsGoOfTheWriter(_ write: Write) async throws {
+  func theWriteBehindOneThatWasCancelledAsItWaitedForTheLockHasItsTurnAndItsRowIsInTheFile(
+    _ write: Write
+  ) async throws {
     try await withScratch { folder in
-      let (db, path) = try database(folder)
-      let holder = try unsafe otherConnection(
-        path, flags: SQLITE_OPEN_READWRITE, running: "BEGIN IMMEDIATE")
-      let cancelled = try await callWaitingForALock { try await write(db) { _ in } }
-      cancelled.cancel()
-      let ended = DispatchSemaphore(value: 0)
-      let next = Task {
-        defer { ended.signal() }
-        return try await db.pagesWritten()
+      try await withHolds { holds in
+        let (db, path) = try database(folder)
+        try await db.write { tx in
+          try tx.execute("CREATE TABLE \"t\" (\"x\" INTEGER NOT NULL) STRICT")
+        }
+        let holder = try unsafe otherConnection(
+          path, flags: SQLITE_OPEN_READWRITE, running: "BEGIN IMMEDIATE")
+        let cancelled = holds.keep(
+          try await callWaitingForALock {
+            try await write(db) { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)") }
+          })
+        cancelled.cancel()
+        let isItsTurn = DispatchSemaphore(value: 0)
+        let behind = holds.task {
+          let next = try await callWaitingForALock {
+            try await write(db) { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)") }
+          }
+          isItsTurn.signal()
+          try await next.value
+        }
+        await #expect(throws: Never.self) {
+          try await waitOffPool(
+            for: isItsTurn,
+            awaiting: "the turn of the write behind a cancelled one, the lock still held")
+        }
+        unsafe sqlite3_close_v2(holder)
+        try await behind.value
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        try await db.closeWithEveryFileThere()
+        #expect(try await rows(ofDatabaseAt: path) == [2])
       }
-      await #expect(throws: Never.self) {
-        try await waitOffPool(
-          for: ended, awaiting: "the turn of the call behind a cancelled write, the lock still held"
-        )
-      }
-      unsafe sqlite3_close_v2(holder)
-      _ = try await next.value
-      await #expect(throws: CancellationError.self) { try await cancelled.value }
-      try await db.closeWithEveryFileThere()
     }
   }
 
@@ -225,28 +238,77 @@ import Testing
     async throws
   {
     try await withScratch { folder in
-      let db = try await freshDatabase(folder, readers: 1, busyTimeout: longerThanPatience)
-      let recovery = try Recovery(ofTheLogOf: folder.appending(path: "test.db").path)
-      let gone: Task<Void, any Error>
-      if byItsLimit {
-        gone = try await readWaitingForALock(of: db) {}.read
-      } else {
-        gone = try await callWaitingForALock { try await db.read { _ in } }
-        gone.cancel()
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder, readers: 1, busyTimeout: longerThanPatience)
+        let recovery = try Recovery(ofTheLogOf: folder.appending(path: "test.db").path)
+        let gone: Task<Void, any Error>
+        if byItsLimit {
+          gone = holds.keep(try await readWaitingForALock(of: db) {}.read)
+        } else {
+          gone = holds.keep(try await callWaitingForALock { try await db.read { _ in } })
+          gone.cancel()
+        }
+        let ended = DispatchSemaphore(value: 0)
+        let next = holds.task {
+          defer { ended.signal() }
+          return try await db.lostFiles()
+        }
+        await #expect(throws: Never.self) {
+          try await waitOffPool(
+            for: ended, awaiting: "the turn of the call behind that read, the lock still held")
+        }
+        recovery.end()
+        #expect(try await next.value == [])
+        await #expect(throws: (any Error).self) { try await gone.value }
+        try await db.closeWithEveryFileThere()
       }
-      let ended = DispatchSemaphore(value: 0)
-      let next = Task {
-        defer { ended.signal() }
-        return try await db.lostFiles()
+    }
+  }
+
+  /// SQLite itself waits for no lock at a COMMIT in WAL. So the commit here writes a row first, for which it does. The body, in which nothing
+  /// waits either, is held until its caller is cancelled.
+  @Test func aCallCancelledOnceItsBodyRunsWaitsOnForTheLockOfItsCommitAndIsCommitted() async throws
+  {
+    try await withScratch { folder in
+      try await withHolds { holds in
+        let (db, path) = try database(folder)
+        try await db.write { tx in
+          try tx.execute("CREATE TABLE \"t\" (\"x\" INTEGER NOT NULL) STRICT")
+        }
+        try await db.closeWithEveryFileThere()
+        let lane = Lane([
+          try Connection(writing: path, file: .mustExist, busyTimeout: longerThanPatience)
+        ])
+        try lane.start(named: "sqlite test")
+        let frame = Lane.Frame(
+          begin: { try $0.control("BEGIN DEFERRED", during: .beginWrite) },
+          commit: {
+            try $0.control("INSERT INTO \"t\" (\"x\") VALUES (3)", during: .commit)
+            try $0.commit()
+          }, undo: { $0.rollbackIfOpen() }, end: { _ in })
+        let holder = try unsafe otherConnection(
+          path, flags: SQLITE_OPEN_READWRITE, running: "BEGIN IMMEDIATE")
+        let body = holds.latch()
+        let calls = AsyncStream.makeStream(of: Task<Void, any Error>.self)
+        let waiting = holds.task {
+          try await callWaitingForALock {
+            let call = Task { try await lane.perform(in: frame) { _ in try body.hold() } }
+            calls.continuation.yield(call)
+            try await call.value
+          }
+        }
+        try await body.waitEntered()
+        for await call in calls.stream {
+          call.cancel()
+          break
+        }
+        body.release()
+        let call = holds.keep(try await waiting.value)
+        unsafe sqlite3_close_v2(holder)
+        await #expect(throws: Never.self) { try await call.value }
+        await lane.closeAndWait()
+        #expect(try await rows(ofDatabaseAt: path) == [3])
       }
-      await #expect(throws: Never.self) {
-        try await waitOffPool(
-          for: ended, awaiting: "the turn of the call behind that read, the lock still held")
-      }
-      recovery.end()
-      #expect(try await next.value == [])
-      await #expect(throws: (any Error).self) { try await gone.value }
-      try await db.closeWithEveryFileThere()
     }
   }
 

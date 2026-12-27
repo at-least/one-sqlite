@@ -112,14 +112,14 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   that argument, and after those with it that wait already. It never interrupts the write under way, and one that waits
   for another program's lock is under way: every other write waits behind it, of either turn, for the `busyTimeout` of
   the open at the longest, and no longer than its caller does: once that one is cancelled, the wait ends within about a
-  tenth of a second. The turn is for a write that a person waits for, as at the press of a button, in a program
-  that has many others waiting. The ordinary ones wait without end where writes of that turn come without a pause, so
-  work that comes by itself does not take it. **A write of that turn does not see what the writes that it goes before
-  will write**: one that deletes a row which a waiting write inserts changes 0 rows, with no error, and the row is
-  there afterwards. Where it depends on one of them, await that one first. `writeWithoutForeignKeys`, `vacuum()`,
-  `emptyWriteAheadLog()` and `pagesWritten()` have no such argument and wait among the ordinary writes, so a write of
-  that turn goes before them too. A waiting write of either turn that is cancelled never runs, and `close()` lets every
-  write called before it, of either turn, run to its end.
+  tenth of a second, but for SQLite's own tries for the log's index, as said below of a read's limit. The turn is for a
+  write that a person waits for, as at the press of a button, in a program that has many others waiting. The ordinary
+  ones wait without end where writes of that turn come without a pause, so work that comes by itself does not take it.
+  **A write of that turn does not see what the writes that it goes before will write**: one that deletes a row which a
+  waiting write inserts changes 0 rows, with no error, and the row is there afterwards. Where it depends on one of them,
+  await that one first. `writeWithoutForeignKeys`, `vacuum()`, `emptyWriteAheadLog()` and `pagesWritten()` have no such
+  argument and wait among the ordinary writes, so a write of that turn goes before them too. A waiting write of either
+  turn that is cancelled never runs, and `close()` lets every write called before it, of either turn, run to its end.
 - Any number of calls may wait for the writer, or for one of the four readers: none is refused for their count. Each
   waiting call is kept in memory with what its body captured, and its caller waits for it, so the program's own callers
   bound them. The caller of one that is cancelled goes on at once, and what its body captured is let go then. A small
@@ -232,7 +232,7 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   of a large result). A write has no limit.
 - A caller cancelled before its body starts gets `CancellationError` at once and the body never runs, also where the call
   waits for another program's lock: the transaction that then begins is empty and is rolled back, or none begins, as the
-  wait ends within about a tenth of a second, and the calls behind it have their turn. A body that has started runs to
+  wait ends as that of a read past its limit does, and the calls behind it have their turn. A body that has started runs to
   its end (a read's limit apart), and its transaction commits or rolls back as it would have. `vacuum()`,
   `emptyWriteAheadLog()` and `writeCopy(to:)` have no body: once their turn has come they run to their end, their waits
   for a lock included, whether or not the caller is cancelled. A write that must run even though its caller was
@@ -857,8 +857,9 @@ of a machine that shuts down. It gives what it still has first, as all of that i
 This is that way out. Before it is called, `stopWork()` has returned, and so has every read, and a copy that was under way.
 For that `stopWork()` cancels the tasks of the writes and reads that still wait, and awaits them: left to themselves the
 writes wait the whole `busyTimeout` for a lock of another program, one after the other, and the SIGKILL can come before
-`end` has begun. The task of a write that is cancelled ends before the write has let go of its wait for a lock, a tenth
-of a second later at the longest, and no call is there for that alone: `stopWork()` calls `db.pagesWritten()` last, from
+`end` has begun. The task of a write that is cancelled ends before the write has let go of its wait for a lock, about a
+tenth of a second later, or some ten seconds where SQLite makes its own tries for the log's index, as where another program
+was stopped in the middle of a commit. No call is there for that alone: `stopWork()` calls `db.pagesWritten()` last, from
 a task that is not cancelled, which returns once every write called before it has ended, one that threw or was cancelled
 too. It waits for no read. None of the tasks that it cancels calls `stopWork()` itself, also not the one whose read or
 write has met the damage: it would wait for its own end. That one gives its error to a task apart, the one that also
@@ -934,8 +935,10 @@ hears of the SIGTERM, which calls `stopWork()` and then does the rest. The time 
   rows were given", with the reason. The unit then has a stop time of more than five times the `busyTimeout`: more than
   four are in `within`, and one is that of the last read, past `within`. A `vacuum()` that is under way as `stopWork()`
   is called waits for a lock to its end, so add one more where the program calls it, and two for `emptyWriteAheadLog()`.
-  Beside these it has the four times the seconds of the reading, the copy's and the ten. A database that was opened with
-  a shorter `busyTimeout` needs less.
+  Beside these it has the four times the seconds of the reading, the copy's and the ten, ten more for the tries of SQLite's
+  own that a cancelled write can be in, and what the longest write of the program lasts, or its `vacuum()` or
+  `emptyWriteAheadLog()` where that lasts longer: what has begun runs to its end, and `stopWork()` waits for it. A database
+  that was opened with a shorter `busyTimeout` needs less.
 - `into` has two folders at least, on two disks, each there and writable: where the first cannot be written, as nobody may
   have seen before, or its disk is full, the next one is taken. Give a folder that was made inside the disk, and never the one
   that the disk is mounted at: that one is there, and empty, also while the disk is not mounted, and a start would then find
