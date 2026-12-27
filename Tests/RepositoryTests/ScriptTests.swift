@@ -94,6 +94,12 @@ import Testing
           allMended.printed.contains(
             "SQLite: OSV knows none affecting this commit that no patch carried here mends\n"),
           "it said: \(allMended.printed)")
+        // NOTICE names the patch here, and SQLite's own release has none
+        let own = try await checkout.run("upstream-check.sh", arguments: ["3.10.0"])
+        #expect(
+          own.printed.contains("affecting this commit: CVE-2026-1 CVE-2026-12\n"),
+          "it said: \(own.printed)")
+        #expect(!own.printed.contains("mended by"), "it said: \(own.printed)")
 
         // as it is while a patch was added and scripts/update-sqlite.sh has not run yet
         try Data("  02-aaaaaaaaaa.patch SHA-256 abcd\n".utf8).write(to: notice)

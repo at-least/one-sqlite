@@ -294,8 +294,8 @@ import Testing
   {
     try await withScratch { folder in
       let db = try await freshDatabase(folder)
-      // by the bytes, B is before a
-      let names = (0..<10).flatMap { ["a\($0)", "B\($0)"] }.shuffled()
+      // by the bytes, B is before a. Backwards, so that "B0" is near the end of the query and of each trigger
+      let names = Array((0..<10).flatMap { ["a\($0)", "B\($0)"] }.reversed())
       try await db.write { tx in
         for name in names + ["outside", "Outside too"] {
           try tx.execute("CREATE TABLE \(identifier: name) (\"x\" INTEGER NOT NULL) STRICT")
