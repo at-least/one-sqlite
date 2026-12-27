@@ -151,6 +151,7 @@ final class Lane: Sendable {
 
   /// What the package does on the connection around a call's body, which waits outside meanwhile: so a caller that is
   /// cancelled, or whose limit passes, while `begin` waits for another program's lock goes on at once, and its body never runs.
+  /// The wait ends then too, for the calls behind it: nothing but `begin` is under way, so no write that has begun is ended by it.
   struct Frame: Sendable {
     let begin: @Sendable (Connection) throws -> Void
     /// Run where the body returned. No limit of a read stops it: a statement that ends the transaction and is stopped halfway
@@ -337,7 +338,11 @@ final class Job<T: Sendable>: Sendable {
   /// The job stays `queued` while the frame begins, and is taken only then: until its body runs it can be refused.
   func run(on connection: Connection, in frame: Lane.Frame) {
     guard isQueued else { return }
-    do { try frame.begin(connection) } catch {
+    do {
+      // here alone: once the body runs, its caller waits for its end, and so does each wait for a lock
+      try connection.waitingForLocks(
+        onlyWhile: { self.isQueued }, { try frame.begin(connection) })
+    } catch {
       frame.undo(connection)
       frame.end(connection)
       return refuse(error)
@@ -375,7 +380,7 @@ final class Job<T: Sendable>: Sendable {
     continuation.resume(with: result)
   }
 
-  /// False where it was refused while it waited its turn: nothing is begun for it.
+  /// False once it was refused: nothing is begun for it, and what has begun waits for no lock any more.
   private var isQueued: Bool {
     state.withLock { state in
       if case .queued = state { return true }

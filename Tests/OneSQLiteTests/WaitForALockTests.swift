@@ -192,6 +192,64 @@ import Testing
     }
   }
 
+  /// The lock is held to the end: what comes next on the connection has its turn all the same, though the `busyTimeout` is longer than a
+  /// test waits.
+  @Test(arguments: Write.allCases)
+  func aWriteCancelledWhileItWaitsForTheLockLetsGoOfTheWriter(_ write: Write) async throws {
+    try await withScratch { folder in
+      let (db, path) = try database(folder)
+      let holder = try unsafe otherConnection(
+        path, flags: SQLITE_OPEN_READWRITE, running: "BEGIN IMMEDIATE")
+      let cancelled = try await callWaitingForALock { try await write(db) { _ in } }
+      cancelled.cancel()
+      let ended = DispatchSemaphore(value: 0)
+      let next = Task {
+        defer { ended.signal() }
+        return try await db.pagesWritten()
+      }
+      await #expect(throws: Never.self) {
+        try await waitOffPool(
+          for: ended, awaiting: "the turn of the call behind a cancelled write, the lock still held"
+        )
+      }
+      unsafe sqlite3_close_v2(holder)
+      _ = try await next.value
+      await #expect(throws: CancellationError.self) { try await cancelled.value }
+      try await db.closeWithEveryFileThere()
+    }
+  }
+
+  /// The same of the one reader of a database, for a read that is cancelled and for one whose limit passes.
+  @Test(arguments: [false, true])
+  func aReadWhoseCallerHasGoneWhileItWaitsForTheLockLetsGoOfItsReader(_ byItsLimit: Bool)
+    async throws
+  {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder, readers: 1, busyTimeout: longerThanPatience)
+      let recovery = try Recovery(ofTheLogOf: folder.appending(path: "test.db").path)
+      let gone: Task<Void, any Error>
+      if byItsLimit {
+        gone = try await readWaitingForALock(of: db) {}.read
+      } else {
+        gone = try await callWaitingForALock { try await db.read { _ in } }
+        gone.cancel()
+      }
+      let ended = DispatchSemaphore(value: 0)
+      let next = Task {
+        defer { ended.signal() }
+        return try await db.lostFiles()
+      }
+      await #expect(throws: Never.self) {
+        try await waitOffPool(
+          for: ended, awaiting: "the turn of the call behind that read, the lock still held")
+      }
+      recovery.end()
+      #expect(try await next.value == [])
+      await #expect(throws: (any Error).self) { try await gone.value }
+      try await db.closeWithEveryFileThere()
+    }
+  }
+
   /// SQLite has one handler for each connection, and each read here has a reader of its own, as those before it wait still.
   @Test func eachReaderTellsThatItWaitsForALock() async throws {
     try await withScratch { folder in

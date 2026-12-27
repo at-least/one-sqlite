@@ -111,7 +111,8 @@ let story: (name: String, made: Date)? = try await db.read { tx in
 - `db.write(turn: .beforeOrdinaryWritesThatWait) { tx in … }` goes before the writes that wait and were called without
   that argument, and after those with it that wait already. It never interrupts the write under way, and one that waits
   for another program's lock is under way: every other write waits behind it, of either turn, for the `busyTimeout` of
-  the open at the longest. The turn is for a write that a person waits for, as at the press of a button, in a program
+  the open at the longest, and no longer than its caller does: once that one is cancelled, the wait ends within about a
+  tenth of a second. The turn is for a write that a person waits for, as at the press of a button, in a program
   that has many others waiting. The ordinary ones wait without end where writes of that turn come without a pause, so
   work that comes by itself does not take it. **A write of that turn does not see what the writes that it goes before
   will write**: one that deletes a row which a waiting write inserts changes 0 rows, with no error, and the row is
@@ -225,17 +226,18 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   waiting for one of the four readers, or for another program's lock on the file as it starts, never runs its body; one
   that started has the statement SQLite is running stopped and every later one refused; the caller gets
   `SQLiteError.timedOut`, also where the body catches the error, and the reader serves the next read. A reader that waits
-  for another program's lock waits on, as long as any call waits for one, and serves the next read only then. Not
-  stopped: the body's own Swift code (a body that asks SQLite for nothing more returns its value, however late), and one
-  long step inside SQLite (the sort of a large result). A write has no limit.
+  for another program's lock lets go of that wait within about a tenth of a second, and serves the next read; only
+  SQLite's own tries for the log's index, some ten seconds, go on to their end. Not stopped: the body's own Swift code
+  (a body that asks SQLite for nothing more returns its value, however late), and one long step inside SQLite (the sort
+  of a large result). A write has no limit.
 - A caller cancelled before its body starts gets `CancellationError` at once and the body never runs, also where the call
-  waits for another program's lock: the transaction that then begins is empty and is rolled back. The calls behind it wait
-  for that lock as they would have. A body that has started runs to its end (a read's limit apart), and its transaction
-  commits or rolls back as it would have. `vacuum()`, `emptyWriteAheadLog()` and `writeCopy(to:)` have no body: once their
-  turn has come they run to their end, their waits for a lock included, whether or not the caller is cancelled.
-  A write that must run even though its caller was cancelled (one that corrects a row after the cancel) is called inside
-  `withTaskCancellationShield` (Linux, macOS 27, iOS 27) or, on an older system, in a task of its own:
-  `try await Task { try await db.write { … } }.value`.
+  waits for another program's lock: the transaction that then begins is empty and is rolled back, or none begins, as the
+  wait ends within about a tenth of a second, and the calls behind it have their turn. A body that has started runs to
+  its end (a read's limit apart), and its transaction commits or rolls back as it would have. `vacuum()`,
+  `emptyWriteAheadLog()` and `writeCopy(to:)` have no body: once their turn has come they run to their end, their waits
+  for a lock included, whether or not the caller is cancelled. A write that must run even though its caller was
+  cancelled (one that corrects a row after the cancel) is called inside `withTaskCancellationShield` (Linux, macOS 27,
+  iOS 27) or, on an older system, in a task of its own: `try await Task { try await db.write { … } }.value`.
 - Every connection has a thread of its own, so a slow statement never holds one of Swift's cooperative threads. An open that
   the system gives no thread for one of the five throws `cannotOpen` with the system's reason, and leaves nothing open. The
   body runs on that thread, outside the caller's task: there a `@TaskLocal` has its default value and
@@ -855,12 +857,12 @@ of a machine that shuts down. It gives what it still has first, as all of that i
 This is that way out. Before it is called, `stopWork()` has returned, and so has every read, and a copy that was under way.
 For that `stopWork()` cancels the tasks of the writes and reads that still wait, and awaits them: left to themselves the
 writes wait the whole `busyTimeout` for a lock of another program, one after the other, and the SIGKILL can come before
-`end` has begun. The task of a write that is cancelled ends before the write has let go of its wait for a lock, and no call
-is there for that wait alone: `stopWork()` calls `db.pagesWritten()` last, from a task that is not cancelled, which returns
-once every write called before it has ended, one that threw or was cancelled too. It waits for no read. None of the tasks
-that it cancels calls `stopWork()` itself, also not the one whose read or write has met the damage: it would wait for its
-own end. That one gives its error to a task apart, the one that also hears of the SIGTERM, which calls `stopWork()` and then
-does the rest. The time that all this takes comes off `within`.
+`end` has begun. The task of a write that is cancelled ends before the write has let go of its wait for a lock, a tenth
+of a second later at the longest, and no call is there for that alone: `stopWork()` calls `db.pagesWritten()` last, from
+a task that is not cancelled, which returns once every write called before it has ended, one that threw or was cancelled
+too. It waits for no read. None of the tasks that it cancels calls `stopWork()` itself, also not the one whose read or
+write has met the damage: it would wait for its own end. That one gives its error to a task apart, the one that also
+hears of the SIGTERM, which calls `stopWork()` and then does the rest. The time that all this takes comes off `within`.
 
 - `whoseCopyCanLackRows` is true in the first of the three cases, and once `aCopyCanLackRows(after:)`, which stands before
   `end` below, was true of an answer of `db.lostFiles()`. It is true of one that says of the database's own file that it
@@ -912,27 +914,28 @@ does the rest. The time that all this takes comes off `within`.
   database has more rows since. Where the folder of the first copy fails, as by a full disk, the next one gets its turn
   from what is left. The `busyTimeout` comes off once, as the time is looked at before each read, and the last one by the
   connection that writes can begin right before it is over and wait that long for a lock of another program. No other wait
-  for a lock goes past `within`. The write that `stopWork()` cancelled has let go of its wait by then, and what it waited
-  is in the time that has passed. The ten seconds are for the messages, and for `askEachReader`, which asks for so long
-  where a reader cannot begin. **With nothing left, or less, no row is read**, and only a copy is written. The connection
-  that writes has the first half, the readers a quarter, and a last read by the connection that writes has the rest. That
-  one asks again for every row that this connection was not asked for, did not give, or gave with so many bytes that a
-  part of it can stand in another page. **It does so also where a reader gave the row**: that can be the older, shorter
-  one of a file that was copied over yours, while the newer one is in the memory of the connection that writes, and is
-  read from there only then. First come the rows that this connection gave, then those whose read failed or was not begun,
-  in each of the two parts first what no reader gave whole, and at the end those of which this connection had said,
-  without an error, that there is none. A read that fails with a disk I/O error ends the transaction, and the statements
-  after it are asked in a new one. Where another program holds its lock all the while, what the connection that writes
-  alone has in its memory is not read, and the readers have a turn for sure only where `within` is more than four times
-  the `busyTimeout`. That turn, and the last read's too, can be as short as a quarter of `within`, from which quarter one
-  `busyTimeout` is taken off, so add four times the seconds that reading all of `rows` takes. The last read has less only
-  where the last question to the readers went past their turn; `-last.sql` then says how many statements were not asked.
-  Where no transaction can begin, as while another program holds its lock, or once the first page of the file is gone, a
-  line of `-last.sql` that begins with `-- no transaction could begin` says how many were not asked, and a message says
-  "Not all rows were given", with the reason. The unit then has a stop time of more than six times the `busyTimeout`: more
-  than four are in `within`, one is what `stopWork()` can last for the write that it cancelled, and one is that of the
-  last read, past `within`. Beside these six it has the four times the seconds of the reading, the copy's and the ten. A
-  database that was opened with a shorter `busyTimeout` needs less.
+  for a lock goes past `within`. The write that `stopWork()` cancelled has let go of its wait by then. The ten seconds
+  are for the messages, and for `askEachReader`, which asks for so long where a reader cannot begin. **With nothing
+  left, or less, no row is read**, and only a copy is written. The connection that writes has the first half, the
+  readers a quarter, and a last read by the connection that writes has the rest. That one asks again for every row that
+  this connection was not asked for, did not give, or gave with so many bytes that a part of it can stand in another
+  page. **It does so also where a reader gave the row**: that can be the older, shorter one of a file that was copied
+  over yours, while the newer one is in the memory of the connection that writes, and is read from there only then.
+  First come the rows that this connection gave, then those whose read failed or was not begun, in each of the two parts
+  first what no reader gave whole, and at the end those of which this connection had said, without an error, that there
+  is none. A read that fails with a disk I/O error ends the transaction, and the statements after it are asked in a new
+  one. Where another program holds its lock all the while, what the connection that writes alone has in its memory is
+  not read, and the readers have a turn for sure only where `within` is more than four times the `busyTimeout`. That
+  turn, and the last read's too, can be as short as a quarter of `within`, from which quarter one `busyTimeout` is taken
+  off, so add four times the seconds that reading all of `rows` takes. The last read has less only where the last
+  question to the readers went past their turn; `-last.sql` then says how many statements were not asked. Where no
+  transaction can begin, as while another program holds its lock, or once the first page of the file is gone, a line of
+  `-last.sql` that begins with `-- no transaction could begin` says how many were not asked, and a message says "Not all
+  rows were given", with the reason. The unit then has a stop time of more than five times the `busyTimeout`: more than
+  four are in `within`, and one is that of the last read, past `within`. A `vacuum()` that is under way as `stopWork()`
+  is called waits for a lock to its end, so add one more where the program calls it, and two for `emptyWriteAheadLog()`.
+  Beside these it has the four times the seconds of the reading, the copy's and the ten. A database that was opened with
+  a shorter `busyTimeout` needs less.
 - `into` has two folders at least, on two disks, each there and writable: where the first cannot be written, as nobody may
   have seen before, or its disk is full, the next one is taken. Give a folder that was made inside the disk, and never the one
   that the disk is mounted at: that one is there, and empty, also while the disk is not mounted, and a start would then find

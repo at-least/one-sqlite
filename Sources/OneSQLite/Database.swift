@@ -23,7 +23,7 @@ public enum SQLiteFile: Hashable, Sendable {
 }
 
 /// Which of the calls that wait for the one writer a `write` goes before. It never stops or interrupts the one under way, and one
-/// that waits for another program's lock is under way.
+/// that waits for another program's lock is under way, as long as its caller waits for it.
 public enum SQLiteWriteTurn: Hashable, Sendable {
   /// After every call that waits for the writer already. `writeWithoutForeignKeys`, `vacuum()`, `emptyWriteAheadLog()` and
   /// `pagesWritten()` always wait so.
@@ -275,8 +275,8 @@ public final class SQLiteDatabase: Sendable {
   /// waits for another program's lock: `CancellationError` at once, and `body` never runs. Once started, it runs to its end.
   ///
   /// A write that waits for another program's lock is under way: until that wait is over, by the lock or by the end of the
-  /// `busyTimeout`, every other write waits behind it, whatever its turn. It is so too where its caller was cancelled and has gone
-  /// on.
+  /// `busyTimeout`, every other write waits behind it, whatever its turn. Where its caller is cancelled it lets go of that wait, within about a
+  /// tenth of a second, and the next one has its turn.
   ///
   /// `body` runs on the writer's thread, outside the caller's task: a `@TaskLocal` has its default value there and
   /// `Task.isCancelled` is false. Read either before the call, into a constant `body` captures.
@@ -505,8 +505,8 @@ public final class SQLiteDatabase: Sendable {
   /// written all the same, and its page counts. So 0 says that nothing was put into the log, and not that no row was matched.
   ///
   /// It returns once every write called before it has ended, one that threw or was cancelled too, whose caller can be told
-  /// before that: a write that is cancelled while it waits for another program's lock tells its caller at once, and still has
-  /// the connection until that wait ends. So a program that stops its work calls it last, to know that no write is under way.
+  /// before that: a write that is cancelled while it waits for another program's lock tells its caller at once, and has the
+  /// connection until it has let go of that wait, about a tenth of a second at the longest. So a program that stops its work calls it last, to know that no write is under way.
   /// It waits for no read. Cancelled until its turn comes, it throws `CancellationError` at once, and says nothing of the writes.
   public func pagesWritten() async throws -> Int64 {
     try await writer.perform { connection in connection.pagesWritten }
@@ -550,6 +550,9 @@ public final class SQLiteDatabase: Sendable {
   /// Past `limit`, counted from the call, a body still waiting for a reader, or for another program's lock on the file,
   /// never runs, and one that started has its running statement stopped and its later ones refused:
   /// `SQLiteError.timedOut`. A body that asks SQLite for nothing more returns its value, however late.
+  ///
+  /// A read that ends so, or is cancelled, while it waits for another program's lock gives its reader to the next one within about a
+  /// tenth of a second, but where SQLite makes its own tries for the log's index, which last some ten seconds: these go on to their end.
   public func read<T: Sendable>(
     within limit: Duration? = nil, _ body: @Sendable (SQLiteReadTx) throws -> T
   ) async throws -> T {

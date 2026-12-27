@@ -626,8 +626,19 @@ final class BusyWait {
   private var paused = Duration.zero
   /// Of the call that the connection does now, and nil once it was told of that call's first pause.
   private var listener: LockWaitListener?
+  /// Whether anybody waits still for what the lock is wanted for. Nil where the wait goes on whoever waits.
+  private var isStillWanted: (() -> Bool)?
 
   init(timeout: Duration) { self.timeout = timeout }
+
+  /// A wait inside `work` ends before its next try once `isStillWanted` is false: after one pause at the longest.
+  func waiting(
+    onlyWhile isStillWanted: @escaping () -> Bool, _ work: () throws -> Void
+  ) rethrows {
+    self.isStillWanted = isStillWanted
+    defer { self.isStillWanted = nil }
+    try work()
+  }
 
   /// SQLite's own pauses, in milliseconds, the last one again until the end: short at first, as most locks end soon.
   static let pauseMilliseconds: [Int64] = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100]
@@ -658,7 +669,8 @@ final class BusyWait {
   }
 
   func pausesForALock(afterTries tries: Int32) -> Bool {
-    pausesBeforeNextTry(afterTries: tries) {
+    if let isStillWanted, !isStillWanted() { return false }
+    return pausesBeforeNextTry(afterTries: tries) {
       tellOfAPause()
       pause($0)
     }
@@ -1796,6 +1808,13 @@ struct ReadLimit: Sendable {
   /// every program, and for each call that no test listens to, which so takes the listener of the call before it away.
   func beginsACall(toldTo listener: LockWaitListener?) {
     busyWait.tellsTheNextPause(to: listener)
+  }
+
+  /// `begin`, the start of a call's transaction, whose wait for another connection's lock ends once `isStillWanted` is false.
+  func waitingForLocks(
+    onlyWhile isStillWanted: @escaping () -> Bool, _ begin: () throws -> Void
+  ) rethrows {
+    try busyWait.waiting(onlyWhile: isStillWanted, begin)
   }
 
   /// False where they are noted already.
