@@ -26,7 +26,10 @@ public final class Child: Sendable {
   private let isEnded = Mutex(false)
 
   /// One child starts at a time, so that none is started between the making of another's pipe and its close-on-exec flags.
-  private static let starting = Mutex(())
+  /// What it holds is a low descriptor, taken at the first start and kept: a program is given its output by that number, as macOS
+  /// refuses one from 10,240 (OPEN_MAX) on in the actions of posix_spawn, and the databases of the tests that run side by side have
+  /// about that many files open. The program then wrote to this process's own output, and the test read none.
+  private static let starting = Mutex<Int32?>(nil)
 
   /// `joiningErrors`: what the program writes to its standard error comes in its output, in the order written; else it
   /// goes where this process's own goes. `raisingTheCoreLimitBefore`: for the test that the program has a core limit of 0 whatever
@@ -37,15 +40,18 @@ public final class Child: Sendable {
     raisingTheCoreLimitBefore: Bool = false
   ) throws {
     self.executable = executable
-    (pid, output) = try Self.starting.withLock { _ in
+    (pid, output) = try Self.starting.withLock { low in
+      let given = unsafe low ?? open("/dev/null", O_RDONLY | O_CLOEXEC)
+      low = given
       if raisingTheCoreLimitBefore { try Self.setTheCoreLimit(asFarAsTheMachineLetsIt: true) }
-      return try Self.start(executable, arguments: arguments, joiningErrors: joiningErrors)
+      return try Self.start(
+        executable, arguments: arguments, joiningErrors: joiningErrors, by: given)
     }
   }
 
-  private static func start(_ executable: String, arguments: [String], joiningErrors: Bool) throws
-    -> (Int32, Int32)
-  {
+  private static func start(
+    _ executable: String, arguments: [String], joiningErrors: Bool, by low: Int32
+  ) throws -> (Int32, Int32) {
     try setTheCoreLimit(asFarAsTheMachineLetsIt: false)
     var pipe: [Int32] = [0, 0]
     guard unsafe Foundation.pipe(&pipe) == 0 else {
@@ -64,8 +70,27 @@ public final class Child: Sendable {
     #endif
     unsafe posix_spawn_file_actions_init(&actions)
     defer { unsafe posix_spawn_file_actions_destroy(&actions) }
-    unsafe posix_spawn_file_actions_adddup2(&actions, pipe[1], 1)
-    if joiningErrors { unsafe posix_spawn_file_actions_adddup2(&actions, pipe[1], 2) }
+    // the program inherits neither `low` nor the pipe's ends
+    let isLow = dup2(pipe[1], low) == low && fcntl(low, F_SETFD, FD_CLOEXEC) == 0
+    var refusal = isLow ? 0 : errno
+    for number in joiningErrors ? [1, 2] : [Int32(1)] where refusal == 0 {
+      refusal = unsafe posix_spawn_file_actions_adddup2(&actions, low, number)
+    }
+    // no writing end but the program's own stays open, as the output would not end
+    defer {
+      let nothing = unsafe open("/dev/null", O_RDONLY | O_CLOEXEC)
+      _ = dup2(nothing, low)
+      _ = fcntl(low, F_SETFD, FD_CLOEXEC)
+      close(nothing)
+    }
+    guard refusal == 0 else {
+      close(pipe[0])
+      close(pipe[1])
+      throw TestSupportFailure(
+        "Child(_:arguments:joiningErrors:) could not give \(executable) its output by the descriptor \(low): errno \(refusal), \(unsafe String(cString: strerror(refusal))), wanted 0: "
+          + "macOS refuses a descriptor from 10,240 on; look at how many files this test process had open at its first Child"
+      )
+    }
     // a process group of its own, so that what the program started itself is killed with it, unless that took another group.
     // Allocated, as a variable of the type is unsafe to the compiler on macOS, where it holds a pointer, and not on Linux
     #if canImport(Darwin)
