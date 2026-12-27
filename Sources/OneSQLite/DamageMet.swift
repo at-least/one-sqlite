@@ -31,9 +31,21 @@ package final class DamageMet: Sendable {
     SQLiteFailure.isOfDamagedFiles(extendedCode) && extendedCode != SQLITE_CORRUPT | 1 << 8
   }
 
-  /// `what` was not done, for the message of a failure.
-  static func words(_ what: String, by extendedCode: Int32) -> String {
-    "\(what), as a call on this database has met a damaged file: \(unsafe String(cString: sqlite3_errstr(extendedCode)))"
+  /// The error of what was met first, and nil where nothing was. `what` was not done for it, and is nil for a question that was to do nothing.
+  func error(
+    at step: SQLiteStep, _ what: String?, busyTimeout: Duration, log: String
+  ) -> SQLiteError? {
+    guard let code = extendedCode else { return nil }
+    return .failed(
+      SQLiteFailure(
+        code: code & 0xff, extendedCode: code, message: Self.words(what, by: code), sql: "",
+        step: step, busyTimeout: busyTimeout, log: log))
+  }
+
+  /// For the message of a failure, as `error(at:_:busyTimeout:log:)` has `what`.
+  static func words(_ what: String?, by extendedCode: Int32) -> String {
+    (what.map { "\($0), as " } ?? "")
+      + "a call on this database has met a damaged file: \(unsafe String(cString: sqlite3_errstr(extendedCode)))"
   }
 
   static let nothingCopied = "nothing was copied into the file, and the log was not cut"

@@ -22,6 +22,8 @@ public enum SQLiteStep: Hashable, Sendable {
   case close
   /// The system did not say how large the database's file is.
   case lostFiles
+  /// Of `db.damageMet` alone, and thrown by no call: what an earlier call on the database met, whichever it was.
+  case damageMet
   case open
   /// The package's own refusal to open: its words in `SQLiteFailure.message`, the code SQLITE_NOTADB (26) where the
   /// file does not begin as a database does, SQLITE_CANTOPEN (14) where the system started no thread for a connection, and
@@ -43,6 +45,7 @@ public enum SQLiteStep: Hashable, Sendable {
     case .writeCopy: "in writeCopy(to:)"
     case .close: "in close()"
     case .lostFiles: "in lostFiles()"
+    case .damageMet: "as db.damageMet tells"
     case .open, .openCheck: "while opening the file"
     }
   }

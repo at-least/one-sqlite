@@ -44,6 +44,9 @@ public final class SQLiteDatabase: Sendable {
   let writer: Lane
   let readers: Lane
   private let closing: Closing
+  private let damage: DamageMet
+  /// The path of its log, for the words of `damageMet`.
+  private let log: String
   /// The longest that the open and each later call wait for a lock that another connection holds: the `busyTimeout` given
   /// to the open, kept as given where it is zero or less, or the package's own `busyTimeoutLeftOut` where none was given: this
   /// property reads the wait there is.
@@ -132,7 +135,8 @@ public final class SQLiteDatabase: Sendable {
     } catch {
       throw Self.refusal(path, for: error, closing: writing, and: reading)
     }
-    let damage = DamageMet()
+    damage = DamageMet()
+    log = writing.ownLog
     writing.tellsOfDamage(to: damage)
     for reader in reading { reader.tellsOfDamage(to: damage) }
     let lanes = (writer: Lane([writing]), readers: Lane(reading))
@@ -454,6 +458,23 @@ public final class SQLiteDatabase: Sendable {
   /// Cancelled before a reader is free for it, it throws `CancellationError`.
   public func lostFiles() async throws -> [SQLiteLostFile] {
     try await readers.perform { connection in try connection.lostFiles() }
+  }
+
+  /// What a call on this database met first of a damaged file, and nil where none has met one. `emptyWriteAheadLog()` says what counts as that,
+  /// also where the caller was told nothing of it, and that nothing takes it away: once it is not nil it stays the same, after a close too.
+  ///
+  /// It waits for nothing, asks neither SQLite nor the system, and changes nothing, so it can be asked each second, from any thread and inside a
+  /// body. It has the damage already as the call that met it throws, or as the body of that call catches the error. A program that asks it needs
+  /// no mark of its own out of the errors that its calls throw, and does what README's "Watch the files of an open database" says of one
+  /// that met damage.
+  ///
+  /// The error is thrown by no call. It is a `SQLiteError.failed` with the step `damageMet`, whose failure has `isOfDamagedFiles` and the code
+  /// that was met. What an `emptyWriteAheadLog()`, a `vacuum()` or a `close()` refuses by it has words and a step of its own.
+  ///
+  /// **Nil does not say that the files are whole**: damage that nothing has read, and damage that another program alone has met, is not known here.
+  /// Nor does it say that they are there, which `lostFiles()` tells.
+  public var damageMet: SQLiteError? {
+    damage.error(at: .damageMet, nil, busyTimeout: busyTimeout, log: log)
   }
 
   /// Copies the write-ahead log (the `-wal` file) into the database file and cuts the log to no bytes: neither file

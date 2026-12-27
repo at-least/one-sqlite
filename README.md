@@ -183,6 +183,10 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   looks only when it is called. It waits where all four readers have a read under way. `tx.lostFiles()` says the same inside
   a body, on the connection that the body has, and waits for nothing: it is for a program that looks before it confirms a
   write ("Watch the files of an open database" below).
+- `db.damageMet` is the error of what a call on this database met first of a damaged file, and nil where none has met one: also
+  where the body of a read or a write caught that error itself, and where the caller had gone by then and was told nothing. It
+  waits for nothing and asks neither SQLite nor the system, so a program can ask it each second beside `db.lostFiles()`. Nil
+  does not say that the files are whole: what no call has read is not known. Once it is not nil it stays so.
 - `db.emptyWriteAheadLog()` copies the log into the file and cuts the log to no bytes, with the database open: what a program
   calls after a write that removed a text nobody is to read any more ("Remove a text from the file and its log" below). It
   waits for the reads that have begun, those that take their rows from the file alone too, and does neither where a file is

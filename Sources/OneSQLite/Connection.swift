@@ -1431,7 +1431,7 @@ struct ReadLimit: Sendable {
   }
 
   /// The path of the log as SQLite has it: by the caller's path the system may find nothing, and beside a link nothing stands.
-  private var ownLog: String {
+  var ownLog: String {
     unsafe String(cString: sqlite3_filename_wal(sqlite3_db_filename(handle, "main")))
   }
 
@@ -1985,11 +1985,7 @@ struct ReadLimit: Sendable {
 
   /// Nil where no call has met damage. `what` was not done for it.
   private func refusalByDamage(at step: SQLiteStep, _ what: String) -> SQLiteError? {
-    guard let code = damage?.extendedCode else { return nil }
-    return .failed(
-      SQLiteFailure(
-        code: code & 0xff, extendedCode: code, message: DamageMet.words(what, by: code), sql: "",
-        step: step, busyTimeout: busyWait.timeout, log: ownLog))
+    damage?.error(at: step, what, busyTimeout: busyWait.timeout, log: ownLog)
   }
 
   /// `whatOfTheLog`: what became of it by then, where damage was met.
