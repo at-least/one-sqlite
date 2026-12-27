@@ -8,7 +8,9 @@ public enum SQLiteClose: Hashable, Sendable {
   /// of an open database". Once that has saved the rows, `db.closeGivingUpLostFiles()` closes it.
   case stillOpen(lostFiles: [SQLiteLostFile])
   /// The database is open as before too, as the system did not say whether a file is lost: the error is what `db.lostFiles()`
-  /// throws then. Call `db.close()` again.
+  /// throws then. A second call right after it meets the same, so none is made: the program counts a file as one that may be lost. One
+  /// that is told to end does so by the `end` of README's "Watch the files of an open database". One that runs on tells a
+  /// person, keeps the database open, and calls `db.close()` again only once `db.lostFiles()` has answered.
   case stillOpenAsTheLookFailed(SQLiteError)
   /// The database is open as before too, and nothing was copied or deleted, as a call on it has met a damaged file, which
   /// `db.lostFiles()` does not tell. `SQLiteDatabase.emptyWriteAheadLog()` says what counts as that and what the database does from

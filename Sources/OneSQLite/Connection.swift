@@ -1613,7 +1613,12 @@ struct ReadLimit: Sendable {
   private func sizeOfItsFile(during step: SQLiteStep) throws(SQLiteError) -> Int64 {
     let (file, methods) = unsafe openFile
     var size: Int64 = 0
-    let answer = unsafe methods.pointee.xFileSize(file, &size)
+    var answer = unsafe methods.pointee.xFileSize(file, &size)
+    // SQLite asks the system once. A file system in user space (FUSE) can answer that a signal came, and the next call then has the
+    // length; every other reason stands a moment later too
+    while answer == SQLITE_IOERR | (7 << 8), errno == EINTR {
+      answer = unsafe methods.pointee.xFileSize(file, &size)
+    }
     guard answer == SQLITE_OK else { throw refusalOfTheFile(answer, during: step) }
     return size
   }

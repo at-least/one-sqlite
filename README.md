@@ -207,20 +207,21 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   OneSQLiteTesting's `statementsThatRan(on:_:)`: see "Ask a statement's plan" below.
 - `close()` returns `.closed` once the file is no longer open here: the calls already made run first, a call after it throws
   `SQLiteError.closed`. **Where a file of the database is lost it closes nothing and returns `.stillOpen(lostFiles:)`**, with
-  the files that `db.lostFiles()` would name: the program may be the last to have the rows, and goes by "Watch the files of an
-  open database" below. Where the system does not say whether a file is lost, it closes nothing either, and returns
-  `.stillOpenAsTheLookFailed(error)`: the program calls it again. That a file was written over in its place, as by `cp`, no
-  close sees by itself: it returns `.closed` then, but where a read or a write came upon the damage before. **Once a call has
-  met a damaged file it closes nothing either**, and returns `.stillOpenAsAFileIsDamaged(error)`. The compiler warns of a call
-  that drops the answer. `db.closeGivingUpLostFiles()` closes in every case, for a program that a person has told that its
-  rows are saved, and for a test that has lost a file. Neither of the two calls writes into what is at the path of a lost
-  file, or deletes it, nor copies the log into a file that is known to be damaged. A database never closed closes some time
-  after its last reference goes, by the same look: where a file is lost, or a call has met a damaged one, it keeps its files
-  open to the end of the process, and says so on the standard error. Where one of the two is called while a close is under
-  way, it waits for that one, and the calls end together: `closeGivingUpLostFiles()` then gives up the lost files for the one
-  under way too, so a program does not call it before a person has said so. `close()` is awaited, so a `deinit` cannot call
-  it, and there is none that blocks: inside a body it would wait for its own thread for ever. A test opens, runs, closes and
-  deletes the file in one async function that takes the test as a closure.
+  the files that `db.lostFiles()` would name: the program may be the last to have the rows, and goes by "Watch the files of
+  an open database" below. Where the system does not say whether a file is lost, it closes nothing either, and returns
+  `.stillOpenAsTheLookFailed(error)`. A second call right after it meets the same, so the program makes none: a file may be
+  lost, and "Watch the files of an open database" says there what it does. That a file was written over in its place, as by
+  `cp`, no close sees by itself: it returns `.closed` then, but where a read or a write came upon the damage before. **Once a
+  call has met a damaged file it closes nothing either**, and returns `.stillOpenAsAFileIsDamaged(error)`. The compiler warns
+  of a call that drops the answer. `db.closeGivingUpLostFiles()` closes in every case, for a program that a person has told
+  that its rows are saved, and for a test that has lost a file. Neither of the two calls writes into what is at the path of a
+  lost file, or deletes it, nor copies the log into a file that is known to be damaged. A database never closed closes some
+  time after its last reference goes, by the same look: where a file is lost, or a call has met a damaged one, it keeps its
+  files open to the end of the process, and says so on the standard error. Where one of the two is called while a close is
+  under way, it waits for that one, and the calls end together: `closeGivingUpLostFiles()` then gives up the lost files for
+  the one under way too, so a program does not call it before a person has said so. `close()` is awaited, so a `deinit`
+  cannot call it, and there is none that blocks: inside a body it would wait for its own thread for ever. A test opens, runs,
+  closes and deletes the file in one async function that takes the test as a closure.
 - Until `close()` a committed write may be in the log file (`-wal`) alone, so the database is the file and its log
   together: a copy of the file without its log lacks those writes, a new table included. `close()` can leave the log
   there too, and tells nobody: its documentation says when it copies the log into the file and removes it, and what to
@@ -761,6 +762,10 @@ func saveIfAFileIsLost(
 - `db.lostFiles()` throws where the system does not answer how long the database's file is that the program has open. That
   does not say that no file is lost: the loop catches the error, tells a person once, runs on, and asks again a second later.
   The look after `stopWork()` is caught by the function itself, which then writes no copy and says so to the person.
+  `db.close()` returns `.stillOpenAsTheLookFailed(error)` then, and has closed nothing. The system does not take that back a
+  moment later, so no program calls `db.close()` again at once. One that is told to end does so by `end` below. One that runs
+  on, and only wanted to close, tells a person, keeps the database open and its loop on it, and calls `db.close()` again once a
+  look of that loop has answered that no file is lost. Until then its end can cost rows, as with a lost file.
 - **Three files that are told as `.missing` can stand at their paths unharmed**: the program may not search their folder any
   more, or one above it, as after a `chmod`, and the system then shows it nothing there. It has the files open, so its reads
   and writes go on. It cannot tell this from files that are gone, and so it does what the code above does, and goes by all
@@ -901,10 +906,10 @@ of a machine that shuts down. It gives what it still has first, as all of that i
   `await seen.isNone` is true, it calls `db.close()`, and ends where that returns `.closed`. In each other case it ends by
   `end`. Where it returns `.stillOpen(lostFiles:)` a file was lost since the last look: it notes those files in `seen`, and
   ends by `end` below. Where it returns `.stillOpenAsAFileIsDamaged(error)` a call has met a damaged file, and it ends by
-  `end` too. Where it returns `.stillOpenAsTheLookFailed(error)` it calls `db.close()` again, and ends by `end` too where the
-  third answer is that one still. **`.closed` does not show that no file was written over by `cp`**: where no read or write
-  has failed by that, the close writes the log into it, and rows that the memory alone had are gone. A read can also give the
-  older rows of that file with no error. So a program asks two things in one `db.read` before it calls `db.close()`:
+  `end` too. Where it returns `.stillOpenAsTheLookFailed(error)` a file may be lost, and it ends by `end` at that first
+  answer. **`.closed` does not show that no file was written over by `cp`**: where no read or write has failed by that, the
+  close writes the log into it, and rows that the memory alone had are gone. A read can also give the older rows of that file
+  with no error. So a program asks two things in one `db.read` before it calls `db.close()`:
   - the highest key of each table whose highest rows it never deletes. One that is lower than the one that it noted, as is
     said of `rows` below, shows that an older file was copied over this one;
   - `SELECT "quick_check" FROM pragma_quick_check`, as rows that were written after such a copy make the highest key look
