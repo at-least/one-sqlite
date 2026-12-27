@@ -1,6 +1,7 @@
 import CSQLite
 import Foundation
 import OneSQLiteTesting
+import Synchronization
 import TestSupport
 import Testing
 
@@ -78,10 +79,10 @@ import Testing
   /// Another connection that is in the middle of its recovery of the log, as one is that opens the database after a program
   /// was killed: the one thing that a read waits for once the database is open. It holds the locks that SQLite takes for it,
   /// and has written the first of the two copies of the index's header (https://sqlite.org/walformat.html, 2.1).
-  @safe private struct Recovery {
-    private let connection: OpaquePointer
-    private let file: UnsafeMutablePointer<sqlite3_file>
-    private let methods: UnsafePointer<sqlite3_io_methods>
+  @safe private final class Recovery: Sendable {
+    private nonisolated(unsafe) let connection: OpaquePointer
+    private nonisolated(unsafe) let file: UnsafeMutablePointer<sqlite3_file>
+    private nonisolated(unsafe) let methods: UnsafePointer<sqlite3_io_methods>
     /// Those of the writer, the checkpoint and the recovery stand first.
     private static let lockCount: Int32 = 3
 
@@ -262,6 +263,114 @@ import Testing
         await #expect(throws: (any Error).self) { try await gone.value }
         try await db.closeWithEveryFileThere()
       }
+    }
+  }
+
+  /// It writes the copy to its end, as one that saves rows is worth more than an early end of the program.
+  @Test func aCancelledCopyThatWaitsForTheLockGoesOnAndItsCallerIsToldOfItsEnd() async throws {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder, readers: 1, busyTimeout: longerThanPatience)
+      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)") }
+      let copy = folder.appending(path: "copy.db").path
+      let recovery = try Recovery(ofTheLogOf: folder.appending(path: "test.db").path)
+      let cancelled = try await callWaitingForALock { try await db.writeCopy(to: copy) }
+      cancelled.cancel()
+      recovery.end()
+      await #expect(throws: Never.self) { try await cancelled.value }
+      #expect(try await rows(ofDatabaseAt: copy) == [1])
+      try await db.closeWithEveryFileThere()
+    }
+  }
+
+  /// One recovery after the other, each begun before a read of the connection under test ends and ended at the first pause of the wait for it. All
+  /// of it is on the one thread of that connection.
+  private final class RecoveriesInARow: Sendable {
+    private struct State {
+      var underWay: Recovery?
+      var isOn = false
+      var waits = 0
+    }
+    private let path: String
+    private let state = Mutex(State())
+
+    init(ofTheLogOf path: String) { self.path = path }
+
+    var waits: Int { state.withLock { $0.waits } }
+
+    /// From here on. A recovery reads as it begins, and nothing is begun at the end of that.
+    func begin(withOneUnderWay isOneUnderWay: Bool) throws {
+      let recovery = isOneUnderWay ? try Recovery(ofTheLogOf: path) : nil
+      state.withLock { $0 = State(underWay: recovery, isOn: true) }
+    }
+
+    /// The act before each end of a read.
+    func beginAnother() -> Int32 {
+      let isDue = state.withLock { state in
+        guard state.isOn, state.underWay == nil else { return false }
+        state.isOn = false
+        return true
+      }
+      guard isDue else { return SQLITE_OK }
+      guard let recovery = try? Recovery(ofTheLogOf: path) else { return SQLITE_IOERR }
+      state.withLock { ($0.underWay, $0.isOn) = (recovery, true) }
+      return SQLITE_OK
+    }
+
+    func endTheOneThatIsWaitedFor() {
+      let ended = state.withLock { state in
+        defer { state.underWay = nil }
+        if state.underWay != nil { state.waits += 1 }
+        return state.underWay
+      }
+      ended?.end()
+    }
+
+    func endAll() {
+      let ended = state.withLock { state in
+        defer { (state.underWay, state.isOn) = (nil, false) }
+        return state.underWay
+      }
+      ended?.end()
+    }
+  }
+
+  /// By a reader that has read nothing yet, of a file with fewer pages than the database, whose others the log has. It waits as it counts the
+  /// pages, as it asks how many of them are free, as it reads the schema, as SQLite writes the copy, and as it counts the pages again. So README
+  /// counts five times the `busyTimeout` for one that is under way as a program is told to end. Each of the two here meets four of the five: where
+  /// the lock is held as the copy looks at the log, before its first read, it does not ask for the free pages, and in the other one no lock is
+  /// held at the first read. One that is taken between that look and that read holds up all five.
+  ///
+  /// A wait that lasts its whole time ends the copy with an error, so a sum near five of them needs a lock that is let go and taken again.
+  @Test(arguments: [true, false])
+  func aCopyWaitsForALockAtEachReadThatItBegins(_ isHeldBefore: Bool) async throws {
+    try await withScratch { folder in
+      try requireVFSByFileName()
+      let path = folder.appending(path: VFSByFileName.actedOnBeforeEachEndOfARead).path
+      let db = try SQLiteDatabase(
+        path: path, file: .mustBeNew, readers: 1, busyTimeout: longerThanPatience)
+      try await db.write { tx in
+        try tx.execute("CREATE TABLE \"t\" (\"x\" INTEGER NOT NULL) STRICT")
+        try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)")
+      }
+      let recoveries = RecoveriesInARow(ofTheLogOf: path)
+      VFSByFileName.once(in: folder) { recoveries.beginAnother() }
+      try recoveries.begin(withOneUnderWay: isHeldBefore)
+      let copy = folder.appending(path: "copy.db").path
+      let error = await db.readers.afterTheCalls { connection -> String? in
+        do {
+          // asked before each pause of each wait
+          try connection.waitingForLocks(onlyWhile: {
+            recoveries.endTheOneThatIsWaitedFor()
+            return true
+          }) { try connection.writeCopy(to: copy) }
+        } catch { return "\(error)" }
+        return nil
+      }
+      recoveries.endAll()
+      #expect(error == .some(nil))
+      #expect(recoveries.waits == 4)
+      #expect(try await rows(ofDatabaseAt: copy) == [1])
+      try await db.closeWithEveryFileThere()
     }
   }
 

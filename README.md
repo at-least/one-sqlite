@@ -868,11 +868,13 @@ For that `stopWork()` cancels the tasks of the writes and reads that still wait,
 writes wait the whole `busyTimeout` for a lock of another program, one after the other, and the SIGKILL can come before
 `end` has begun. The task of a write that is cancelled ends before the write has let go of its wait for a lock, about a
 tenth of a second later, or some ten seconds where SQLite makes its own tries for the log's index, as where another program
-was stopped in the middle of a commit. No call is there for that alone: `stopWork()` calls `db.pagesWritten()` last, from
-a task that is not cancelled, which returns once every write called before it has ended, one that threw or was cancelled
-too. It waits for no read. None of the tasks that it cancels calls `stopWork()` itself, also not the one whose read or
-write has met the damage: it would wait for its own end. That one gives its error to a task apart, the one that also
-hears of the SIGTERM, which calls `stopWork()` and then does the rest. The time that all this takes comes off `within`.
+was stopped in the middle of a commit. No call is there for that alone: `stopWork()` calls `db.pagesWritten()` last, from a
+task that is not cancelled, which returns once every write called before it has ended, one that threw or was cancelled too.
+It waits for no read. To cancel stops no read whose body has begun, and no copy that a reader has: `stopWork()` awaits their
+tasks to the end, and the stop time below counts them. None of the tasks that it cancels calls `stopWork()` itself, also not
+the one whose read or write has met the damage: it would wait for its own end. That one gives its error to a task apart, the
+one that also hears of the SIGTERM, which calls `stopWork()` and then does the rest. The time that all this takes comes off
+`within`.
 
 - `whoseCopyCanLackRows` is true in the first of the three cases, and once `aCopyCanLackRows(after:)`, which stands before
   `end` below, was true of an answer of `db.lostFiles()`. It is true of one that says of the database's own file that it
@@ -915,39 +917,56 @@ hears of the SIGTERM, which calls `stopWork()` and then does the rest. The time 
   time is over first, `-writer.sql` has only the first statement that was not asked, and the number of all that were not.
   The readers are asked in another order: the keys that are missing in the end are those of `rows` that no file has an
   `INSERT` for. Those that `-readers.sql` alone has an `INSERT` for are in doubt too: it can be an older row.
-- `within` is the time for the reads: that which is left until the SIGKILL as `end` is called, less what a copy lasts,
-  less once the `busyTimeout` that the database was opened with, which `db.busyTimeout` reads, and less ten seconds more.
-  So the program notes the moment of the SIGTERM, and takes off the stop time what has passed since then. With a stop time
-  of 120 seconds, of which `stopWork()` took 8, a copy that lasts 5 and a `busyTimeout` of 10, `within` is 120 - 8 - 5 -
-  10 - 10, which is 87 seconds. What a copy lasts is the longest that one took of the database at the size that it has
-  now, written to the disk of the folder: the program notes it at each copy, and takes as many times more off as the
-  database has more rows since. Where the folder of the first copy fails, as by a full disk, the next one gets its turn
-  from what is left. The `busyTimeout` comes off once, as the time is looked at before each read, and the last one by the
-  connection that writes can begin right before it is over and wait that long for a lock of another program. No other wait
-  for a lock goes past `within`. The write that `stopWork()` cancelled has let go of its wait by then. The ten seconds
-  are for the messages, and for `askEachReader`, which asks for so long where a reader cannot begin. **With nothing
-  left, or less, no row is read**, and only a copy is written. The connection that writes has the first half, the
-  readers a quarter, and a last read by the connection that writes has the rest. That one asks again for every row that
-  this connection was not asked for, did not give, or gave with so many bytes that a part of it can stand in another
-  page. **It does so also where a reader gave the row**: that can be the older, shorter one of a file that was copied
-  over yours, while the newer one is in the memory of the connection that writes, and is read from there only then.
-  First come the rows that this connection gave, then those whose read failed or was not begun, in each of the two parts
-  first what no reader gave whole, and at the end those of which this connection had said, without an error, that there
-  is none. A read that fails with a disk I/O error ends the transaction, and the statements after it are asked in a new
-  one. Where another program holds its lock all the while, what the connection that writes alone has in its memory is
-  not read, and the readers have a turn for sure only where `within` is more than four times the `busyTimeout`. That
-  turn, and the last read's too, can be as short as a quarter of `within`, from which quarter one `busyTimeout` is taken
-  off, so add four times the seconds that reading all of `rows` takes. The last read has less only where the last
-  question to the readers went past their turn; `-last.sql` then says how many statements were not asked. Where no
-  transaction can begin, as while another program holds its lock, or once the first page of the file is gone, a line of
-  `-last.sql` that begins with `-- no transaction could begin` says how many were not asked, and a message says "Not all
-  rows were given", with the reason. The unit then has a stop time of more than five times the `busyTimeout`: more than
-  four are in `within`, and one is that of the last read, past `within`. A `vacuum()` that is under way as `stopWork()`
-  is called waits for a lock to its end, so add one more where the program calls it, and two for `emptyWriteAheadLog()`.
-  Beside these it has the four times the seconds of the reading, the copy's and the ten, ten more for the tries of SQLite's
-  own that a cancelled write can be in, and what the longest write of the program lasts, or its `vacuum()` or
-  `emptyWriteAheadLog()` where that lasts longer: what has begun runs to its end, and `stopWork()` waits for it. A database
-  that was opened with a shorter `busyTimeout` needs less.
+- `within` is the time for the reads: that which is left until the SIGKILL as `end` is called, less what a copy lasts, less
+  once the `busyTimeout` that the database was opened with, which `db.busyTimeout` reads, and less ten seconds more. So the
+  program notes the moment of the SIGTERM, and takes off the stop time what has passed since then. With a stop time of 120
+  seconds, of which `stopWork()` took 8, a copy that lasts 5 and a `busyTimeout` of 10, `within` is 120 - 8 - 5 - 10 - 10,
+  which is 87 seconds. What a copy lasts is the longest that one took of the database at the size that it has now, written
+  to the disk of the folder: the program notes it at each copy, and takes as many times more off as the database has more
+  rows since. Where the folder of the first copy fails, as by a full disk, the next one gets its turn from what is left. The
+  `busyTimeout` comes off once, as the time is looked at before each read, and the last one by the connection that writes
+  can begin right before it is over and wait that long for a lock of another program. No other read waits for a lock past
+  `within`. The copy that `end` writes can, where a program reads the log anew after another one was killed: no time is set
+  aside for that. The write that `stopWork()` cancelled has let go of its wait by then. The ten seconds are for the
+  messages, and for `askEachReader`, which asks for so long where a reader cannot begin. **With nothing left, or less, no
+  row is read**, and only a copy is written. The connection that writes has the first half, the readers a quarter, and a
+  last read by the connection that writes has the rest. That one asks again for every row that this connection was not asked
+  for, did not give, or gave with so many bytes that a part of it can stand in another page. **It does so also where a
+  reader gave the row**: that can be the older, shorter one of a file that was copied over yours, while the newer one is in
+  the memory of the connection that writes, and is read from there only then. First come the rows that this connection gave,
+  then those whose read failed or was not begun, in each of the two parts first what no reader gave whole, and at the end
+  those of which this connection had said, without an error, that there is none. A read that fails with a disk I/O error
+  ends the transaction, and the statements after it are asked in a new one. Where another program holds its lock all the
+  while, what the connection that writes alone has in its memory is not read, and the readers have a turn for sure only
+  where `within` is more than four times the `busyTimeout`. That turn, and the last read's too, can be as short as a quarter
+  of `within`, from which quarter one `busyTimeout` is taken off, so add four times the seconds that reading all of `rows`
+  takes. The last read has less only where the last question to the readers went past their turn; `-last.sql` then says how
+  many statements were not asked. Where no transaction can begin, as while another program holds its lock, or once the first
+  page of the file is gone, a line of `-last.sql` that begins with `-- no transaction could begin` says how many were not
+  asked, and a message says "Not all rows were given", with the reason.
+- **The stop time of the unit is the sum of these**, in seconds, each as long as it can last:
+  - What the two questions take that the program asks before `db.close()`, as said above.
+  - What `stopWork()` waits for, as what has begun runs to its end. The connection that writes and the readers work side by
+    side, so **take the longer of these two, and not both**:
+    - *The connection that writes*: the longest of the calls that the program makes there. A `write` counts as long as it
+      lasts. A `vacuum()` counts so and once the `busyTimeout` more, and an `emptyWriteAheadLog()` so and twice the
+      `busyTimeout` more, as each waits for a lock to its end, also where it is cancelled.
+    - *The readers*: the longest of the calls that the program makes there. A `read` counts as long as it lasts, or as its
+      `within:` where it has one: to cancel it stops no read whose body has begun. A `writeCopy(to:)`, which
+      `saveIfAFileIsLost` calls, counts as long as a copy lasts and five times the `busyTimeout` more. Once a reader has it,
+      it goes on to its end, also where it is cancelled. It begins up to five reads one after the other, and each can wait
+      for the lock of a program that reads the log anew after another one was killed.
+  - Ten, for the tries of SQLite's own that a cancelled call can be in.
+  - Two, for the message right before `end`.
+  - `within`, as said above: four times the `busyTimeout`, and four times what reading all of `rows` takes.
+  - Once the `busyTimeout`, for the last read, which can wait past `within`.
+  - What a copy lasts, for the one that `end` writes.
+  - Ten, for the messages of `end` and for `askEachReader`.
+
+  So it is 140 seconds at the least for a program with a `busyTimeout` of 10 whose two questions take 4, whose longest write
+  lasts 2 and longest read 3, which calls no `vacuum()` and no `emptyWriteAheadLog()`, whose copy lasts 5, and which reads
+  all of `rows` in 1: 4, then 5 + 50 for the copy, as that is more than the 2 and the 3, then 10, 2, 40 + 4, 10, 5 and 10. A
+  database that was opened with a shorter `busyTimeout` needs less.
 - `into` has two folders at least, on two disks, each there and writable: where the first cannot be written, as nobody may
   have seen before, or its disk is full, the next one is taken. Give a folder that was made inside the disk, and never the one
   that the disk is mounted at: that one is there, and empty, also while the disk is not mounted, and a start would then find
