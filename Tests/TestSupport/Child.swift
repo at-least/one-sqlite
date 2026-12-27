@@ -22,8 +22,10 @@ public final class Child: Sendable {
   private let executable: String
   private let pid: Int32
   private let output: Int32
-  /// Whether `kill()` or `toItsEnd(within:awaiting:)` was called, each of which gives `pid` and `output` free.
-  private let isEnded = Mutex(false)
+  /// `isEnded`: whether `kill()` or `toItsEnd(within:awaiting:)` was called, each of which gives `pid` and `output` free.
+  /// `readers`: the threads that read `output`. It is closed by the last of them once the program is ended, or by `kill()`
+  /// where none reads, so that no thread reads a descriptor that was closed, which may be another file's by then.
+  private let state = Mutex((isEnded: false, readers: 0))
 
   /// One child starts at a time, so that none is started between the making of another's pipe and its close-on-exec flags.
   /// What it holds is a low descriptor, taken at the first start and kept: a program is given its output by that number, as macOS
@@ -41,18 +43,38 @@ public final class Child: Sendable {
   ) throws {
     self.executable = executable
     (pid, output) = try Self.starting.withLock { low in
-      let given = unsafe low ?? open("/dev/null", O_RDONLY | O_CLOEXEC)
-      low = given
+      let given: Int32
+      if let low {
+        given = low
+      } else {
+        given = try Self.openNothing(for: executable)
+        low = given
+      }
       if raisingTheCoreLimitBefore { try Self.setTheCoreLimit(asFarAsTheMachineLetsIt: true) }
       return try Self.start(
         executable, arguments: arguments, joiningErrors: joiningErrors, by: given)
     }
   }
 
+  /// A descriptor of /dev/null.
+  private static func openNothing(for executable: String) throws -> Int32 {
+    let nothing = unsafe open("/dev/null", O_RDONLY | O_CLOEXEC)
+    guard nothing >= 0 else {
+      let code = errno
+      throw TestSupportFailure(
+        "Child(_:arguments:joiningErrors:) could not open /dev/null to start \(executable): open() failed with errno \(code), \(unsafe String(cString: strerror(code))), wanted a descriptor: "
+          + "look at how many files this test process holds open against ulimit -n"
+      )
+    }
+    return nothing
+  }
+
   private static func start(
     _ executable: String, arguments: [String], joiningErrors: Bool, by low: Int32
   ) throws -> (Int32, Int32) {
     try setTheCoreLimit(asFarAsTheMachineLetsIt: false)
+    let nothing = try openNothing(for: executable)
+    defer { close(nothing) }
     var pipe: [Int32] = [0, 0]
     guard unsafe Foundation.pipe(&pipe) == 0 else {
       let code = errno
@@ -78,10 +100,8 @@ public final class Child: Sendable {
     }
     // no writing end but the program's own stays open, as the output would not end
     defer {
-      let nothing = unsafe open("/dev/null", O_RDONLY | O_CLOEXEC)
       _ = dup2(nothing, low)
       _ = fcntl(low, F_SETFD, FD_CLOEXEC)
-      close(nothing)
     }
     guard refusal == 0 else {
       close(pipe[0])
@@ -138,22 +158,39 @@ public final class Child: Sendable {
     }
   }
 
-  /// The next line the program prints, or nil once its output has ended; a last line without its newline is dropped.
-  public func nextLine() async -> String? {
-    let output = output
+  /// The next line the program prints, or nil once its output has ended; a last line without its newline is dropped. Stops the
+  /// tests where `kill` or `toItsEnd` was called before.
+  public func nextLine(file: String = #fileID, line: Int = #line) async -> String? {
+    startToRead(by: "nextLine()", file: file, line: line)
     return await withCheckedContinuation { continuation in
       // its own: it is held until the program prints
-      Thread {
+      Thread { [self] in
         var bytes: [UInt8] = []
         var byte: UInt8 = 0
-        while unsafe read(output, &byte, 1) == 1 {
-          if byte == 10 {
-            return continuation.resume(returning: String(decoding: bytes, as: UTF8.self))
-          }
-          bytes.append(byte)
+        var isALine = false
+        while !isALine,
+          withUnsafeMutableBytes(of: &byte, { unsafe readSome(into: $0) }) == 1
+        {
+          if byte == 10 { isALine = true } else { bytes.append(byte) }
         }
-        continuation.resume(returning: nil)
+        endToRead()
+        continuation.resume(returning: isALine ? String(decoding: bytes, as: UTF8.self) : nil)
       }.start()
+    }
+  }
+
+  /// What `read` gives of the output: 0 once it has ended.
+  private func readSome(into buffer: UnsafeMutableRawBufferPointer) -> Int {
+    while true {
+      let answer = unsafe read(output, buffer.baseAddress, buffer.count)
+      let code = errno
+      if answer >= 0 { return answer }
+      // a signal that the process got says nothing of the output
+      if code == EINTR { continue }
+      fatalError(
+        "Child could not read what \(executable) printed: read(\(output)) failed with errno \(code), \(unsafe String(cString: strerror(code))), wanted the output of the program: "
+          + "the fix cannot be known from here; look for what in this process closes descriptors that are not its own"
+      )
     }
   }
 
@@ -161,20 +198,36 @@ public final class Child: Sendable {
   /// that ended it: SIGKILL, another where one had ended it before this call, or 0 where it had exited. Stops the tests where
   /// `kill` or `toItsEnd` was called before.
   public func kill(file: String = #fileID, line: Int = #line) throws -> Int32 {
-    endOnce(by: "kill()", file: file, line: line)
-    defer { close(output) }
+    let isUnread = state.withLock { state in
+      stopWhereEnded(state.isEnded, by: "kill()", file: file, line: line)
+      state.isEnded = true
+      return state.readers == 0
+    }
+    // else the thread that reads closes it, once the program's end has ended the output
+    defer { if isUnread { close(output) } }
     signalKill()
     return try status() & 0x7f
   }
 
-  private func endOnce(by call: String, file: String, line: Int) {
-    let wasEnded = isEnded.withLock { isEnded in
-      defer { isEnded = true }
-      return isEnded
+  private func startToRead(by call: String, file: String, line: Int) {
+    state.withLock { state in
+      stopWhereEnded(state.isEnded, by: call, file: file, line: line)
+      state.readers += 1
     }
-    guard !wasEnded else {
+  }
+
+  private func endToRead() {
+    let isLast = state.withLock { state in
+      state.readers -= 1
+      return state.isEnded && state.readers == 0
+    }
+    if isLast { close(output) }
+  }
+
+  private func stopWhereEnded(_ isEnded: Bool, by call: String, file: String, line: Int) {
+    guard !isEnded else {
       fatalError(
-        "Child's \(call), called at \(file):\(line), found \(executable) ended by an earlier kill() or toItsEnd(within:awaiting:), wanted the one call that ends it: "
+        "Child's \(call), called at \(file):\(line), found \(executable) ended by an earlier kill() or toItsEnd(within:awaiting:), wanted no call after the one that ends it: "
           + "its pid and its descriptor may be another program's and another test's by now; delete this call, or the earlier one"
       )
     }
@@ -214,12 +267,21 @@ public final class Child: Sendable {
     within patience: DispatchTimeInterval, awaiting event: String,
     file: String = #fileID, line: Int = #line
   ) throws -> Ended {
-    endOnce(by: "toItsEnd(within:awaiting:)", file: file, line: line)
+    state.withLock { state in
+      stopWhereEnded(
+        state.isEnded, by: "toItsEnd(within:awaiting:)", file: file, line: line)
+      state = (isEnded: true, readers: state.readers + 1)
+    }
     let printed = Printed()
-    let ended = DispatchSemaphore(value: 0)
+    let outputEnded = DispatchSemaphore(value: 0)
+    let exited = DispatchSemaphore(value: 0)
     Thread { [self] in
       readToItsEnd(into: printed)
-      close(output)
+      endToRead()
+      outputEnded.signal()
+    }.start()
+    // a thread of its own, which has ended once `exited` is signalled: the pid is waited for by none after `status()` gave it free
+    Thread { [self] in
       // the pid stays the program's until `status()`, so that the kill below can meet no other one
       withUnsafeTemporaryAllocation(of: siginfo_t.self, capacity: 1) {
         // one that a signal cut short says nothing of the program
@@ -227,14 +289,17 @@ public final class Child: Sendable {
           errno == EINTR
         {}
       }
-      ended.signal()
+      exited.signal()
     }.start()
-    guard ended.wait(timeout: .now() + patience) == .success else {
+    let deadline = DispatchTime.now() + patience
+    guard outputEnded.wait(timeout: deadline) == .success,
+      exited.wait(timeout: deadline) == .success
+    else {
       signalKill()
-      // for the last of what it printed; bounded, as a program that it started in another group may hold the output open.
-      // Not by the caller's patience, which may be too short for the reading thread to run
-      _ = ended.wait(timeout: .now() + TestSupport.patience)
-      _ = try status()
+      // Not by the caller's patience, which may be too short for these threads to run
+      if exited.wait(timeout: .now() + TestSupport.patience) == .success { _ = try status() }
+      // for the last of what it printed; bounded, as a program that it started in another group may hold the output open
+      _ = outputEnded.wait(timeout: .now() + TestSupport.patience)
       throw NeverHappened(
         "\(event) (it had printed \(printed.text.debugDescription))", waited: patience, file: file,
         line: line)
@@ -254,7 +319,7 @@ public final class Child: Sendable {
   private func readToItsEnd(into printed: Printed) {
     var some = [UInt8](repeating: 0, count: 4096)
     while true {
-      let count = unsafe read(output, &some, some.count)
+      let count = some.withUnsafeMutableBytes { unsafe readSome(into: $0) }
       guard count > 0 else { return }
       printed.bytes.withLock { $0 += some.prefix(count) }
     }
