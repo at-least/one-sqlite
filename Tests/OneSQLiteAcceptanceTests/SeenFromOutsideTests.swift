@@ -219,6 +219,10 @@ extension SQLTests {
 
 extension FileTests {
   @Test func aFileThisProcessMayNotWriteIsRefusedWhenOpened() async throws {
+    guard
+      permissionsBind(
+        orSayNotHeld: "the refusal of a database that may only be read, and its words")
+    else { return }
     try await withScratch { folder in
       let path = folder.appending(path: "kept.db").path
       let made = try SQLiteDatabase(path: path, file: .madeIfMissing)

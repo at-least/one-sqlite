@@ -47,12 +47,4 @@ import Testing
       #expect(try filesHolding(long + "b", ofDatabaseAt: file.path) == [])
     }
   }
-
-  @Test func anEmptyFileHoldsNoText() async throws {
-    try await withScratch { folder in
-      let file = folder.appending(path: "test.db")
-      try Data().write(to: file)
-      #expect(try filesHolding(Self.text, ofDatabaseAt: file.path) == [])
-    }
-  }
 }

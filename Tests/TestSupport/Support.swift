@@ -14,6 +14,18 @@ public func withScratch<T>(_ body: (URL) async throws -> T) async throws -> T {
   return try await body(folder)
 }
 
+/// False where the tests run as root, whom the system refuses nothing by the permissions of a file or of a folder. What only
+/// such a refusal shows is then left out, and a line of the output names it, as `notHeld` has it, and says why.
+public func permissionsBind(
+  orSayNotHeld notHeld: String, file: String = #fileID, line: Int = #line
+) -> Bool {
+  guard geteuid() == 0 else { return true }
+  print(
+    "not held at \(file):\(line): \(notHeld): this process runs as root (user 0), whom no permission of a file or a folder refuses"
+  )
+  return false
+}
+
 public func freshDatabase(_ folder: URL) async throws -> SQLiteDatabase {
   try await withTableT(
     SQLiteDatabase(path: folder.appending(path: "test.db").path, file: .mustBeNew))
@@ -46,6 +58,23 @@ public func rows(ofDatabaseAt path: String) async throws -> [Int64] {
   }
   try await db.closeWithEveryFileThere()
   return rows
+}
+
+/// A database of one row, `x`, as a program that was killed leaves it: the row is in its log alone.
+public func killedDatabase(_ name: String, holding x: Int, in folder: URL) async throws -> String {
+  let (open, path) = (
+    folder.appending(path: name + ".open").path, folder.appending(path: name).path
+  )
+  let db = try SQLiteDatabase(path: open, file: .mustBeNew)
+  try await db.write { tx in try tx.execute("CREATE TABLE \"t\" (\"x\" INTEGER NOT NULL) STRICT")
+  }
+  try await db.emptyWriteAheadLog()
+  try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (\(x))") }
+  for end in ["", "-wal"] {
+    try FileManager.default.copyItem(atPath: open + end, toPath: path + end)
+  }
+  try await db.closeWithEveryFileThere()
+  return path
 }
 
 /// A statement that counts to 10,000,000,000, which takes some minutes on a fast machine and more than `patience` on any: a

@@ -36,21 +36,33 @@ else
     exit 2
   }
 fi
-newest=$(curl -sS --fail -m 60 https://sqlite.org/download.html |
-  sed -n 's/^PRODUCT,\([0-9.]*\),[0-9]*\/sqlite-amalgamation-[0-9]*\.zip,.*/\1/p' | head -n 1) || newest=
+download=https://sqlite.org/download.html
+download_status=0
+page=$(curl -sS --fail -m 60 "$download") || download_status=$?
+newest=
+if [[ $download_status -eq 0 ]]; then
+  newest=$(sed -n 's/^PRODUCT,\([0-9.]*\),[0-9]*\/sqlite-amalgamation-[0-9]*\.zip,.*/\1/p' <<<"$page")
+  newest=${newest%%$'\n'*}
+fi
 mirror_seconds=120
-commit=$(timeout "$mirror_seconds" git ls-remote --tags --refs "$mirror" "version-$version" | cut -f 1) || commit=
+mirror_status=0
+listed=$(timeout "$mirror_seconds" git ls-remote --tags --refs "$mirror" "version-$version") || mirror_status=$?
+commit=
+[[ $mirror_status -ne 0 ]] || commit=${listed%%$'\t'*}
 known="?"
+osv_status=0
 if [[ -n $commit ]]; then
   answer=$(curl -sS --fail -m 60 -X POST https://api.osv.dev/v1/query -H 'Content-Type: application/json' \
-    -d "{\"commit\": \"$commit\"}") || answer=
-  known=$(printf '%s' "$answer" |
-    python3 -I -c 'import json, sys
+    -d "{\"commit\": \"$commit\"}") || osv_status=$?
+  if [[ $osv_status -eq 0 ]]; then
+    known=$(printf '%s' "$answer" |
+      python3 -I -c 'import json, sys
 answer = json.load(sys.stdin)
 # OSV answers {} for none known; anything else (an error, a further page not asked for) is not "none"
 assert isinstance(answer, dict) and set(answer) <= {"vulns"}, answer
 print(" ".join(v["id"] for v in answer.get("vulns", [])))') ||
-    known="?"
+      known="?"
+  fi
 fi
 
 mended=
@@ -78,19 +90,35 @@ echo "SQLite: $subject $version (mirror commit ${shown_commit:-unknown}); newest
 failed=0
 found=0
 [[ -n $newest ]] || {
-  echo "SQLite: could not read the newest release from https://sqlite.org/download.html: with an error of curl's above it" \
-    "did not answer, so run this again later; with none its PRODUCT lines changed, so mend how this script reads them"
+  if [[ $download_status -ne 0 ]]; then
+    echo "SQLite: could not read the newest release: curl of $download ended with $download_status, for what it says" \
+      "above, so run this again later"
+  else
+    echo "SQLite: could not read the newest release: $download has no PRODUCT line of an amalgamation as this script" \
+      "reads them, so mend how it reads them"
+  fi
   failed=1
 }
 [[ -n $commit ]] || {
-  echo "SQLite: could not find the tag version-$version in $mirror: with an error of git's above, or after $mirror_seconds s, it did" \
-    "not answer, so run this again later; otherwise it has no such tag, so give a release of SQLite's as x.y.z"
+  # timeout ends with 124 where it ended the program
+  if [[ $mirror_status -eq 124 ]]; then
+    echo "SQLite: could not find the tag version-$version: $mirror did not answer within $mirror_seconds s, so run this" \
+      "again later"
+  elif [[ $mirror_status -ne 0 ]]; then
+    echo "SQLite: could not find the tag version-$version: git ls-remote of $mirror ended with $mirror_status, for what" \
+      "git says above, so run this again later"
+  else
+    echo "SQLite: $mirror has no tag version-$version, so give a release of SQLite's as x.y.z"
+  fi
   failed=1
 }
 [[ $known != "?" ]] || {
-  if [[ -n $commit ]]; then
-    echo "SQLite: could not read what OSV knows: with an error of curl's above https://api.osv.dev did not answer, so run" \
-      "this again later; with python3's alone its answer has another form, so mend how this script reads it"
+  if [[ $osv_status -ne 0 ]]; then
+    echo "SQLite: could not read what OSV knows: curl of https://api.osv.dev ended with $osv_status, for what it says" \
+      "above, so run this again later"
+  elif [[ -n $commit ]]; then
+    echo "SQLite: could not read what OSV knows: the answer of https://api.osv.dev has another form, for what python3" \
+      "says above, so mend how this script reads it"
   else
     echo "SQLite: did not ask OSV, which is asked by the commit of the tag not found"
   fi

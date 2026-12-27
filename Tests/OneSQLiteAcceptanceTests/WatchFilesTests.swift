@@ -469,9 +469,7 @@ import Testing
           atPath: path + end, toPath: moved.appending(path: "test.db" + end).path)
       }
       try FileManager.default.copyItem(atPath: copy, toPath: path)
-      let again = try SQLiteDatabase(path: path, file: .mustExist)
-      #expect(try await again.read { tx in try tx.values("SELECT \"x\" FROM \"t\"") } == [1, 2])
-      try await again.closeWithEveryFileThere()
+      #expect(try await rows(ofDatabaseAt: path) == [1, 2])
     }
   }
 
@@ -1127,7 +1125,7 @@ import Testing
         let copied = try SQLiteDatabase(path: saved.appending(path: copy).path, file: .mustExist)
         let (early, tables): ([Int], [String]) = try await copied.read { tx in
           (
-            try tx.values("SELECT \"x\" FROM \"t\""),
+            try tx.values("SELECT \"x\" FROM \"t\" ORDER BY \"x\""),
             try tx.values("SELECT \"name\" FROM \"sqlite_schema\" WHERE \"name\" = 'later'")
           )
         }
@@ -1246,7 +1244,6 @@ import Testing
           try FileManager.default.createDirectory(
             atPath: new, withIntermediateDirectories: false)
         }
-        let isRoot = geteuid() == 0
         switch met {
         case .nothing: break
         case .oneThatCannotBeWritten: try #require(unsafe chmod(folders[1], 0o500) == 0)
@@ -1263,10 +1260,10 @@ import Testing
         let told = await program.seen.did
         if [.oneThatCannotBeWritten, .noneThatCanBeWritten].contains(met) {
           for shut in folders { try #require(unsafe chmod(shut, 0o700) == 0) }
-          if isRoot {
-            print("root may write into each folder, so nothing was held where \(met.rawValue)")
-            return
-          }
+          guard
+            permissionsBind(
+              orSayNotHeld: "what a program may do at its start, and tells, where \(met.rawValue)")
+          else { return }
         }
         #expect(mayOpen == [.nothing, .oneThatCannotBeWritten].contains(met), "it told: \(told)")
         #expect(told.isEmpty == (met == .nothing), "it told: \(told)")

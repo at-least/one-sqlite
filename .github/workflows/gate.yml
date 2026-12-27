@@ -10,4 +10,3 @@ jobs:
     uses: at-least/one-gate/.github/workflows/gate-on-github.yml@released
     with:
       systems: '["Linux"]'
-      minutes: 30

@@ -41,6 +41,15 @@
           "fix": "on Linux Foundation's Process reads the list of this process's open files before it starts a program, and past some 1,300 of them reads beyond the end of its buffer, which ends the tests' process with signal 11; these tests run side by side with many databases open: start the program with TestSupport's Child(_:arguments:joiningErrors:), and take its output with nextLine() and kill(), or whole with toItsEnd(within:awaiting:)"
         },
         {
+          "check": "links",
+          "refuse-lines": {
+            "pattern": "one-sqlite#[a-z0-9_-]+",
+            "among": ["Sources/OneSQLite"],
+            "endings": [".swift"]
+          },
+          "fix": "a link to README is written out here, which SQLiteError.addressOfTheSteps does not have: write \\(ReadmeSteps.…) in a literal of the type Words, of the case of Words.swift whose text is the heading's link"
+        },
+        {
           "check": "build",
           "run": ["swift", "build", "--build-tests"],
           "stops-after": 900,
@@ -64,6 +73,11 @@
         {
           "check": "vendored",
           "swift-test": { "package": ".", "targets": ["RepositoryTests"], "suites": ["VendoredTests"] },
+          "stops-after": 300
+        },
+        {
+          "check": "headings",
+          "swift-test": { "package": ".", "targets": ["RepositoryTests"], "suites": ["ReadmeHeadingsTests"] },
           "stops-after": 300
         },
         {

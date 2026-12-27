@@ -10,8 +10,8 @@ import Testing
 /// where the path has 200. Then come the paths that the steps call `F` and `L`, and last what holds only where no database ever was
 /// there, and what can be of any length: SQLite's own words and the system's.
 @Suite struct WordsInALogThatCutsThemTests {
-  private static let bound = 900
-  private static let lengthOfThePath = 200
+  static let bound = 900
+  static let lengthOfThePath = 200
   private static let link = "https://github.com/at-least/one-sqlite#"
   private static let paths = "; the path they call F is `"
 
@@ -394,6 +394,14 @@ import Testing
     where file.pathExtension == "swift" {
       let source = try String(contentsOf: file, encoding: .utf8)
       for link in source.ranges(of: "\\(ReadmeSteps.") {
+        // after an odd count of them the link stands in a literal of several lines, where `literals` would read no word
+        let before = source[..<link.lowerBound]
+        guard before.ranges(of: "\"\"\"").count.isMultiple(of: 2) else {
+          Issue.record(
+            "\(file.lastPathComponent):\(before.split(separator: "\n", omittingEmptySubsequences: false).count) puts \\(ReadmeSteps.…) into a literal of several lines, of which this test reads no word, so that a new refusal would pass it: write the words as literals of one line each, joined by +"
+          )
+          continue
+        }
         for part in literals(ofTheStringAround: link, in: source) {
           found += 1
           #expect(

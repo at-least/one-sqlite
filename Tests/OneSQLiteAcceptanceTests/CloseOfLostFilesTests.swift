@@ -115,12 +115,19 @@ import Testing
       let (db, path) = try await database(folder)
       let log = path + "-wal"
       try FileManager.default.moveItem(atPath: log, toPath: log + ".away")
-      async let withALoss = [db.close(), db.close(), db.close()]
+      // one `async let` for each: those of one array literal would be called one after the other
+      async let firstWithALoss = db.close()
+      async let secondWithALoss = db.close()
+      async let thirdWithALoss = db.close()
       let stillOpen = SQLiteClose.stillOpen(lostFiles: [SQLiteLostFile(path: log, loss: .missing)])
-      #expect(await withALoss == [stillOpen, stillOpen, stillOpen])
+      let withALoss = await [firstWithALoss, secondWithALoss, thirdWithALoss]
+      #expect(withALoss == [stillOpen, stillOpen, stillOpen])
       try FileManager.default.moveItem(atPath: log + ".away", toPath: log)
-      async let withNone = [db.close(), db.close(), db.close()]
-      #expect(await withNone == [.closed, .closed, .closed])
+      async let firstWithNone = db.close()
+      async let secondWithNone = db.close()
+      async let thirdWithNone = db.close()
+      let withNone = await [firstWithNone, secondWithNone, thirdWithNone]
+      #expect(withNone == [.closed, .closed, .closed])
       #expect(atThePath(path)[1] == nil)
       #expect(try await rows(ofDatabaseAt: path) == [1, 2])
     }

@@ -256,6 +256,13 @@ private func notADatabase(_ file: String) -> String {
   private func aLogThatCannotBeOpenedIsNamedWithWhatHindersItWhateverTheLengthOfTheName(
     _ why: WhyTheLogCannotBeOpened, _ length: Int
   ) async throws {
+    if why == .mayNotBeRead,
+      !permissionsBind(
+        orSayNotHeld:
+          "the refusal of a log of no permissions beside a name of \(length) bytes, and its words")
+    {
+      return
+    }
     try await withScratch { folder in
       try await freshDatabase(folder).closeWithEveryFileThere()
       let path = try realPath(folder) + "/" + String(repeating: "n", count: length)
@@ -299,7 +306,9 @@ private func notADatabase(_ file: String) -> String {
       try #require(unsafe chmod(shut, 0o500) == 0)
       // withScratch cannot delete it shut
       defer { #expect(unsafe chmod(shut, 0o700) == 0) }
-      if geteuid() == 0 {
+      if !permissionsBind(
+        orSayNotHeld: "the refusal of an open whose -shm file cannot be made, and its words")
+      {
         #expect(try await rows(ofDatabaseAt: path) == [7])
         return
       }
@@ -746,10 +755,17 @@ private func notADatabase(_ file: String) -> String {
   }
 
   @Test func aNewFileInAFolderThatMayNotBeWrittenIsToldTheSystemsReason() async throws {
+    guard
+      permissionsBind(
+        orSayNotHeld: "the refusal of a new file in a folder that may not be written, and its words"
+      )
+    else { return }
     try await withScratch { folder in
       let shut = folder.appending(path: "shut").path
       try FileManager.default.createDirectory(
         atPath: shut, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o500])
+      // withScratch cannot delete what a failure would leave in it
+      defer { #expect(unsafe chmod(shut, 0o700) == 0) }
       let path = shut + "/new.db"
       let refused = #expect(throws: SQLiteError.self) {
         _ = try SQLiteDatabase(path: path, file: .mustBeNew)
@@ -931,8 +947,12 @@ private func notADatabase(_ file: String) -> String {
       case .cannotOpen(link, log, let failure) where failure.isNotADatabase && !holding.isEmpty:
         break
       default:
+        let wanted =
+          holding.isEmpty
+          ? "SQLiteError.emptyFile(path: \(link), log: \(log))"
+          : "SQLiteError.cannotOpen(path: \(link), log: \(log), failure) with failure.isNotADatabase"
         Issue.record(
-          "a link to a file that holds \(holding.debugDescription) threw \(refused.map { "\($0)" } ?? "no SQLiteError"), with other values than the link and \(log)"
+          "SQLiteDatabase(path: \(link), file: .mustExist) of a link to a file that holds \(holding.debugDescription) threw \(refused.map { "\($0)" } ?? "no SQLiteError"), want \(wanted)"
         )
       }
       #expect(!FileManager.default.fileExists(atPath: log))
@@ -946,14 +966,21 @@ private func notADatabase(_ file: String) -> String {
   func aPathOfNoFileIsToldWithNoLogAndOneInAMissingFolderWithWhereItWouldStand(_ name: String)
     async throws
   {
+    if name == "shut/new.db",
+      !permissionsBind(orSayNotHeld: "the refusal of \(name), in a folder that may not be searched")
+    {
+      return
+    }
     try await withScratch { folder in
       let loop = folder.appending(path: "loop.db").path
       try FileManager.default.createSymbolicLink(atPath: loop, withDestinationPath: loop)
       try Data("a text".utf8).write(to: folder.appending(path: "file.txt"))
       // its names can be listed, and nothing in it be looked at
+      let shut = folder.appending(path: "shut").path
       try FileManager.default.createDirectory(
-        atPath: folder.appending(path: "shut").path, withIntermediateDirectories: false,
-        attributes: [.posixPermissions: 0o600])
+        atPath: shut, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o600])
+      // withScratch cannot delete what a failure would leave in it
+      defer { #expect(unsafe chmod(shut, 0o700) == 0) }
       let isInTheFolder = name == "loop.db" || name.hasSuffix("/new.db")
       let path = isInTheFolder ? try realPath(folder) + "/" + name : name
       let refused = #expect(throws: SQLiteError.self) {

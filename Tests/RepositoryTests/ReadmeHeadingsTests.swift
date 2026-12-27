@@ -2,40 +2,7 @@ import Foundation
 import TestSupport
 import Testing
 
-/// A heading of a README, by the names that a link leads to it by.
-struct ReadmeHeading {
-  /// The one that GitHub makes of its text: in lower case, with a hyphen for each space, and without what is no letter, digit,
-  /// hyphen or underscore.
-  let link: String
-  /// Those of the lines right above it that are an `<a name="…"></a>` each.
-  let oldNames: [String]
-  /// Whether a line that begins with "1. " is under it.
-  private(set) var hasSteps = false
-
-  static func all(in readme: String) -> [ReadmeHeading] {
-    var isInCode = false
-    var names: [String] = []
-    var headings: [ReadmeHeading] = []
-    for line in readme.split(separator: "\n") {
-      if line.hasPrefix("```") { isInCode.toggle() }
-      if isInCode { continue }
-      if let anchor = line.wholeMatch(of: /<a name="([^"]+)"><\/a>/) {
-        names.append(String(anchor.1))
-        continue
-      }
-      if let text = line.wholeMatch(of: /#{1,6} +(.+)/)?.1 {
-        let link = text.lowercased().replacing(" ", with: "-").filter {
-          $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_"
-        }
-        headings.append(ReadmeHeading(link: link, oldNames: names))
-      } else if line.hasPrefix("1. "), !headings.isEmpty {
-        headings[headings.count - 1].hasSteps = true
-      }
-      names = []
-    }
-    return headings
-  }
-}
+@testable import OneSQLite
 
 /// The words of an installed program's errors link to the README of today, as they name no version: so its steps can be mended
 /// after a release, and so a heading that a release links to stays for good.
@@ -85,30 +52,15 @@ struct ReadmeHeading {
       "an anchor above no heading leads to no steps")
   }
 
-  /// Else a heading that the next version links to could go after it.
-  @Test func eachLinkInTheWordsOfTheErrorsIsAmongThoseThatStay() throws {
-    let sources = packageRoot.appending(path: "Sources/OneSQLite")
+  /// Else a heading that the next version links to could go after it. A link that is written out, not by `ReadmeSteps`, is
+  /// refused by the check `links` of one-gate.json.
+  @Test func eachLinkInTheWordsOfTheErrorsIsAmongThoseThatStay() {
     let kept = Self.linkedByReleases.map(\.0)
-    var found: Set<String> = []
-    for file in try FileManager.default.contentsOfDirectory(
-      at: sources, includingPropertiesForKeys: nil)
-    where file.pathExtension == "swift" {
-      let source = try String(contentsOf: file, encoding: .utf8)
+    for link in ReadmeSteps.allCases.map(\.rawValue) {
       #expect(
-        source.firstMatch(of: /one-sqlite#[a-z0-9_-]+/) == nil,
-        "\(file.lastPathComponent) has a link to README written out, which SQLiteError.addressOfTheSteps does not have: write \\(ReadmeSteps.…) in a literal of the type Words, of the case whose text is the heading's link"
+        kept.contains(link),
+        "ReadmeSteps in Sources/OneSQLite/Words.swift links to README's #\(link), which is not in ReadmeHeadingsTests.linkedByReleases: add (\"\(link)\", \"<the next version>\") there, as a program built with that version leads its reader to this heading for good"
       )
-      guard file.lastPathComponent == "Words.swift" else { continue }
-      for link in source.matches(of: /case [a-zA-Z]+ = "([a-z0-9_-]+)"/).map({ String($0.1) }) {
-        found.insert(link)
-        #expect(
-          kept.contains(link),
-          "\(file.lastPathComponent) links to README's #\(link), which is not in ReadmeHeadingsTests.linkedByReleases: add (\"\(link)\", \"<the next version>\") there, as a program built with that version leads its reader to this heading for good"
-        )
-      }
     }
-    #expect(
-      !found.isEmpty,
-      "no link was found in Sources/OneSQLite/Words.swift: look at how the words link now")
   }
 }

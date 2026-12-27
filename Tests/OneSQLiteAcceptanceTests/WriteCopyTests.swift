@@ -534,23 +534,28 @@ private enum Cut: String, CaseIterable, CustomTestStringConvertible {
         await words(missing + "/copy.db")
           == "no copy of the database was written to `\(missing)/copy.db` (14): the folder `\(missing)` cannot be opened: No such file or directory\(advice)"
       )
-      let shut = folder.appending(path: "shut").path
-      try FileManager.default.createDirectory(
-        atPath: shut, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o500])
-      #expect(
-        await words(shut + "/copy.db")
-          == "no copy of the database was written to `\(shut)/copy.db` (14): the file cannot be made: Permission denied\(advice)"
-      )
-      // a folder that may not be read cannot be synced
-      let unread = folder.appending(path: "unread").path
-      try FileManager.default.createDirectory(
-        atPath: unread, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o300])
-      #expect(
-        await words(unread + "/copy.db")
-          == "no copy of the database was written to `\(unread)/copy.db` (14): the folder `\(unread)` cannot be opened: Permission denied\(advice)"
-      )
-      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: unread)
-      #expect(try FileManager.default.contentsOfDirectory(atPath: unread) == [])
+      if permissionsBind(
+        orSayNotHeld: "the refusal of a copy in a folder that may not be written or read")
+      {
+        // a folder that may not be read cannot be synced
+        let unread = folder.appending(path: "unread").path
+        for (shut, mode, reason) in [
+          (folder.appending(path: "shut").path, 0o500, "the file cannot be made"),
+          (unread, 0o300, "the folder `\(unread)` cannot be opened"),
+        ] {
+          try FileManager.default.createDirectory(
+            atPath: shut, withIntermediateDirectories: false,
+            attributes: [.posixPermissions: mode])
+          // withScratch cannot delete it shut
+          defer { #expect(unsafe chmod(shut, 0o700) == 0) }
+          #expect(
+            await words(shut + "/copy.db")
+              == "no copy of the database was written to `\(shut)/copy.db` (14): \(reason): Permission denied\(advice)"
+          )
+          try #require(unsafe chmod(shut, 0o700) == 0)
+          #expect(try FileManager.default.contentsOfDirectory(atPath: shut) == [])
+        }
+      }
       for noFile in ["", ":memory:"] {
         #expect(
           await words(noFile)

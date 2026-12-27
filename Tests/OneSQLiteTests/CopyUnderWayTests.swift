@@ -17,13 +17,6 @@ import Testing
     return (db, folder.appending(path: VFSByFileName.actedOnBeforeItsFirstWrite).path)
   }
 
-  private func rows(at path: String) async throws -> [Int64] {
-    let db = try SQLiteDatabase(path: path, file: .mustExist)
-    let rows: [Int64] = try await db.read { tx in try tx.values("SELECT \"x\" FROM \"t\"") }
-    try await db.closeWithEveryFileThere()
-    return rows
-  }
-
   @Test func aWriteGoesOnWhileACopyIsWrittenAndIsNotInTheCopy() async throws {
     try await withScratch { folder in
       let (db, copy) = try await database(folder)
@@ -46,7 +39,7 @@ import Testing
       }
       try await db.writeCopy(to: copy)
       #expect(failure.withLock { $0 } == nil)
-      #expect(try await rows(at: copy) == [1])
+      #expect(try await rows(ofDatabaseAt: copy) == [1])
       #expect(try await rowCountOfT(in: db) == 2)
       try await db.closeWithEveryFileThere()
     }
@@ -179,7 +172,7 @@ import Testing
       isKnown.signal()
       await #expect(throws: Never.self) { try await task.value }
       #expect(task.isCancelled)
-      #expect(try await rows(at: copy) == [1])
+      #expect(try await rows(ofDatabaseAt: copy) == [1])
       try await db.closeWithEveryFileThere()
     }
   }
@@ -240,10 +233,12 @@ import Testing
   }
 
   /// Nothing but these words keeps the part from being taken for a copy. The folder is made read-only right before the first
-  /// write, as SQLite's journal is there already: the superuser alone is refused no deletion there, and has nothing left.
+  /// write, as SQLite's journal is there already.
   @Test func aCopyThatFailsWhereItsPartCannotBeDeletedNamesWhatIsLeftAndThatItIsNoDatabaseToUse()
     async throws
   {
+    guard permissionsBind(orSayNotHeld: "the words for a part of a copy that cannot be deleted")
+    else { return }
     try await withScratch { folder in
       let (db, _) = try await database(folder)
       let home = try home(in: folder)
@@ -296,7 +291,7 @@ import Testing
         try await db.writeCopy(to: copy)
       }
       #expect(found.last == ["copy.db"])
-      #expect(try await rows(at: copy) == [1])
+      #expect(try await rows(ofDatabaseAt: copy) == [1])
       try await db.closeWithEveryFileThere()
     }
   }
@@ -319,7 +314,7 @@ import Testing
         try #require(empty.st_ino != written.st_ino, "the numbers are not those of such a volume")
         try await db.writeCopy(to: copy)
       }
-      #expect(try await rows(at: copy) == [1])
+      #expect(try await rows(ofDatabaseAt: copy) == [1])
       try await db.closeWithEveryFileThere()
     }
   }
@@ -346,7 +341,7 @@ import Testing
       let path = try realPath(folder) + "/test.db"
       #expect(
         try refused == errorOfACall(.writeCopy(to: copy), extendedCode: 1290, onDatabaseAt: path))
-      #expect(try await rows(at: copy) == [1])
+      #expect(try await rows(ofDatabaseAt: copy) == [1])
       try await db.closeWithEveryFileThere()
     }
   }

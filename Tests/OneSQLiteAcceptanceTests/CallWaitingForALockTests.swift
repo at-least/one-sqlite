@@ -130,7 +130,9 @@ import Testing
         #expect(passed >= wait, "the call behind was returned after \(passed), in the other's wait")
         let refused = await #expect(throws: SQLiteError.self) { try await ahead.value }
         guard case .busy = refused else {
-          Issue.record("the write ahead threw \(refused.map { "\($0)" } ?? "nothing"), want busy")
+          Issue.record(
+            "db.write, begun by callWaitingForALock with a busyTimeout of \(wait) while a write of another database held the lock, threw \(refused.map { "\($0)" } ?? "no SQLiteError"), want SQLiteError.busy"
+          )
           return
         }
         try await held.end()

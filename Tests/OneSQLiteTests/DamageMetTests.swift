@@ -227,10 +227,10 @@ import Testing
     async throws
   {
     try await withScratch { folder in
-      if unseen == .theirFolderIsShut, geteuid() == 0 {
-        print("skipped: this test runs as root, which may search every folder")
-        return
-      }
+      guard
+        unseen != .theirFolderIsShut
+          || permissionsBind(orSayNotHeld: "the log of a database whose folder may not be searched")
+      else { return }
       let home = folder.appending(path: "home")
       try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
       let (db, path) = try await Self.database(home)

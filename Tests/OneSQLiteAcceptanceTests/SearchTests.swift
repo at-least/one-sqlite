@@ -326,4 +326,12 @@ import Testing
       try await db.closeWithEveryFileThere()
     }
   }
+
+  @Test func anEmptyFileHoldsNoText() async throws {
+    try await withScratch { folder in
+      let file = folder.appending(path: "test.db")
+      try Data().write(to: file)
+      #expect(try filesHolding("words to look for", ofDatabaseAt: file.path) == [])
+    }
+  }
 }

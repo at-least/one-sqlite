@@ -28,15 +28,16 @@ import Testing
     return (db, try realPath(folder) + "/test.db")
   }
 
-  /// Four calls side by side, so that each reader may be asked.
+  /// Asked of each reader too, as each has noted the three files for itself.
   @Test(arguments: FateOfTheFiles.allCases)
   func eachFileThatIsLostIsToldWithItsPathAndHow(_ fate: FateOfTheFiles) async throws {
     try await withScratch { folder in
       let (db, path) = try await database(folder)
       #expect(try await db.lostFiles() == [])
       let lost = try fate.befall(path)
-      async let told = [db.lostFiles(), db.lostFiles(), db.lostFiles(), db.lostFiles()]
-      #expect(try await told == [lost, lost, lost, lost])
+      #expect(try await db.lostFiles() == lost)
+      let told = try await onEveryReader(of: db) { tx, _ in try tx.lostFiles() }
+      #expect(told == Array(repeating: lost, count: db.readerCount))
       await db.closeGivingUpLostFiles()
     }
   }
@@ -253,10 +254,10 @@ import Testing
       async throws
     {
       try await withScratch { folder in
-        if geteuid() == 0 {
-          print("skipped: this test runs as root, which may search every folder")
-          return
-        }
+        guard
+          permissionsBind(
+            orSayNotHeld: "that files in a folder of mode \(shut) are told as missing")
+        else { return }
         let home = folder.appending(path: "home")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
         let (db, path) = try await database(home)

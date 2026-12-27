@@ -35,9 +35,13 @@ import Testing
       #expect(try answer(path) == .notBeforeSomethingIsMended, "a folder where its log has to be")
       try FileManager.default.removeItem(atPath: path + "-wal")
       try #require(unsafe chmod(path, 0) == 0)
-      if geteuid() != 0 { #expect(try answer(path) == .notBeforeSomethingIsMended) }
+      if permissionsBind(orSayNotHeld: "the answer for a database of no permissions") {
+        #expect(try answer(path) == .notBeforeSomethingIsMended)
+      }
       try #require(unsafe chmod(path, 0o444) == 0)
-      if geteuid() != 0 { #expect(try answer(path) == .notBeforeSomethingIsMended) }
+      if permissionsBind(orSayNotHeld: "the answer for a database that may only be read") {
+        #expect(try answer(path) == .notBeforeSomethingIsMended)
+      }
     }
   }
 

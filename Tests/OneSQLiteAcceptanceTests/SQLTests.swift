@@ -456,7 +456,9 @@ extension SQLTests {
         try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1), (2), (3)")
         #expect(throws: SQLiteError.listTakenForOneValue(sql: reading.text, valueNumber: 1)) {
           let read: [Int64] = try tx.values(reading)
-          Issue.record("the read gave \(read)")
+          Issue.record(
+            "tx.values(\(reading.text)) gave \(read), want SQLiteError.listTakenForOneValue(sql: \(reading.text), valueNumber: 1)"
+          )
         }
         #expect(throws: SQLiteError.listTakenForOneValue(sql: reading.text, valueNumber: 1)) {
           try tx.prepare(reading)
@@ -464,7 +466,9 @@ extension SQLTests {
         for sql in deleting {
           #expect(throws: SQLiteError.listTakenForOneValue(sql: sql.text, valueNumber: 1)) {
             let deleted = try tx.execute(sql)
-            Issue.record("\(sql.text) deleted \(deleted)")
+            Issue.record(
+              "tx.execute(\(sql.text)) deleted \(deleted) rows, want SQLiteError.listTakenForOneValue(sql: \(sql.text), valueNumber: 1)"
+            )
           }
         }
         #expect(try tx.values("SELECT \"x\" FROM \"t\" ORDER BY \"x\"") == [1, 2, 3])

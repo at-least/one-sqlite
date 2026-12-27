@@ -4,6 +4,18 @@ import Testing
 
 // iOS has no Process to run a script.
 #if !os(iOS)
+  /// A `git` that has the tag 3.10.0.
+  private let answeringGit =
+    "printf '\(String(repeating: "1", count: 40))\\trefs/tags/version-3.10.0\\n'"
+
+  /// A `curl` that answers as both sites do, with 3.10.0 the newest and nothing known to OSV.
+  private let answeringCurl = """
+    case "$*" in
+      *sqlite.org/download.html) echo PRODUCT,3.10.0,2026/sqlite-amalgamation-3100000.zip,1,abcd ;;
+      *) echo '{}' ;;
+    esac
+    """
+
   /// Each runs the script itself with programs of its own in place of those that ask the network.
   ///
   /// One at a time, as Linux refuses to start a file that is open for writing ("Text file busy"): a child that another
@@ -94,6 +106,12 @@ import Testing
           allMended.printed.contains(
             "SQLite: OSV knows none affecting this commit that no patch carried here mends\n"),
           "it said: \(allMended.printed)")
+        // NOTICE names the patch here, and SQLite's own release has none
+        let own = try await checkout.run("upstream-check.sh", arguments: ["3.10.0"])
+        #expect(
+          own.printed.contains("affecting this commit: CVE-2026-1 CVE-2026-12\n"),
+          "it said: \(own.printed)")
+        #expect(!own.printed.contains("mended by"), "it said: \(own.printed)")
 
         // as it is while a patch was added and scripts/update-sqlite.sh has not run yet
         try Data("  02-aaaaaaaaaa.patch SHA-256 abcd\n".utf8).write(to: notice)
@@ -113,6 +131,55 @@ import Testing
         #expect(
           released.printed.contains("affecting this commit: CVE-2026-1 CVE-2026-12\n"),
           "it said: \(released.printed)")
+        #expect(!released.printed.contains("not mended yet"), "it said: \(released.printed)")
+      }
+    }
+
+    /// `git` and `curl` are what the programs of those names do.
+    @Test(arguments: [
+      (
+        "exit 124", answeringCurl,
+        "SQLite: could not find the tag version-3.10.0: https://github.com/sqlite/sqlite did not answer within 120 s, so run this again later\n"
+      ),
+      (
+        "exit 128", answeringCurl,
+        "SQLite: could not find the tag version-3.10.0: git ls-remote of https://github.com/sqlite/sqlite ended with 128, for what git says above, so run this again later\n"
+      ),
+      (
+        "exit 0", answeringCurl,
+        "SQLite: https://github.com/sqlite/sqlite has no tag version-3.10.0, so give a release of SQLite's as x.y.z\n"
+      ),
+      (
+        answeringGit,
+        """
+        case "$*" in
+          *sqlite.org/download.html) exit 7 ;;
+          *) echo '{}' ;;
+        esac
+        """,
+        "SQLite: could not read the newest release: curl of https://sqlite.org/download.html ended with 7, for what it says above, so run this again later\n"
+      ),
+      (
+        answeringGit, "echo '{}'",
+        "SQLite: could not read the newest release: https://sqlite.org/download.html has no PRODUCT line of an amalgamation as this script reads them, so mend how it reads them\n"
+      ),
+      (
+        answeringGit,
+        """
+        case "$*" in
+          *sqlite.org/download.html) echo PRODUCT,3.10.0,2026/sqlite-amalgamation-3100000.zip,1,abcd ;;
+          *) exit 22 ;;
+        esac
+        """,
+        "SQLite: could not read what OSV knows: curl of https://api.osv.dev ended with 22, for what it says above, so run this again later\n"
+      ),
+    ])
+    func upstreamCheckTellsHowASourceFailed(git: String, curl: String, said: String) async throws {
+      try await withCheckout(programs: ["git": git, "curl": curl]) { checkout in
+        let ended = try await checkout.run("upstream-check.sh", arguments: ["3.10.0"])
+        #expect(ended.status == 2, "upstream-check.sh said: \(ended.printed + ended.errors)")
+        #expect(ended.printed.contains(said), "upstream-check.sh said: \(ended.printed)")
+        #expect(ended.errors == "", "no program is given what a failed one did not answer")
       }
     }
 

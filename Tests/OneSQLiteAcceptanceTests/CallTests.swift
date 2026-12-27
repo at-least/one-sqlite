@@ -76,18 +76,20 @@ extension StatementTests {
         try tx.execute(
           "CREATE TRIGGER \"logged\" AFTER UPDATE ON \"t\" BEGIN INSERT INTO \"log\" VALUES (new.\"x\"); END"
         )
-        let logged: SQL = "UPDATE \"t\" SET \"x\" = \(13) WHERE \"x\" = \(14)"
+        let logged: SQL = "UPDATE \"t\" SET \"x\" = \(13) WHERE \"x\" = \(10)"
         #expect(throws: SQLiteError.notAnInsert(sql: logged.text)) { try tx.insert(logged) }
         let own: SQL = "INSERT INTO \"t\" (\"x\") VALUES (12) RETURNING \"x\""
         #expect(throws: SQLiteError.notAnInsert(sql: own.text)) { try tx.insert(own) }
         let found: [Int64] = try tx.values("SELECT \"x\" FROM \"t\"")
         #expect(found == [10])
+        #expect(try tx.oneValue("SELECT count(*) FROM \"log\"") as Int64 == 0)
         try tx.execute(
           "CREATE TABLE \"coded\" (\"code\" TEXT PRIMARY KEY) STRICT, WITHOUT ROWID")
         let keyed: SQL = "INSERT INTO \"coded\" (\"code\") VALUES ('zh')"
         #expect(throws: SQLiteError.insertWithoutRowid(sql: keyed.text, table: .withoutRowid)) {
           try tx.insert(keyed)
         }
+        #expect(try tx.oneValue("SELECT count(*) FROM \"coded\"") as Int64 == 0)
       }
     }
   }
