@@ -117,7 +117,9 @@ import Testing
         try await Self.sort(db, whereTemporaryFilesGive: .lessThanWasWritten)
       }
       guard case .failed(let failure) = met else {
-        Issue.record("the sort threw \(String(describing: met)), want SQLiteError.failed")
+        Issue.record(
+          "Self.sort(db, whereTemporaryFilesGive: .lessThanWasWritten) threw \(String(describing: met)), wanted SQLiteError.failed"
+        )
         return
       }
       #expect(failure.extendedCode == 522)

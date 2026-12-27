@@ -25,12 +25,16 @@ import Testing
               try tx.forEachRow("SELECT zeroblob(900000000 * \"x\") AS \"zeros\" FROM \"t\"") {
                 row in
                 let zeros: Data = try row["zeros"]
-                Issue.record("a blob of 900000000 bytes was given as one of \(zeros.count)")
+                Issue.record(
+                  "row[\"zeros\"] of zeroblob(900000000) gave a Data of \(zeros.count) bytes, wanted it to throw SQLiteError.failed of SQLITE_NOMEM"
+                )
               }
             }
           }
           guard case .failed(let failure) = refused else {
-            Issue.record("the read threw \(String(describing: refused)), want SQLiteError.failed")
+            Issue.record(
+              "db.read of forEachRow over zeroblob(900000000) threw \(String(describing: refused)), wanted SQLiteError.failed"
+            )
             return
           }
           #expect(failure.code == SQLITE_NOMEM)
