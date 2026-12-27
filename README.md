@@ -252,6 +252,9 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   code 21. `.mustBeNew` refuses them by `fileExists`, but by a path that ends in `/` as the system answers to it: Linux says
   of each such path that it is a directory, and that is `cannotOpen` with the code 14.
   What a refused open leaves at the path is said by the documentation of `SQLiteError.cannotOpen`.
+- A full disk is `isOfAFullDisk` of the failure that `failed`, `cannotOpen` and `cannotWriteCopy` carry: nothing is
+  damaged, and the call goes through once there is room, so a program can delete what it can spare and call again. Its
+  documentation says what else can be full.
 - An open that finds its log lost once its writer has opened it, as another program deleted it, throws `cannotOpen` with
   `failure.lostLog`, whose words say what became of the last writes and where the steps are: a program that has words of its
   own for a refused open says them too. No failure with `isNotADatabase` or `isCorrupt` has it, as what a reader of the open

@@ -27,6 +27,7 @@ import Testing
   func eachCodeHasItsKindInACallAndInAnOpen(_ code: Int32, _ kind: Trouble?) {
     #expect(trouble(of: .failed(failure(code))) == kind ?? .other)
     #expect(failure(code).isOfDamagedFiles == [11, 26, 267, 522].contains(code))
+    #expect(failure(code).isOfAFullDisk == (code == 13))
     #expect(trouble(of: .cannotWriteCopy(path: "p", failure(code))) == kind ?? .other)
     #expect(trouble(of: .cannotOpen(path: "p", log: nil, failure(code))) == kind ?? .notOpened)
     #expect(

@@ -287,6 +287,12 @@ public struct SQLiteFailure: Hashable, Sendable {
   /// database does not remember that one.
   public var isOfDamagedFiles: Bool { Self.isOfDamagedFiles(extendedCode) }
 
+  /// A disk was full as SQLite wrote (SQLITE_FULL): the one that the file and its log are on, or the one of the temporary folder, where a
+  /// `vacuum()` or the sort of a large result writes. Inside `cannotWriteCopy` it can be the disk of the copy. Nothing is damaged and what
+  /// was committed stays: the call goes through once there is room, so a program can delete what it can spare and call again. A quota that
+  /// is used up, or a limit on the size of a file, is no full disk to SQLite: it says "disk I/O error" of these, with the `code` 10.
+  public var isOfAFullDisk: Bool { code == SQLITE_FULL }
+
   static func isOfDamagedFiles(_ extendedCode: Int32) -> Bool {
     [SQLITE_CORRUPT, SQLITE_NOTADB].contains(extendedCode & 0xff)
       || extendedCode == SQLITE_IOERR | (2 << 8)
