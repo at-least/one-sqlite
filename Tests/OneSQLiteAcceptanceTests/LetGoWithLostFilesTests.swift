@@ -99,4 +99,22 @@ import Testing
       }
     }
   #endif
+
+  #if os(Linux)
+    /// The line on the standard error is a write that sends SIGPIPE there, which would end the program, and what it keeps open with it.
+    @Test func aProgramWhoseStandardErrorNobodyReadsGoesOn() async throws {
+      try await withScratch { folder in
+        let path = try realPath(folder) + "/test.db"
+        let program = try Child(
+          try productsFolder().appending(path: "OneSQLiteLetGoChild").path,
+          arguments: [path, "--nobody-reads-its-errors"])
+        let ended = try await onAThreadOfItsOwn {
+          try program.toItsEnd(
+            within: patience, awaiting: "the end of a program that let a database go")
+        }
+        #expect(ended.status == 0, "\(SIGPIPE) is SIGPIPE")
+        #expect(ended.printed == "it goes on\n")
+      }
+    }
+  #endif
 }
