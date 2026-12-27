@@ -240,10 +240,12 @@ import Testing
   }
 
   /// Nothing but these words keeps the part from being taken for a copy. The folder is made read-only right before the first
-  /// write, as SQLite's journal is there already: the superuser alone is refused no deletion there, and has nothing left.
+  /// write, as SQLite's journal is there already.
   @Test func aCopyThatFailsWhereItsPartCannotBeDeletedNamesWhatIsLeftAndThatItIsNoDatabaseToUse()
     async throws
   {
+    guard permissionsBind(orSayNotHeld: "the words for a part of a copy that cannot be deleted")
+    else { return }
     try await withScratch { folder in
       let (db, _) = try await database(folder)
       let home = try home(in: folder)

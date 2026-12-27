@@ -58,7 +58,8 @@ import Testing
       let behindAFile = try realPath(folder) + "/file"
       try Data().write(to: URL(filePath: behindAFile))
       #expect(FileLayer.refusal(of: R_OK, at: Array((behindAFile + "/db").utf8CString)) == nil)
-      if geteuid() == 0 { return }
+      guard permissionsBind(orSayNotHeld: "that a file of no permissions is refused with EACCES")
+      else { return }
       let shut = try realPath(folder) + "/shut"
       try Data().write(to: URL(filePath: shut))
       try #require(unsafe chmod(shut, 0) == 0)
@@ -107,7 +108,9 @@ import Testing
       let before = FileManager.default.contents(atPath: journal)
       let file = FileManager.default.contents(atPath: path)
       try #require(unsafe chmod(journal, mode) == 0)
-      if geteuid() != 0 {
+      if permissionsBind(
+        orSayNotHeld: "the refusal of an open beside a journal of mode \(mode), and its words")
+      {
         let refused = try #require(throws: SQLiteError.self) {
           _ = try SQLiteDatabase(path: path, file: .mustExist)
         }
@@ -143,7 +146,10 @@ import Testing
       try Data(count: zeros).write(to: URL(filePath: path + "-journal"))
       try #require(unsafe chmod(path + "-journal", 0o444) == 0)
       let file = FileManager.default.contents(atPath: path)
-      if geteuid() != 0 {
+      if permissionsBind(
+        orSayNotHeld:
+          "the refusal of an open beside a journal of \(zeros) zeros that may only be read")
+      {
         let words = try #require(throws: SQLiteError.self) {
           _ = try SQLiteDatabase(path: path, file: .mustExist)
         }.description
@@ -213,7 +219,11 @@ import Testing
       defer { unsafe sqlite3_close_v2(other) }
       try beside.befall(path + beside.end)
       let file = FileManager.default.contents(atPath: path)
-      let isRefused = geteuid() != 0 || beside == .sharedMemoryIsALink
+      // a link is refused to every user
+      let isRefused =
+        beside == .sharedMemoryIsALink
+        || permissionsBind(
+          orSayNotHeld: "the refusal of a database that is not in WAL beside \(beside.rawValue)")
       if isRefused {
         let refused = try #require(throws: SQLiteError.self) {
           _ = try SQLiteDatabase(path: path, file: .mustExist)
@@ -253,7 +263,10 @@ import Testing
       try #require(unsafe chmod(home.path, 0o500) == 0)
       // withScratch cannot delete it shut
       defer { #expect(unsafe chmod(home.path, 0o700) == 0) }
-      if geteuid() != 0 {
+      if permissionsBind(
+        orSayNotHeld:
+          "the refusal of a database that is not in WAL in a folder that may not be written")
+      {
         let refused = try #require(throws: SQLiteError.self) {
           _ = try SQLiteDatabase(path: path, file: .mustExist)
         }

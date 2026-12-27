@@ -14,6 +14,18 @@ public func withScratch<T>(_ body: (URL) async throws -> T) async throws -> T {
   return try await body(folder)
 }
 
+/// False where the tests run as root, whom the system refuses nothing by the permissions of a file or of a folder. What only
+/// such a refusal shows is then left out, and a line of the output names it, as `notHeld` has it, and says why.
+public func permissionsBind(
+  orSayNotHeld notHeld: String, file: String = #fileID, line: Int = #line
+) -> Bool {
+  guard geteuid() == 0 else { return true }
+  print(
+    "not held at \(file):\(line): \(notHeld): this process runs as root (user 0), whom no permission of a file or a folder refuses"
+  )
+  return false
+}
+
 public func freshDatabase(_ folder: URL) async throws -> SQLiteDatabase {
   try await withTableT(
     SQLiteDatabase(path: folder.appending(path: "test.db").path, file: .mustBeNew))

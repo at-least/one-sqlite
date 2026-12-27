@@ -253,10 +253,10 @@ import Testing
       async throws
     {
       try await withScratch { folder in
-        if geteuid() == 0 {
-          print("skipped: this test runs as root, which may search every folder")
-          return
-        }
+        guard
+          permissionsBind(
+            orSayNotHeld: "that files in a folder of mode \(shut) are told as missing")
+        else { return }
         let home = folder.appending(path: "home")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
         let (db, path) = try await database(home)
