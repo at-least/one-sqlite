@@ -71,7 +71,7 @@ import Testing
             path, "CREATE TABLE \"t\" (\"x\" INTEGER)", "BEGIN EXCLUSIVE",
             ".shell echo locked; cat '\(go)'",
           ])
-        #expect(await program.nextLine() == "locked")
+        try #require(try await program.nextLine() == "locked")
         #expect(try answer(path) == .canGoThroughByItself)
         _ = try await onAThreadOfItsOwn {
           try Data().write(to: URL(filePath: go))

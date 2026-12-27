@@ -1198,7 +1198,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
           "PRAGMA wal_checkpoint",
         ], joiningErrors: true)
       // by the shell's line, as sqlite3 keeps its own back until it ends
-      #expect(await other.nextLine() == "opened", "it has the database open")
+      try #require(try await other.nextLine() == "opened", "it has the database open")
       let emptied = unsafe truncate(path, 0)
       try #require(emptied == 0, "errno \(errno)")
       let open = { try SQLiteDatabase(path: path, file: .mustExist) }
@@ -1283,12 +1283,14 @@ private let refusedForTheLog = everyKind.flatMap { file in
         func letItGoOn() async throws {
           try await onAThreadOfItsOwn { try Data("on\n".utf8).write(to: URL(filePath: go)) }
         }
-        #expect(await program.nextLine() == "deleted")
+        try #require(try await program.nextLine() == "deleted")
         let refusal = SQLiteError.logWithoutDatabase(path: path, log: path + "-wal")
         #expect(throws: refusal) { _ = try SQLiteDatabase(path: path, file: .madeIfMissing) }
 
         try await letItGoOn()
-        while let line = await program.nextLine(), line != "emptied" {}
+        var line: String?
+        repeat { line = try await program.nextLine() } while line != nil && line != "emptied"
+        try #require(line == "emptied")
         #expect(throws: SQLiteError.noFile(path: path, log: path + "-wal")) {
           _ = try SQLiteDatabase(path: path, file: .mustExist)
         }
@@ -1342,7 +1344,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
           ".shell : > '\(path)' && echo emptied && cat '\(go)'",
           "SELECT \"x\" FROM \"t\" ORDER BY \"x\"",
         ], joiningErrors: true)
-      #expect(await program.nextLine() == "emptied")
+      try #require(try await program.nextLine() == "emptied")
       #expect(throws: SQLiteError.logWithoutDatabase(path: path, log: path + "-wal")) {
         _ = try SQLiteDatabase(path: path, file: .madeIfMissing)
       }

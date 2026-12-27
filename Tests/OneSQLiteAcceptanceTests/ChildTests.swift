@@ -9,19 +9,44 @@ import Testing
     @Test func theOutputOfAChildEndsOnceTheChildClosesIt() async throws {
       // it stays, stopped, so that only its close can end the output
       let child = try Child("/bin/sh", arguments: ["-c", "exec 1>&-; kill -STOP $$"])
-      let answers = Events()
-      let reading = Task {
-        answers.add(await child.nextLine().map { "the line \($0)" } ?? "the end")
-      }
-      let waited = await Result {
-        try await until(
-          { !answers.list.isEmpty }, awaiting: "the end of the output that sh closed")
-      }
-      // by it a read that still waits ends, so that none is left to the task
+      #expect(try await child.nextLine() == nil)
       _ = try child.kill()
-      await reading.value
-      try waited.get()
-      #expect(answers.list == ["the end"])
+    }
+
+    /// The program stays, stopped, in the middle of a line.
+    @Test func aLineThatDoesNotComeEndsTheWaitAndKillsTheProgram() async throws {
+      try await withScratch { folder in
+        let writing = try NamedPipe(in: folder)
+        let child = try Child(
+          "/bin/sh",
+          arguments: ["-c", "exec 3>'\(writing.path)'; printf part; echo >&3; kill -STOP $$"])
+        // the patience begins after it: a pipe not open yet looks as one whose program was killed
+        do { try await writing.untilAProgramWroteALine() } catch {
+          _ = try child.kill()
+          throw error
+        }
+        let late = await #expect(throws: NeverHappened.self) {
+          _ = try await child.nextLine(within: .milliseconds(100))
+        }
+        #expect(late?.event == "a line that /bin/sh prints (of it, it had printed \"part\")")
+        #expect(late?.file == "OneSQLiteAcceptanceTests/ChildTests.swift")
+        try await writing.untilNoProgramWrites()
+      }
+    }
+
+    /// The end of the output was taken by the first of its waits, and no second one comes.
+    @Test func aProgramThatClosedItsOutputAndStaysIsKilledWhereItsOwnPatienceRunsOut() async throws
+    {
+      let child = try Child("/bin/sh", arguments: ["-c", "exec 1>&-; kill -STOP $$"])
+      // the output has ended before the patience begins
+      #expect(try await child.nextLine() == nil)
+      let began = ContinuousClock.now
+      await #expect(throws: NeverHappened.self) {
+        try await onAThreadOfItsOwn {
+          _ = try child.toItsEnd(within: .seconds(1), awaiting: "the end of sh")
+        }
+      }
+      #expect(ContinuousClock.now - began < .seconds(patienceInSeconds))
     }
 
     /// A descriptor that was closed may be another file's by the time it is read.
@@ -36,7 +61,7 @@ import Testing
         ) {
           let child = try Child("/bin/sh", arguments: ["-c", "exit 0"])
           _ = try child.toItsEnd(within: patience, awaiting: "the end of sh")
-          _ = await child.nextLine()
+          _ = try await child.nextLine()
         }
       } else {
         stopped = try await #require(
@@ -44,7 +69,7 @@ import Testing
         ) {
           let child = try Child("/bin/sh", arguments: ["-c", "exit 0"])
           _ = try child.kill()
-          _ = await child.nextLine()
+          _ = try await child.nextLine()
         }
       }
       let said = String(decoding: stopped.standardErrorContent, as: UTF8.self)
@@ -65,17 +90,16 @@ import Testing
             "$| = 1; if (!fork) { setpgrp(0, 0); print qq(started\\n); open(F, '<', $ARGV[0]); <F>; print qq(late\\n); exit } select(undef, undef, undef, \(patienceInSeconds))",
             go.path,
           ])
-        let first = await child.nextLine()
-        #expect(first == "started")
+        try #require(try await child.nextLine() == "started")
         let (answers, order) = (Events(), CallOrder())
         let reading = Task(executorPreference: order) {
-          answers.add(await child.nextLine() ?? "the end")
+          answers.add(try await child.nextLine() ?? "the end")
         }
         // the read has begun once that returns: the line was asked for before the kill
         await order.allCalled()
         _ = try child.kill()
         try await go.write("go\n")
-        await reading.value
+        try await reading.value
         #expect(answers.list == ["late"])
       }
     }
@@ -188,7 +212,7 @@ import Testing
           "-e",
           "$| = 1; setpgrp(0, getpgrp(getppid)) or die $!; print getpgrp == $$ ? 'stayed' : 'left', qq(\\n); select(undef, undef, undef, \(patienceInSeconds))",
         ], joiningErrors: true)
-      let said = await child.nextLine()
+      let said = try await child.nextLine()
       #expect(try child.kill() == SIGKILL)
       #expect(said == "left")
     }
@@ -290,7 +314,7 @@ import Testing
             "-c",
             "/bin/sh -c 'exec 3<>\"\(writing.path)\"; echo started; read line <&3'; echo ended",
           ], joiningErrors: true)
-        let said = await child.nextLine()
+        let said = try await child.nextLine()
         #expect(try child.kill() == SIGKILL)
         #expect(said == "started")
         try await writing.untilNoProgramWrites()
