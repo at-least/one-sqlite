@@ -391,10 +391,12 @@ public func goldenDates() throws -> [GoldenDate] {
 }
 
 /// The path of what is there, with no link in it, as SQLite names the files of a database in that folder.
-public func realPath(_ there: URL) throws -> String {
+public func realPath(_ there: URL, file: String = #fileID, line: Int = #line) throws -> String {
   guard let real = unsafe realpath(there.path, nil) else {
+    let code = errno
     throw TestSupportFailure(
-      "realpath(\(there.path)) gave no path, errno \(errno), wanted that of a file or a folder that is there"
+      "realPath(\(there.path)), called at \(file):\(line), gave no path: realpath() failed with errno \(code), \(unsafe String(cString: strerror(code))), wanted that of a file or a folder that is there: "
+        + "make it before this call, or give realPath its folder where the file does not exist yet"
     )
   }
   defer { unsafe free(real) }
@@ -402,8 +404,10 @@ public func realPath(_ there: URL) throws -> String {
 }
 
 /// Where the log of a database whose file is at `path` stands or would stand, as SQLite names it.
-public func logPath(besideFileAt path: String) throws -> String {
-  try realPath(URL(filePath: path)) + "-wal"
+public func logPath(
+  besideFileAt path: String, file: String = #fileID, line: Int = #line
+) throws -> String {
+  try realPath(URL(filePath: path), file: file, line: line) + "-wal"
 }
 
 /// The latches and tasks of one test, which are let go and awaited on each way out of `withHolds`.

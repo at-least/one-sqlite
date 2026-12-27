@@ -88,4 +88,18 @@ import Testing
       try await db.closeWithEveryFileThere()
     }
   }
+
+  @Test func aPathThatLeadsNowhereIsToldWithTheCallSiteAndTheFix() async throws {
+    try await withScratch { folder in
+      let refused = #expect(throws: TestSupportFailure.self) {
+        _ = try logPath(besideFileAt: folder.appending(path: "none").path)
+      }
+      let words = refused?.description ?? ""
+      #expect(
+        words.contains("called at OneSQLiteAcceptanceTests/HeldReadersTests.swift:"), "\(words)")
+      #expect(
+        words.contains("errno \(ENOENT), \(unsafe String(cString: strerror(ENOENT)))"), "\(words)")
+      #expect(words.contains("make it before this call"), "\(words)")
+    }
+  }
 }
