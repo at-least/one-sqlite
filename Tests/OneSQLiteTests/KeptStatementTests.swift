@@ -60,8 +60,10 @@ import Testing
   }
 
   /// A test may run a program for long that writes its values into its SQL.
+  /// The clock stands still here: that of a machine can give two statements in a row one time.
   @Test func ofStatementsNotedForATestNoMoreAreHeldThanAThousandAndTheOneTooMany() {
-    let notes = StatementNotes()
+    let now = ContinuousClock.now
+    let notes = StatementNotes { now }
     for n in 1...3_000 { _ = notes.note("SELECT \(n)", pieces: ["SELECT \(n)"], binds: []) }
     #expect(notes.inOrder.map(\.sql) == (1...1_001).map { "SELECT \($0)" })
   }

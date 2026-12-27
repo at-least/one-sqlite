@@ -13,16 +13,23 @@ final class StatementNotes {
     let sql: String
     /// As its first run had it: SQLite may choose by a value, as by the pattern of a GLOB, and a RETURNING of `insert` is with it.
     let statement: SQL
+    /// For the order of the runs of several connections. Two of one connection can have one time, as a clock goes on by steps.
     let began: ContinuousClock.Instant
+    /// How many texts its connection had run before it.
+    fileprivate let number: Int
     fileprivate(set) var count = 0
     fileprivate(set) var steps = 0
 
-    fileprivate init(sql: String, statement: SQL) {
+    fileprivate init(sql: String, statement: SQL, began: ContinuousClock.Instant, number: Int) {
       self.sql = sql
       self.statement = statement
-      began = .now
+      self.began = began
+      self.number = number
     }
   }
+
+  private let now: () -> ContinuousClock.Instant
+  init(now: @escaping () -> ContinuousClock.Instant = { .now }) { self.now = now }
 
   private var runs: [ExactText: Run] = [:]
 
@@ -34,7 +41,7 @@ final class StatementNotes {
   /// For an index that keeps nothing but its words, whose write runs none until the commit.
   private var lastToWrite: Run?
 
-  var inOrder: [Run] { runs.values.sorted { $0.began < $1.began } }
+  var inOrder: [Run] { runs.values.sorted { $0.number < $1.number } }
 
   /// Nil for a text past the limit, with which the call gives none.
   func note(_ sql: String, pieces: [String], binds: [(any SQLiteConvertible)?]) -> Run? {
@@ -44,7 +51,8 @@ final class StatementNotes {
       return run
     }
     guard runs.count <= Self.limit else { return nil }
-    let run = Run(sql: sql, statement: SQL(pieces: pieces, binds: binds))
+    let run = Run(
+      sql: sql, statement: SQL(pieces: pieces, binds: binds), began: now(), number: runs.count)
     run.count = 1
     runs[exact] = run
     return run
