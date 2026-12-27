@@ -751,10 +751,12 @@ extension SQLiteError {
 }
 
 extension SQLiteFailure {
-  /// Where a file is damaged no later write brings what a vacuum's checkpoint did not.
+  /// Where a file is damaged, or the disk fails, as where the log was moved, no later write is sure to bring what a vacuum's checkpoint
+  /// did not.
   fileprivate var place: String {
     step.place(sql)
-      + (step == .vacuumCheckpoint && !isOfDamagedFiles ? ": a later write copies it" : "")
+      + (step == .vacuumCheckpoint && !isOfDamagedFiles && code != SQLITE_IOERR
+        ? ": a later write copies it" : "")
   }
 
   /// What to do about a failure, each way that its words point to, as `; …`.
@@ -818,8 +820,7 @@ extension SQLiteFailure {
   /// end. ExtendedCodesTests holds it against the words of each code at each step.
   var wordsOfACallSayNotToEnd: Bool {
     switch code {
-    case SQLITE_CORRUPT, SQLITE_NOTADB: true
-    case SQLITE_IOERR: isOfDamagedFiles || step != .vacuumCheckpoint
+    case SQLITE_CORRUPT, SQLITE_NOTADB, SQLITE_IOERR: true
     default: false
     }
   }
@@ -854,7 +855,7 @@ extension SQLiteFailure {
     // SQLite's own tries for a lock of its shared memory, which no busyTimeout shortens or lengthens
     case SQLITE_PROTOCOL:
       "\(Self.whatHeldTheIndex): let a process that was stopped while it changed the index run on, or end it; end a program that writes the files without SQLite's locks; then call again"
-    case SQLITE_IOERR where step != .vacuumCheckpoint:
+    case SQLITE_IOERR:
       "look at the disk the file is on, and whether something moved or deleted the file or its -wal while it was open: this program may then have the rows as long as it runs: while it does, do not end it before a step says so, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase)\(pathsOfTheSteps)"
     default: nil
     }
