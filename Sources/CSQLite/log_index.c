@@ -32,6 +32,6 @@ int csqlite_read_log_index(sqlite3 *db, csqlite_log_index *index) {
   memcpy(index->salts, first + 32, sizeof index->salts);
   // 65536 does not fit, and is written as 1
   index->page_size = (size & 0xfe00) + ((unsigned int)(size & 1) << 16);
-  index->is_whole = 1;
+  index->is_whole = true;
   return SQLITE_OK;
 }

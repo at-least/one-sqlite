@@ -1,3 +1,5 @@
+#pragma once
+
 #include "sqlite3.h"
 
 // What the lock is for that a connection has just asked for.

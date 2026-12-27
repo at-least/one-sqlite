@@ -1022,14 +1022,14 @@ struct ReadLimit: Sendable {
     // as often as SQLite itself looks before it gives up (`WAL_RETRY_PROTOCOL_LIMIT`)
     for _ in 0..<100 {
       let first = try indexOfItsLog()
-      guard first.is_whole != 0 else {
+      guard first.is_whole else {
         _ = try pragma("PRAGMA schema_version", during: .open)
         continue
       }
       if first.frames == 0 { return false }
       if try holdsTheLog(of: first) { return false }
       let second = try indexOfItsLog()
-      if second.is_whole != 0, Self.salts(of: second) == Self.salts(of: first),
+      if second.is_whole, Self.salts(of: second) == Self.salts(of: first),
         second.frames >= first.frames
       {
         return true
@@ -1620,7 +1620,7 @@ struct ReadLimit: Sendable {
   /// Whether SQLite, as the last connection closes, copies the log into the file and deletes it: it does so also where
   /// its first statement found that the file is no database.
   func setCopiesLogOnClose(_ copies: Bool) {
-    let code = unsafe csqlite_set_checkpoint_on_close(handle, copies ? 1 : 0)
+    let code = unsafe csqlite_set_checkpoint_on_close(handle, copies)
     guard code == SQLITE_OK else {
       fatalError(
         "a fault of OneSQLite: SQLite answered sqlite3_db_config with code \(code), wanted SQLITE_OK (0); look at whether the SQLite carried still has SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, which Sources/CSQLite/checkpoint_on_close.c sets"

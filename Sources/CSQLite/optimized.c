@@ -1,9 +1,9 @@
 #include "optimized.h"
 
-int csqlite_compiled_optimized(void) {
+bool csqlite_compiled_optimized(void) {
 #ifdef __OPTIMIZE__
-  return 1;
+  return true;
 #else
-  return 0;
+  return false;
 #endif
 }

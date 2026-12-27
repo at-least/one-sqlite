@@ -9,7 +9,7 @@ import Testing
 
   @Test func sqliteIsCompiledOptimizedInADebugBuildToo() {
     #expect(
-      csqlite_compiled_optimized() == 1,
+      csqlite_compiled_optimized(),
       "CSQLite is compiled at -O0, want it optimized in a debug build too: the cSettings of target CSQLite in Package.swift need .unsafeFlags([\"-O2\"], .when(configuration: .debug))"
     )
   }

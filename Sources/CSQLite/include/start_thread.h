@@ -1,3 +1,5 @@
+#pragma once
+
 #include <stddef.h>
 
 // In C, as Swift is given pthread_create by another signature on each system.

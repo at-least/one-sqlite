@@ -33,6 +33,22 @@ import Testing
       try await refuseMarksOtherThanTheVendoredFiles(in: packageRoot)
     }
 
+    /// By C's own compiler, as two headers that each include a third have it read twice.
+    @Test func eachHeaderOfCSQLiteCanBeIncludedTwice() async throws {
+      let folder = "Sources/CSQLite/include/"
+      let headers = try await filesGitLists(in: packageRoot, under: [folder])
+        .filter { $0.hasSuffix(".h") }
+      try #require(!headers.isEmpty)
+      try await withScratch { scratch in
+        let twice = (headers + headers).map { "#include \"\($0.dropFirst(folder.count))\"\n" }
+        let source = scratch.appending(path: "twice.c").path
+        try Data(twice.joined().utf8).write(to: URL(filePath: source))
+        _ = try await answer(
+          ["clang", "-fsyntax-only", "-I", folder, source], in: packageRoot,
+          fix: "write `#pragma once` as the first line of the header that clang names above")
+      }
+    }
+
     @Test func aVendoredFileOtherThanNoticeNotesIsRefused() async throws {
       try await withCheckout { checkout in
         try await refuseVendoredFilesOtherThanNoted(in: checkout)
