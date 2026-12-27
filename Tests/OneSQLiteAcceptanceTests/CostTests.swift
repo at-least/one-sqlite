@@ -28,6 +28,26 @@ import Testing
     }
   }
 
+  /// SQLite looks whether the bytes of a row stay the same before it writes its page. It has no such look for the entry of an index.
+  @Test func anUpdateThatSetsWhatIsThereCountsItsRowsAndNoPageButThoseOfAnIndexOfTheColumn()
+    async throws
+  {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (7), (8)") }
+      func pages(of sql: SQL, changing rows: Int) async throws -> Int64 {
+        let before = try await db.pagesWritten()
+        let changed = try await db.write { tx in try tx.execute(sql) }
+        #expect(changed == rows, "\(sql.text)")
+        return try await db.pagesWritten() - before
+      }
+      #expect(try await pages(of: "UPDATE \"t\" SET \"x\" = \"x\"", changing: 2) == 0)
+      #expect(try await pages(of: "UPDATE \"t\" SET \"x\" = \"x\" + 1", changing: 2) == 1)
+      try await db.write { tx in try tx.execute("CREATE INDEX \"byX\" ON \"t\" (\"x\")") }
+      #expect(try await pages(of: "UPDATE \"t\" SET \"x\" = \"x\"", changing: 2) == 1)
+    }
+  }
+
   @Test func totalChangesReadInAWriteCountsEveryRowEarlierWritesChangedATriggersIncluded()
     async throws
   {

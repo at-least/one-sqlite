@@ -500,6 +500,10 @@ public final class SQLiteDatabase: Sendable {
   /// included: what one write cost is the difference of two. It waits among the ordinary writes, so those of a `write` with the
   /// turn `.beforeOrdinaryWritesThatWait` that is called while it waits are included too.
   ///
+  /// **An UPDATE that sets the value which is there already can write no page**, and counts none then, though `execute` returns its
+  /// rows: SQLite compares the bytes of a row before it writes them over. Where an index has the column, the entry in the index is
+  /// written all the same, and its page counts. So 0 says that nothing was put into the log, and not that no row was matched.
+  ///
   /// It returns once every write called before it has ended, one that threw or was cancelled too, whose caller can be told
   /// before that: a write that is cancelled while it waits for another program's lock tells its caller at once, and still has
   /// the connection until that wait ends. So a program that stops its work calls it last, to know that no write is under way.

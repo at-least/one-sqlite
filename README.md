@@ -184,18 +184,19 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   waits for the reads that have begun, those that take their rows from the file alone too, and does neither where a file is
   lost or a call has met a damaged one.
 - What a write cost, for a test that bounds it, is the difference of two counts taken before and after it:
-  `db.pagesWritten()`, the pages written to the log since the file was opened, each `page_size` + 24 bytes there; and,
-  inside a `write`, `SELECT total_changes()`, the rows changed, those of triggers and of a full-text index's own tables
-  included (in a `read` it is 0: a reader changes none). Taken twice inside one `write`, the difference is the rows
-  its INSERTs, UPDATEs and DELETEs touched in between, a row set to the value it had included. A change of the schema
-  or of `user_version` counts none, but for two. The DROP of a table that a foreign key refers to deletes the table's
-  rows first, and SQLite counts them; so does the DROP of one that has a deferred key, while a deferred reference of any
-  table is broken; neither does inside `writeWithoutForeignKeys`. And a full-text index writes rows into its own tables as
-  it is made. Rows put into it wait in memory at first: most changes of the schema, of whichever table, a REINDEX,
-  with a name or without, and an ANALYZE of a table or an index may make the index write its waiting rows, which are
-  counted then. `execute` returns 0 for each of these. These two tell what was written. That the work, a read's too, follows
-  what it changes or gives, and not what is there, a test holds by the steps of OneSQLiteTesting's `statementsThatRan(on:_:)`:
-  see "Ask a statement's plan" below.
+  `db.pagesWritten()`, the pages written to the log since the file was opened, each `page_size` + 24 bytes there (an
+  UPDATE that sets the value which is there already writes none but for an index of that column, though `execute` counts
+  its rows); and, inside a `write`, `SELECT total_changes()`, the rows changed, those of triggers and of a full-text
+  index's own tables included (in a `read` it is 0: a reader changes none). Taken twice inside one `write`, the
+  difference is the rows its INSERTs, UPDATEs and DELETEs touched in between, a row set to the value it had included. A
+  change of the schema or of `user_version` counts none, but for two. The DROP of a table that a foreign key refers to
+  deletes the table's rows first, and SQLite counts them; so does the DROP of one that has a deferred key, while a
+  deferred reference of any table is broken; neither does inside `writeWithoutForeignKeys`. And a full-text index writes
+  rows into its own tables as it is made. Rows put into it wait in memory at first: most changes of the schema, of
+  whichever table, a REINDEX, with a name or without, and an ANALYZE of a table or an index may make the index write its
+  waiting rows, which are counted then. `execute` returns 0 for each of these. These two tell what was written. That the
+  work, a read's too, follows what it changes or gives, and not what is there, a test holds by the steps of
+  OneSQLiteTesting's `statementsThatRan(on:_:)`: see "Ask a statement's plan" below.
 - `close()` returns `.closed` once the file is no longer open here: the calls already made run first, a call after it throws
   `SQLiteError.closed`. **Where a file of the database is lost it closes nothing and returns `.stillOpen(lostFiles:)`**, with
   the files that `db.lostFiles()` would name: the program may be the last to have the rows, and goes by "Watch the files of an
