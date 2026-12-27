@@ -633,13 +633,16 @@ import Testing
         latch.release()
         try await holding.value
 
+        // asked again while it says `notAll`: under load the program's second can end before the other three have given up, and a
+        // second read then begins on the reader that the first lets go
         var answer: [String] = []
         try await until(
-          { answer.contains("7") },
+          { answer.contains("7") && !answer.contains(Self.notAll) },
           after: { answer = await Program().askEachReader(of: db, Self.row) },
-          awaiting: "an answer of askEachReader with the row that one reader has")
+          awaiting:
+            "an answer of askEachReader with the row that one reader has and without the line that not all readers were asked at once"
+        )
         #expect(answer.contains { $0.hasPrefix(Self.notKnown(1)) }, "\(answer)")
-        #expect(!answer.contains(Self.notAll), "no other read is under way: \(answer)")
       }
     }
   }
