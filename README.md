@@ -3178,15 +3178,20 @@ import OneSQLiteTesting
 import Testing
 
 /// The lines of a plan that can be of a table read whole. Excused are a table that stays small, and a list of the call's own.
-func wholeReads(in plan: [String]) -> [String] {
-  let excused: Set = [
+/// By the bytes: to Swift a blank and an accent that a name begins with are one Character.
+func wholeReads(
+  in plan: [String],
+  excusing excused: [String] = [
     "SCAN settings", "SCAN json_each VIRTUAL TABLE INDEX 1:",
     "SEARCH json_each VIRTUAL TABLE INDEX 1:",
   ]
-  return plan.filter { line in
-    let isMinOrMax = line.hasPrefix("SEARCH ") && !line.contains(" USING ")
-    return (line.hasPrefix("SCAN ") || line.contains(" AUTOMATIC ") || isMinOrMax)
-      && !excused.contains(line)
+) -> [String] {
+  plan.filter { line in
+    let bytes = line.utf8
+    let isMinOrMax = bytes.starts(with: "SEARCH ".utf8) && !bytes.contains(" USING ".utf8)
+    let canBeWhole =
+      bytes.starts(with: "SCAN ".utf8) || bytes.contains(" AUTOMATIC ".utf8) || isMinOrMax
+    return canBeWhole && !excused.contains { $0.utf8.elementsEqual(bytes) }
   }
 }
 

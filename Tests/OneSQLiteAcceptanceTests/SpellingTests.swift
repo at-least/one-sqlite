@@ -67,6 +67,33 @@ import Testing
     }
   }
 
+  /// By README's `wholeReads(in:)`: to Swift the blank before a name that begins with an accent is one Character with it.
+  @Test func aTableReadWholeIsToldWhereItsNameBeginsWithAnAccent() async throws {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      let name = "\u{301}t"
+      try await db.write { tx in
+        try tx.execute("CREATE TABLE \(identifier: name) (\"x\" INTEGER) STRICT")
+      }
+      let statements = try await statementsThatRan(on: db) {
+        try await db.read { tx in
+          _ = try tx.rows("SELECT \"x\" FROM \(identifier: name)")
+          _ = try tx.rows("SELECT max(\"x\") AS \"last\" FROM \(identifier: name)")
+        }
+      }
+      let found = try statements.map { wholeReads(in: try $0.plan).map { Array($0.utf8) } }
+      #expect(found == ["SCAN \(name)", "SEARCH \(name)"].map { [Array($0.utf8)] })
+      try await db.closeWithEveryFileThere()
+    }
+  }
+
+  /// Excused is one spelling of a name, and not the other.
+  @Test func aLineOfAPlanIsExcusedByItsBytes() {
+    let lines = Self.names.map { "SCAN \($0)" }
+    let found = wholeReads(in: lines, excusing: [lines[0]])
+    #expect(found.map { Array($0.utf8) } == [Array(lines[1].utf8)])
+  }
+
   /// By README's `grown(from:to:)`. The first of the two takes many steps where the second is to be told, and few where not.
   @Test(arguments: [
     (rowsOfTheFirst: 5, small: 100, large: 100, isTold: false),
