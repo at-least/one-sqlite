@@ -479,7 +479,8 @@ public final class SQLiteDatabase: Sendable {
   ///
   /// **A call has met a damaged file** where SQLite came upon one in a read, a write, a `writeCopy(to:)` or any other call on this database,
   /// also where the body caught the error: that the file is malformed (11), is no database (26), or lacks a page of the log or of a copy
-  /// (522). The database remembers it from before that call's read ends until the database is closed, and nothing takes it away. From then on
+  /// (522). So it is where a transaction meets it as it begins and its caller was told already, of its cancel or of its limit: nobody is told
+  /// of the damage then before another call meets it, or one of the three here refuses by it. The database remembers it from before that call's read ends until the database is closed, and nothing takes it away. From then on
   /// SQLite copies the log into the file by itself no more, as it otherwise does after some commits, and no write begins the log anew: the log
   /// grows with each. `close()` closes nothing and `vacuum()` rebuilds nothing.
   ///

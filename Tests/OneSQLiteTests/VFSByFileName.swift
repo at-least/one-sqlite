@@ -137,6 +137,10 @@ enum VFSByFileName {
   /// The same, but run each time right before a connection lets go of the lock that a read has on the log. What it answers changes nothing.
   static let actedOnBeforeEachEndOfARead = "acted-on-before-each-end-of-a-read.db"
 
+  /// The same, but run once: right after a connection has the lock that a read has on the log, by which each transaction begins, one that
+  /// writes too. SQLite has read no page in it by then.
+  static let actedOnOnceATransactionHasTheLog = "acted-on-once-a-transaction-has-the-log.db"
+
   fileprivate static func actEachTime(_ path: String) -> Int32 {
     acts.withLock { $0[folderName(path)] }?() ?? SQLITE_OK
   }
@@ -388,6 +392,14 @@ enum VFSByFileName {
         }
         unsafe file.pointee.pMethods = unsafe methodsActingBeforeEachEndOfARead(as: methods)
       }
+      if code == SQLITE_OK, path.hasSuffix(VFSByFileName.actedOnOnceATransactionHasTheLog),
+        let file = unsafe file, let methods = unsafe file.pointee.pMethods
+      {
+        VFSByFileName.watchedOpenFiles.withLock {
+          $0[UInt(bitPattern: file)] = unsafe WatchedFile(path: path, methods: methods)
+        }
+        unsafe file.pointee.pMethods = unsafe methodsActingOnceATransactionHasTheLog(as: methods)
+      }
       if code == SQLITE_OK, path.hasSuffix(VFSByFileName.actedOnOnceItsSizeIsAsked),
         let file = unsafe file, let methods = unsafe file.pointee.pMethods
       {
@@ -615,6 +627,24 @@ private func methodsActingBeforeEachEndOfARead(as methods: UnsafePointer<sqlite3
       _ = VFSByFileName.actEachTime(watched.path)
     }
     return unsafe watched.methods.pointee.xShmLock(file, first, count, flags)
+  }
+  return unsafe UnsafePointer(acting)
+}
+
+/// `methods`, but for a lock that several connections can have at once, which a transaction has on the log: an act of
+/// `VFSByFileName.once(in:_:)` is run once one has it.
+private func methodsActingOnceATransactionHasTheLog(as methods: UnsafePointer<sqlite3_io_methods>)
+  -> UnsafePointer<sqlite3_io_methods>
+{
+  let acting = UnsafeMutablePointer<sqlite3_io_methods>.allocate(capacity: 1)
+  unsafe acting.initialize(to: methods.pointee)
+  unsafe acting.pointee.xShmLock = { file, first, count, flags in
+    guard let watched = unsafe watched(file) else { return SQLITE_IOERR }
+    let code = unsafe watched.methods.pointee.xShmLock(file, first, count, flags)
+    guard code == SQLITE_OK, flags == SQLITE_SHM_LOCK | SQLITE_SHM_SHARED,
+      let act = VFSByFileName.takeAct(for: watched.path)
+    else { return code }
+    return act()
   }
   return unsafe UnsafePointer(acting)
 }

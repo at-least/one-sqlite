@@ -1,6 +1,7 @@
 import CSQLite
 import Foundation
 import OneSQLiteTesting
+import Synchronization
 import TestSupport
 import Testing
 
@@ -431,6 +432,83 @@ import Testing
       #expect(known.list.last == "it is known", "at each end of a read: \(known.list)")
       await db.closeGivingUpLostFiles()
       if let file { close(file) }
+    }
+  }
+
+  enum Gone: CaseIterable { case aCancelledWrite, aCancelledRead, aReadPastItsLimit }
+
+  /// The begin of a transaction reads the first page. Its caller has gone by then, and is told that alone. So nobody is told of the damage
+  /// before the next call that meets it: the database knows of it all the same, and keeps the log.
+  @Test(arguments: Gone.allCases, [Int32(11), 26, 522])
+  func damageMetByABeginWhoseCallerHasGoneIsKnownToTheDatabase(_ gone: Gone, _ wanted: Int32)
+    async throws
+  {
+    try await withScratch { folder in
+      try requireVFSByFileName()
+      let path = folder.appending(path: VFSByFileName.actedOnOnceATransactionHasTheLog).path
+      let db = try SQLiteDatabase(
+        path: path, file: .mustBeNew, readers: 1, busyTimeout: longerThanPatience)
+      let found = await db.writer.afterTheCalls { $0.damage }
+      let its = try #require(found ?? nil)
+      // by another connection, so that none of the database has the first page as it is now: in the file alone, or in the log for 522
+      let other = try unsafe otherConnection(
+        path, flags: SQLITE_OPEN_READWRITE,
+        running: "CREATE TABLE \"t\" (\"x\" INTEGER) STRICT"
+          + (wanted == 522 ? "" : "; PRAGMA wal_checkpoint(TRUNCATE)"))
+      defer { unsafe sqlite3_close_v2(other) }
+      // closed once the database is, as a close drops the locks of this process on the file
+      let file = unsafe open(path, O_WRONLY)
+      defer { close(file) }
+      let acted = Counter()
+      let underWay = Mutex<(call: Task<Void, any Error>, hasEnded: DispatchSemaphore)?>(nil)
+      VFSByFileName.once(in: folder) {
+        acted.add()
+        guard let (call, hasEnded) = underWay.withLock({ $0 }) else { return SQLITE_IOERR }
+        if gone != .aReadPastItsLimit { call.cancel() }
+        guard hasEnded.wait(timeout: .now() + patience) == .success else { return SQLITE_IOERR }
+        let isDamaged =
+          switch wanted {
+          // the number of pages in the header, far more than there are
+          case 11: unsafe pwrite(file, [0, 255, 255, 255] as [UInt8], 4, 28) == 4
+          case 26: unsafe pwrite(file, [UInt8](repeating: 1, count: 100), 100, 0) == 100
+          default: unsafe truncate(path + "-wal", 32) == 0
+          }
+        return isDamaged ? SQLITE_OK : SQLITE_IOERR
+      }
+      var (limit, told) = (Duration.milliseconds(500), (any Error)?.none)
+      let deadline = DispatchTime.now() + patience
+      // again where a limit had passed before the begin, as where the system gave the thread no turn for so long
+      repeat {
+        limit = limit * 2
+        let (mayBegin, hasEnded) = (
+          AsyncStream.makeStream(of: Void.self), DispatchSemaphore(value: 0)
+        )
+        let call = Task { [limit] in
+          defer { hasEnded.signal() }
+          for await _ in mayBegin.stream { break }
+          switch gone {
+          case .aCancelledWrite: try await db.write { _ in }
+          case .aCancelledRead: try await db.read { _ in }
+          case .aReadPastItsLimit: try await db.read(within: limit) { _ in }
+          }
+        }
+        underWay.withLock { $0 = (call, hasEnded) }
+        mayBegin.continuation.yield()
+        told = await #expect(throws: (any Error).self) { try await call.value }
+      } while acted.now == 0 && DispatchTime.now() < deadline
+      if gone == .aReadPastItsLimit {
+        #expect(told as? SQLiteError == .timedOut(sql: nil, limit: limit))
+      } else {
+        #expect(told is CancellationError)
+      }
+      // the next call on that connection has its turn once the begin has ended
+      _ = await (gone == .aCancelledWrite ? db.writer : db.readers).afterTheCalls { _ in }
+      #expect(its.extendedCode == wanted)
+      guard case .stillOpenAsAFileIsDamaged = await db.close() else {
+        Issue.record("the database closed")
+        return
+      }
+      await db.closeGivingUpLostFiles()
     }
   }
 
