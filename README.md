@@ -380,6 +380,10 @@ readDatabase app.db -json "SELECT name FROM sqlite_schema"
 - Of a file with bytes `sqlite3 -readonly` changes neither the file nor its log. Where no program has the database open it
   leaves a `-shm` file, and an empty `-wal` where there was none. `sqlite3` without `-readonly` copies the log into the file
   as it ends, where it is the last to have the database open, and deletes the log.
+- Where this user may not write to the folder and no program has the database open, `sqlite3 -readonly` cannot make the `-shm`
+  file and fails, with "attempt to write a readonly database" or, beside a log, "unable to open database file", and with its own
+  exit status, not 0. That says nothing of a loss, and each file is left as it is: read the database as the user that its program
+  runs as.
 - It does not see that a log is another database's: `sqlite3 -readonly` then reads what that log says as this one's, with no
   error, and without `-readonly` writes that into the file.
 - `sqlite3` by itself, given `file:app.db?mode=ro` as the path, does what `-readonly` does, and deletes the log beside an empty

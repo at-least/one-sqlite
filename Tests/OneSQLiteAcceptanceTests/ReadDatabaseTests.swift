@@ -163,6 +163,34 @@ import Testing
     }
   }
 
+  /// README quotes both errors.
+  @Test(arguments: [
+    (withALog: false, words: "attempt to write a readonly database"),
+    (withALog: true, words: "unable to open database file"),
+  ])
+  func theLinesOfREADMEFailInAFolderThatThisUserMayNotWriteTo(
+    _ log: (withALog: Bool, words: String)
+  )
+    async throws
+  {
+    try await withScratch { folder in
+      try await Self.leaveADatabase(in: folder)
+      if !log.withALog {
+        try FileManager.default.removeItem(at: folder.appending(path: "app.db-wal"))
+      }
+      let before = try Self.contents(of: folder)
+      try #require(unsafe chmod(folder.path, 0o500) == 0)
+      let ended = try await shellToItsEnd(
+        try Self.functionOfREADME() + "readDatabase app.db 'SELECT \"x\" FROM \"t\"'", in: folder)
+      try #require(unsafe chmod(folder.path, 0o700) == 0)
+      guard permissionsBind(orSayNotHeld: "that sqlite3 -readonly fails in a folder of mode 500")
+      else { return }
+      #expect(ended.status != 0)
+      #expect(ended.printed.contains(log.words), "it printed \(ended.printed)")
+      #expect(try Self.contents(of: folder) == before)
+    }
+  }
+
   /// `echo` of dash and of zsh ends its line at `\c`.
   @Test func theMessageOfREADMEsLinesIsWholeWhereThePathHasABackslash() async throws {
     try await withScratch { folder in
