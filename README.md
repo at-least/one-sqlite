@@ -967,178 +967,9 @@ func saveIfAFileIsLost(
   ```
 
 **A program can be told to end all the same** once it has lost a file or met a damaged one: by the SIGTERM of its supervisor, or
-of a machine that shuts down. It gives what it still has first, as all of that is gone with its end:
-
-- Have it catch SIGTERM from its start on, with `signal(SIGTERM, SIG_IGN)` and a `DispatchSource.makeSignalSource`, whose handler
-  in a `main.swift` is written `{ @Sendable in … }`: without that word it belongs to the main actor, and ends the program by a
-  trap. A program that does not catch it is ended by the signal at once, and gives nothing.
-- It stops its work first, as what was under way can still meet a loss or damage. **Then it calls
-  `try await seen.look(at: db)` once more, before it reads anything**: a file can have been lost since the last look, and
-  the two questions below read so many pages that a reader lets go of rows for them which its memory alone has by then.
-  The look costs none, as it reads no page of the database. Where it throws, or `await seen.isNone` is false after it, the
-  program asks neither question, and ends by `end`. Otherwise it asks the two and calls `db.close()`, and ends where that
-  returns `.closed`. In each other case it ends by `end` too. Where the close returns `.stillOpen(lostFiles:)` a file was
-  lost since the last look: it notes those files in `seen`, and ends by `end` below. Where it returns
-  `.stillOpenAsAFileIsDamaged(error)` a call has met a damaged file, and it ends by `end` too. Where it returns
-  `.stillOpenAsTheLookFailed(error)` a file may be lost, and it ends by `end` at that first answer. **`.closed` does not
-  show that no file was written over by `cp`**: where no read or write has failed by that, the close writes the log into
-  it, and rows that the memory alone had are gone. A read can also give the older rows of that file with no error. So a
-  program asks two things in one `db.read` before it calls `db.close()`:
-  - the highest key of each table whose highest rows it never deletes. One that is lower than the one that it noted, as is
-    said of `rows` below, shows that an older file was copied over this one;
-  - `SELECT "quick_check" FROM pragma_quick_check`, as rows that were written after such a copy make the highest key look
-    right. The small query of each full-text index comes before it in that read, as is shown above at
-    `await seen.noteDamage(line)`. The check reads the whole file, so try how long that takes, and set the stop time for it:
-    the time comes off `within` too.
-
-  Where a key is lower, the read fails, or the check gives a line that is neither `ok` nor one of the two kinds that step 5
-  of "A file that was replaced during the open" below excuses, it does not close, but notes that by
-  `await seen.noteDamage(…)`, with the line or what it found, and ends by `end`. This does not prove that nothing was copied
-  over the file: an older copy that has the same keys shows neither.
-- A SIGKILL follows, which no program can catch: systemd sends it after the unit's `TimeoutStopSec=`, by the manual
-  systemd.service(5), and `systemctl show -p TimeoutStopUSec <unit>` prints how long that is. Set that time before it is
-  needed. How long the reads and a copy of your database last nobody can say but by trying it there.
-- Once the end is certain nothing is left to be spared. A copy costs at most the rows that the one reader which writes it
-  has in its memory, and the end costs those of every connection. So the program writes a copy now also where it wrote none
-  before, but reads the rows first where the copy can cost some or lack some. The reads have a set time, so that the copy has
-  its turn before the SIGKILL. `end` below does so in each of these cases:
-  - *A call met a damaged file* (`db.damageMet`), or a check of the program's own did, or an answer of
-    `db.lostFiles()` said of the database's own file that it is `.emptied`: first the rows, then the copy. Of a file that was
-    written over the copy can be written with no error and lack rows that the reads gave, so both are kept.
-  - *It lost a file, and has written its copy, or none as one could lack rows.* It keeps the one that it has, and writes
-    another to a new path, as another program can have written since. Where nothing is at the path of the database's own
-    file any more, that copy comes first, and the rows are read only where it fails. In each other case the rows come
-    first, as the copy can lack some that this program has in its memory alone, and no error says so:
-    - Another file is at that path, or was. A program that opened it can have met the log beside it, have written the log into
-      that other file, and have marked the log as written. From then on this program takes those rows from its own file, which
-      never got them.
-    - The log or the `-shm` file was lost while the file was at its path, **also where the file is gone from there since**: a
-      program that opened the path meanwhile can have changed or deleted rows in the file, which this program still has in its
-      memory. So it is too where another log or another `-shm` file is at its path, as a program that opened the path made it.
-    - The `-shm` file is lost and the log is not, also where the file is gone from its path: by another `-shm` file a program
-      can have written over rows in the log.
-  - *It lost a file, and its copy failed.* The same: a disk that was full then can have room now, or the next folder has.
-- It ends by `exit` once it has given what it has, and does not call `db.vacuum()`. A return from the function that holds the
-  database before that costs the rows that its memory alone has, and no call can write a copy any more. It costs no more than
-  that: a `SQLiteDatabase` that is let go while a file of it is lost, or after a call on it has met a damaged one, copies
-  nothing and deletes nothing, keeps its files open until the program ends, and says so in one line on the standard error. On
-  Linux "Take a deleted file out of a program on Linux" below gets them back. So a program needs no reference of its own that
-  keeps the database from being let go. By `exit` the file and the log at the path stay byte for byte as they were. A file or
-  a log that was deleted is gone with the end of the last program that has it open, and what the program gave is then all
-  there is of it. `exit` waits for a thread that is inside `readLine()`, on Linux for as long as no line comes, and the
-  program then neither ends nor gives up its database. A program that reads its standard input does so by
-  `FileHandle.standardInput.availableData`, which holds up no `exit`.
-
-This is that way out. Before it is called, `stopWork()` has returned, and so has every read, and a copy that was under way.
-For that `stopWork()` cancels the tasks of the writes and reads that still wait, and awaits them: left to themselves the
-writes wait the whole `busyTimeout` for a lock of another program, one after the other, and the SIGKILL can come before `end`
-has begun. The task of a write that is cancelled ends before the write has let go of its wait for a lock, about a tenth of a
-second later, or some ten seconds where SQLite makes its own tries for the log's index, as where another program was stopped
-in the middle of a commit. No call is there for that alone: `stopWork()` calls `db.pagesWritten()` last, from a task that is
-not cancelled, which returns once every write called before it has ended, one that threw or was cancelled too. It waits for
-no read. To cancel stops no read whose body has begun, and no copy that a reader has: `stopWork()` awaits their tasks to the
-end, and the stop time below counts them. None of the tasks that it cancels calls `stopWork()` itself, also not the one whose
-read or write has met the damage: it would wait for its own end. That one ends as after any other error, and the task that
-calls `saveIfAFileIsLost` each second stops the work. The SIGTERM is heard by a task apart, which calls `stopWork()` and then
-does the rest. **At the SIGTERM that one first cancels the task that calls `saveIfAFileIsLost`, and awaits it once
-`stopWork()` has returned**, not inside of it, as that task can be in its own call of `stopWork()`. Left alone it begins its
-copy only once the reads have ended, so that the two add up, and the stop time below counts the longer of them alone.
-Cancelled before its copy has begun it writes none, and says so to the person: the one that `end` writes stands in its place.
-A copy that has begun goes on to its end. The time that all this takes comes off `within`.
-
-- `remembering` is the `seen` of the database, the one that `saveIfAFileIsLost` was given: a file that was emptied can have
-  bytes again, and a file that was at the path, another one or the database's own, can be gone from there later, while what
-  a program did there with the rows and the log stays. `saveIfAFileIsLost` is not called any more once it returned true. So
-  from then on the program calls `seen.look(at: db)` itself, each second still. `end` does so once more, and tells the person
-  all that `seen` has. By an answer that names the file alone, the file and its log, or all three, each as `.missing`, a copy
-  has every row: they went all together. A file that came back, and that a look found there, is told, also once it is gone
-  again. Where another file, or the program's own, came to the path and went again between two looks, or the log went first
-  and the file before the next look, no answer may tell of it, and none ever tells that a program opened the file under a new
-  name and changed it there: `saveIfAFileIsLost` then writes a copy, and `end` takes the copy alone for enough, and it can
-  lack rows. The steps below have the person ask about that.
-- `rows` has the statement of step 3 of "Have a running program give its rows" below for each key of its step 4, each
-  written on one line. Nobody gives the program a key then, so it makes them by itself. The keys that the last backup lacks
-  come first, of all tables, those of the table with the fewest rows before the others, and in each from the highest down.
-  For that the program notes the highest key of each table (the highest `"rowid"`, where the key is a text) right before
-  each backup is begun, and again each time it asks `db.lostFiles()`, as the question can fail later. **It keeps the highest
-  number that it ever noted for a table, and never puts a lower one in its place**: once another file was at the path, the
-  question can give the highest key of an older state, with no error. Once its work has stopped, its reads too, it notes no
-  more, and the keys that it noted last stand from then on: it writes no row after that. It begins past that highest one by
-  as many keys as can be written between two notes, and no more, as each takes time too. You choose that number for each
-  table, by what the program does: the most rows that it adds there in the time from one note to the next, an import counted
-  in, and twice that for room, as a note can come late. For one that adds up to 50 rows in a second and notes each second
-  that is 100. Rows that were changed since the backup come next, where the program can name them, and then all others.
-  Without that a changed row that is not reached is lost, though the backup has its older one. All these statements are in
-  its memory at once, so give it of the last kind no more than the time lasts for. That time is a quarter of `within`, from
-  which quarter one `busyTimeout` is taken off, as each of the three turns reads them all, at some 2,000 for each second,
-  which one busy machine read. Give it all of the first two kinds however short the time is. **Where there is no backup,
-  every key is one that it lacks**: give then those of the last days, or as many as you choose, as the first kind, and the
-  older ones as the last. And tell the person which keys were left out, as no file names them. One message right before
-  `end` does so, whose time comes off `within`: so choose the keys by a first reckoning of `within`, send the message, and
-  reckon `within` anew right before `end`. It also says the highest key that was noted of each table, as a key above that
-  may never have been written, and which keys `rows` has, in their order, as "t 900 to 500, then notes 80 to 1": where the
-  time is over first, `-writer.sql` has only the first statement that was not asked, and the number of all that were not.
-  The readers are asked in another order: the keys that are missing in the end are those of `rows` that no file has an
-  `INSERT` for. Those that `-readers.sql` alone has an `INSERT` for are in doubt too: it can be an older row.
-- `within` is the time for the reads: that which is left until the SIGKILL as `end` is called, less what a copy lasts, less
-  once the `busyTimeout` that the database was opened with, which `db.busyTimeout` reads, and less ten seconds more. So the
-  program notes the moment of the SIGTERM, and takes off the stop time what has passed since then. With a stop time of 120
-  seconds, of which `stopWork()` took 8, a copy that lasts 5 and a `busyTimeout` of 10, `within` is 120 - 8 - 5 - 10 - 10,
-  which is 87 seconds. What a copy lasts is the longest that one took of the database at the size that it has now, written
-  to the disk of the folder: the program notes it at each copy, and takes as many times more off as the database has more
-  rows since. Where the folder of the first copy fails, as by a full disk, the next one gets its turn from what is left. The
-  `busyTimeout` comes off once, as the time is looked at before each read, and the last one by the connection that writes
-  can begin right before it is over and wait that long for a lock of another program. No other read waits for a lock past
-  `within`. The copy that `end` writes can, where a program reads the log anew after another one was killed: no time is set
-  aside for that. The write that `stopWork()` cancelled has let go of its wait by then. The ten seconds are for the
-  messages, and for `askEachReader`, which asks for so long where a reader cannot begin. **With nothing left, or less, no
-  row is read**, and only a copy is written. The connection that writes has the first half, the readers a quarter, and a
-  last read by the connection that writes has the rest. That one asks again for every row that this connection was not asked
-  for, did not give, or gave with so many bytes that a part of it can stand in another page. **It does so also where a
-  reader gave the row**: that can be the older, shorter one of a file that was copied over yours, while the newer one is in
-  the memory of the connection that writes, and is read from there only then. First come the rows that this connection gave,
-  then those whose read failed or was not begun, in each of the two parts first what no reader gave whole, and at the end
-  those of which this connection had said, without an error, that there is none. A read that fails with a disk I/O error
-  ends the transaction, and the statements after it are asked in a new one. Where another program holds its lock all the
-  while, what the connection that writes alone has in its memory is not read, and the readers have a turn for sure only
-  where `within` is more than four times the `busyTimeout`. That turn, and the last read's too, can be as short as a quarter
-  of `within`, from which quarter one `busyTimeout` is taken off, so add four times the seconds that reading all of `rows`
-  takes. The last read has less only where the last question to the readers went past their turn; `-last.sql` then says how
-  many statements were not asked. Where no transaction can begin, as while another program holds its lock, or once the first
-  page of the file is gone, a line of `-last.sql` that begins with `-- no transaction could begin` says how many were not
-  asked, and a message says "Not all rows were given", with the reason.
-- **The stop time of the unit is the sum of these**, in seconds, each as long as it can last:
-  - What the two questions take that the program asks before `db.close()`, as said above, and once the `busyTimeout` more, as
-    their `db.read` can wait for the lock of a program that reads the log anew after another one was killed.
-  - What `stopWork()` waits for, as what has begun runs to its end. The connection that writes and the readers work side by
-    side, so **take the longer of these two, and not both**:
-    - *The connection that writes*: the longest of the calls that the program makes there. A `write` counts as long as it
-      lasts. A `vacuum()` counts so and once the `busyTimeout` more, and an `emptyWriteAheadLog()` so and twice the
-      `busyTimeout` more, as each waits for a lock to its end, also where it is cancelled.
-    - *The readers*: the longest of the calls that the program makes there. A `read` counts as long as it lasts, or as its
-      `within:` where it has one: to cancel it stops no read whose body has begun. A `writeCopy(to:)`, which
-      `saveIfAFileIsLost` calls, counts as long as a copy lasts and five times the `busyTimeout` more. Once a reader has it,
-      it goes on to its end, also where it is cancelled. It begins up to five reads one after the other, and each can wait
-      for the lock of a program that reads the log anew after another one was killed.
-  - Ten, for the tries of SQLite's own that a cancelled call can be in.
-  - Two, for the message right before `end`.
-  - `within`, as said above: four times the `busyTimeout`, and four times what reading all of `rows` takes.
-  - Once the `busyTimeout`, for the last read, which can wait past `within`.
-  - What a copy lasts, for the one that `end` writes.
-  - Ten, for the messages of `end` and for `askEachReader`.
-
-  So it is 150 seconds at the least for a program with a `busyTimeout` of 10 whose two questions take 4, whose longest write
-  lasts 2 and longest read 3, which calls no `vacuum()` and no `emptyWriteAheadLog()`, whose copy lasts 5, and which reads
-  all of `rows` in 1: 4 + 10, then 5 + 50 for the copy, as that is more than the 2 and the 3, then 10, 2, 40 + 4, 10, 5 and 10. A
-  database that was opened with a shorter `busyTimeout` needs less.
-- `into` has two folders at least, on two disks, each there and writable: where the first cannot be written, as nobody may
-  have seen before, or its disk is full, the next one is taken. Give a folder that was made inside the disk, and never the one
-  that the disk is mounted at: that one is there, and empty, also while the disk is not mounted, and a start would then find
-  no mark in it. **Where none can be written nothing is saved**, so the program asks `mayOpenTheDatabase` below before it
-  opens the database, which writes a small file into each, deletes it again, and tells a person where that fails. It goes on
-  where every folder is there and at least one can be written.
-- `tellAPerson` returns within a second or two here, also where the network is gone, as a machine that shuts down can have ended
-  it: what waits for it is the rows.
+of a machine that shuts down, or by a command to quit. All that it still has is gone with its end, so it gives that first. The
+whole way there is one function, also for a program that has lost nothing, whose end is `db.close()`. The `end` that it calls
+stands below it:
 
 ```swift
 import Foundation
@@ -1241,6 +1072,133 @@ func timeForTheReads(
   now.duration(to: theKill) - copyLasts - busyTimeout - .seconds(10)
 }
 ```
+
+- **Have the program catch SIGTERM from its start on**, with `signal(SIGTERM, SIG_IGN)` and a
+  `DispatchSource.makeSignalSource`, whose handler in a `main.swift` is written `{ @Sendable in … }`: without that word it
+  belongs to the main actor, and ends the program by a trap. A signal that is not caught ends the program at once, and it
+  gives nothing: catch each other one that can come so too, as SIGINT by Ctrl-C and SIGHUP by a terminal that closes. A task
+  apart from the work calls the function.
+- A SIGKILL follows the SIGTERM, which no program can catch: systemd sends it after the unit's `TimeoutStopSec=`, by the
+  manual systemd.service(5), and `systemctl show -p TimeoutStopUSec <unit>` prints how long that is. Set that time before it
+  is needed, by the sum below, and give the program the same number as a setting, as nothing tells it. `theKill` is the
+  moment of the SIGTERM and that time after it. Nothing kills a program that was told to quit: it sets the moment by the same
+  sum, from then on.
+- **`.closed` does not show that no file was written over by `cp`**, for which the function asks before it: where no read or
+  write has failed by that, the close writes the log into that file, and rows that the memory alone had are gone. A read can
+  give the older rows of that file with no error.
+- Where the message after the close names a full-text index, the program writes that one anew at its next start. Step 5 of "A
+  file that was replaced during the open" below says how, and what is done about a row that breaks a rule of its table.
+- `end` writes a copy also where one failed, and another where there is one, as another program can have written since: a
+  copy costs at most the rows in the memory of the one reader that writes it, and the end costs those of every connection.
+  **It reads the rows first where the copy can lack some**, as no error says so, for a set time, so that the copy has its
+  turn:
+  - *A call or a check met a damaged file, or the database's own file was `.emptied`.* A file that was written over can give
+    a copy that lacks rows which the reads gave.
+  - *Another file is at the path of the database's own, or was.* A program that opened it can have met the log beside it,
+    have written the log into that other file, and have marked it as written. From then on this program takes those rows from
+    its own file, which never got them.
+  - *The log or the `-shm` file was lost, or another was in its place, while the file was at its path, also where the file is
+    gone from there since.* A program that opened the path meanwhile can have changed or deleted rows in the file, which this
+    program still has in its memory.
+  - *The `-shm` file is lost and the log is not, also where the file is gone from its path.* By another `-shm` file a program
+    can have written over rows in the log.
+
+  In the one case left, where nothing is at the path of the database's own file any more, the copy comes first, and the rows
+  are read only where it fails.
+- It ends by `exit`, and does not call `db.vacuum()`. A return before that from the function that holds the database costs
+  the rows that its memory alone has, and the copy. Its files stay open, as "Use" above says, and "Take a deleted file out of
+  a program on Linux" below gets them back. By `exit` the file and the log at the path stay byte for byte as they were. A
+  file or a log that was deleted is gone with the end of the last program that has it open, and what the program gave is then
+  all there is of it. `exit` waits for a thread that is inside `readLine()`, on Linux for as long as no line comes, and the
+  program then neither ends nor gives up its database. `FileHandle.standardInput.availableData` holds up no `exit`.
+
+`stopWork()` is the program's own, and returns once every write, every read and every copy has ended:
+
+- From its call on no work is begun, also none that a command asks for. `db.close()` refuses each call that is made while it
+  waits.
+- It cancels the tasks of the writes and reads that still wait, and awaits them: left to themselves the writes wait the whole
+  `busyTimeout` for a lock of another program, one after the other, and the SIGKILL can come before `end` has begun. To
+  cancel stops no read whose body has begun, and no copy that a reader has: it awaits their tasks to the end.
+- It calls `db.pagesWritten()` last, from a task that is not cancelled. The task of a write that is cancelled
+  ends before the write has let go of its wait for a lock, about a tenth of a second later, or some ten seconds where SQLite
+  makes its own tries for the log's index, as where another program was stopped in the middle of a commit. That call returns
+  once every write called before it has ended, one that threw or was cancelled too. It waits for no read.
+- **None of the tasks that it cancels calls it**, also not the one whose read or write has met the damage: it would wait for
+  its own end. That one ends as after any other error, and the task that calls `saveIfAFileIsLost` stops the work.
+- It can be called again while a call of it is under way, by that task and at the SIGTERM: each returns once the work has
+  ended.
+
+The task that calls `saveIfAFileIsLost` is cancelled first of all, as its copy would else begin once the reads have ended,
+and the stop time below counts the longer of the two alone. Cancelled before its copy has begun it writes none, and says so
+to the person: the one of `end` stands in its place.
+
+- `remembering` is the `seen` of the database that `saveIfAFileIsLost` was given, as a later look can miss what an earlier
+  one found. What came and went between two looks no answer may tell: another file at the path, or the program's own, or the
+  log gone first and the file before the next look. And none ever tells that a program opened the file under a new name and
+  changed it there. `saveIfAFileIsLost` then writes a copy, and `end` takes the copy alone for enough, and it can lack rows.
+  The steps below have the person ask about that.
+- `highestKeys` and `rows` go by what the program notes while it runs: the highest key of each table (the highest `"rowid"`,
+  where the key is a text), right before each backup is begun, and again each time it asks `db.lostFiles()`, as the question
+  can fail later. **It keeps the highest number that it ever noted for a table, and never puts a lower one in its place**:
+  once another file was at the path, the question can give the highest key of an older state, with no error.
+- `rows` makes the statement of step 3 of "Have a running program give its rows" below for each key of its step 4, each
+  written on one line, in this order:
+  1. *The keys that the last backup lacks*, which are those above the number that was noted right before it, of all tables,
+     those of the table with the fewest rows before the others, and in each from the highest down. It begins past the highest
+     one noted by as many keys as can be written between two notes, and no more, as each takes time too: the most rows that
+     the program adds there in that time, an import counted in, and twice that for room, as a note can come late. For one
+     that adds up to 50 rows in a second and notes each second that is 100. A number between that no row has is given too, as
+     the program cannot tell. **Where there is no backup, every key is one that it lacks**: give those of the last days here,
+     or as many as you choose, and the older ones as the last.
+  2. *The rows that were changed since the backup*, where the program notes their keys as it writes. Without that a changed
+     row that is not reached is lost, though the backup has its older one.
+  3. *All others*, but no more than `eachTurn` lasts for, as all these statements are in the program's memory at once. One
+     busy machine read some 2,000 for each second: take the number that you read by trying it. The first two are given whole
+     however short the time is.
+
+  A full-text index whose texts a table has too is left out, with the tables that it makes for itself: it is written anew.
+- The `message` of `rows` says which keys were left out, as no file names them, and the highest key that was noted of each
+  table, as a key above that may never have been written. It also says which keys `rows` has, in their order, as "t 900 to
+  500, then notes 80 to 1": where the time is over first, `-writer.sql` has only the first statement that was not asked, and
+  the number of all that were not. The keys that are missing in the end are those of `rows` that no file has an `INSERT` for.
+  Those that `-readers.sql` alone has an `INSERT` for are in doubt too: it can be an older row.
+- `copyLasts` is the longest that a copy took, written to the disk of the folder. The program measures each that it makes,
+  its backups too, and takes as many times more as the database has more rows since. Before the first it is what a trial
+  gave. Where the folder of the first copy fails, as by a full disk, the next one gets its turn from what is left.
+- `within`, the time for the reads, has once the `busyTimeout` taken off, as it is looked at before each read, and the last
+  one by the connection that writes can begin right before it is over and wait that long for a lock of another program. No
+  other read waits for a lock past `within`. The copy that `end` writes can, where a program reads the log anew after another
+  one was killed: no time is set aside for that. Where another program holds its lock all the while, what the connection that
+  writes alone has in its memory is not read, and the readers have a turn for sure only where `within` is more than four
+  times the `busyTimeout`.
+- **The stop time of the unit is the sum of these**, in seconds, each as long as it can last:
+  - What the two questions before `db.close()` take, of which the check reads the whole file, so try it, and once the
+    `busyTimeout` more, as their `db.read` can wait for the lock of a program that reads the log anew after another one was
+    killed.
+  - What `stopWork()` waits for. The connection that writes and the readers work side by side, so **take the longer of these
+    two, and not both**:
+    - *The connection that writes*: the longest of the calls that the program makes there. A `vacuum()` counts as long as it
+      lasts and once the `busyTimeout` more, and an `emptyWriteAheadLog()` so and twice the `busyTimeout` more, as each waits
+      for a lock to its end, also where it is cancelled.
+    - *The readers*: the longest of the calls that the program makes there, a `read` with a `within:` as long as that. A
+      `writeCopy(to:)`, which `saveIfAFileIsLost` calls, counts as long as a copy lasts and five times the `busyTimeout`
+      more: it begins up to five reads one after the other, and each can wait for a lock as the two questions can.
+  - Ten, for the tries of SQLite's own that a cancelled call can be in.
+  - Two, for the message right before `end`.
+  - `within`: four times the `busyTimeout`, and four times what reading all of `rows` takes, as a turn can be as short as a
+    quarter of it less one `busyTimeout`.
+  - Once the `busyTimeout`, for the last read, which can wait past `within`.
+  - What a copy lasts, for the one that `end` writes.
+  - Ten, for the messages of `end` and for `askEachReader`, which asks for so long where a reader cannot begin.
+
+  With a `busyTimeout` of 10, two questions that take 4, no `vacuum()`, a copy of 5 and all of `rows` read in 1, that is 150
+  seconds: 4 + 10, 5 + 50, 10, 2, 40 + 4, 10, 5 and 10. A shorter `busyTimeout` needs less.
+- `into` has two folders at least, on two disks, each there and writable: where one fails, the next is taken. Give a folder
+  that was made inside the disk, and never the one that the disk is mounted at: that one is there, and empty, also while the
+  disk is not mounted, and a start would then find no mark in it. **Where none can be written nothing is saved**, so the
+  program asks `mayOpenTheDatabase` below before it opens the database.
+- `tellAPerson` returns within a second or two here, also where the network is gone, as a machine that shuts down can have
+  ended it: what waits for it is the rows.
 
 ```swift
 import Foundation
