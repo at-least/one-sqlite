@@ -680,8 +680,8 @@ func aCopyCanLackRows(after lost: [SQLiteLostFile]) -> Bool {
 /// the files that a call gave, as a later answer can name none, and a line of a check of its own that says that the file is damaged.
 /// Once `saveIfAFileIsLost` has returned true the program calls `look(at:)` itself, each second, for as long as it runs.
 actor LossesSeen {
-  /// Each once, in the order in which they first came: 36 at most, as the database's file has three losses, and the log and the `-shm`
-  /// file two each. An empty one says that no file was lost any more once one had been.
+  /// Each once, in the order in which they first came, so never more than the ways in which the three files can be lost, and one more
+  /// for the empty one, which says that no file was lost any more once one had been.
   private var answers: [[SQLiteLostFile]] = []
   /// The words of the first.
   private var damage: String?
@@ -1062,14 +1062,14 @@ func stopTheWorkAndEnd(
   await end(db, remembering: seen, rows: statements, within: timeLeft(), into: folders)
 }
 
-/// The `within` of `end`: ten seconds are for its messages, and for `askEachReader`. Zero or less where nothing is left, and
-/// `end` then reads no row and writes only a copy.
+/// The `within` of `end`: ten seconds are for its messages, and ten for `askEachReader`. Zero or less where nothing is left,
+/// and `end` then reads no row and writes only a copy.
 func timeForTheReads(
   from now: ContinuousClock.Instant, before theKill: ContinuousClock.Instant,
   copyLasts: Duration,
   busyTimeout: Duration
 ) -> Duration {
-  now.duration(to: theKill) - copyLasts - busyTimeout - .seconds(10)
+  now.duration(to: theKill) - copyLasts - busyTimeout - .seconds(20)
 }
 ```
 
@@ -1116,8 +1116,9 @@ func timeForTheReads(
 
 `stopWork()` is the program's own, and returns once every write, every read and every copy has ended:
 
-- From its call on no work is begun, also none that a command asks for. After a loss a person's five ways above are open
-  again once it has returned, but not at the end. `db.close()` refuses each call that is made while it waits.
+- From its call on no work is begun, also none that a command asks for. It opens none of a person's five ways above again:
+  its caller does, after a loss once `saveIfAFileIsLost` has returned true, and never from the SIGTERM or the command to quit
+  on, which the program notes before it calls `stopTheWorkAndEnd`. `db.close()` refuses each call made while it waits.
 - It cancels the tasks of the writes and reads that still wait, and awaits them: left to themselves the writes wait the whole
   `busyTimeout` for a lock of another program, one after the other, and the SIGKILL can come before `end` has begun. To
   cancel stops no read whose body has begun, and no copy that a reader has: it awaits their tasks to the end.
@@ -1194,21 +1195,22 @@ to the person: the one of `end` stands in its place.
       can.
   - Ten, for the tries of SQLite's own that a cancelled call can be in.
   - Two, for the message right before `end`.
-  - `within`: four times the `busyTimeout`, and four times what reading the first two kinds of `rows` takes, and as many of
-    the third as you want read, as a turn can be as short as a quarter of it less one `busyTimeout`.
+  - `within`: four times the `busyTimeout`, and four times what it takes to read the first two kinds of `rows` and as many of
+    the third as you want, as a turn can be as short as a quarter of it less one `busyTimeout`.
   - Once the `busyTimeout`, for the last read, which can wait past `within`.
   - What a copy lasts, for the one that `end` writes.
-  - Ten, for the messages of `end` and for `askEachReader`, which asks for so long where a reader cannot begin.
+  - Twenty: ten for `askEachReader`, which asks for so long where a reader cannot begin, and two for each of five messages of
+    `end`.
 
-  With a `busyTimeout` of 10, two questions that take 4, no `vacuum()`, a copy of 5 and those `rows` read in 1, that is 150
-  seconds: 4 + 10, 5 + 50, 10, 2, 40 + 4, 10, 5 and 10. A shorter `busyTimeout` needs less.
+  With a `busyTimeout` of 10, two questions that take 4, no `vacuum()` and no `emptyWriteAheadLog()`, a copy of 5 and those
+  `rows` read in 1, that is 160 seconds: 4 + 10, 5 + 50, 10, 2, 40 + 4, 10, 5 and 20. A shorter `busyTimeout` needs less.
 - `into` has two folders at least, on two disks, each there and writable: where one fails, the next is taken. Give a folder
   that was made inside the disk, and never the one that the disk is mounted at: that one is there, and empty, also while the
   disk is not mounted, and a start would then find no mark in it. **Where none can be written nothing is saved**, so the
   program asks `mayOpenTheDatabase` below before it opens the database.
 - `tellAPerson` returns within a second or two here, also where the network is gone, as a machine that shuts down can have
   ended it: what waits for it is the rows. A write that fails there is passed over, as by `try? file.write(contentsOf: data)`:
-  `FileHandle.write(_:)` without that word ends the program where it fails.
+  `FileHandle.write(_:)`, without the label `contentsOf:`, ends the program where it fails.
 
 ```swift
 import Foundation

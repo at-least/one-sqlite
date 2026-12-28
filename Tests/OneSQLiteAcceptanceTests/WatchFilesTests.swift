@@ -26,8 +26,8 @@ func aCopyCanLackRows(after lost: [SQLiteLostFile]) -> Bool {
 /// the files that a call gave, as a later answer can name none, and a line of a check of its own that says that the file is damaged.
 /// Once `saveIfAFileIsLost` has returned true the program calls `look(at:)` itself, each second, for as long as it runs.
 actor LossesSeen {
-  /// Each once, in the order in which they first came: 36 at most, as the database's file has three losses, and the log and the `-shm`
-  /// file two each. An empty one says that no file was lost any more once one had been.
+  /// Each once, in the order in which they first came, so never more than the ways in which the three files can be lost, and one more
+  /// for the empty one, which says that no file was lost any more once one had been.
   private var answers: [[SQLiteLostFile]] = []
   /// The words of the first.
   private var damage: String?
@@ -348,14 +348,14 @@ extension LossesSeen {
       await end(db, remembering: seen, rows: statements, within: timeLeft(), into: folders)
     }
 
-    /// The `within` of `end`: ten seconds are for its messages, and for `askEachReader`. Zero or less where nothing is left, and
-    /// `end` then reads no row and writes only a copy.
+    /// The `within` of `end`: ten seconds are for its messages, and ten for `askEachReader`. Zero or less where nothing is left,
+    /// and `end` then reads no row and writes only a copy.
     func timeForTheReads(
       from now: ContinuousClock.Instant, before theKill: ContinuousClock.Instant,
       copyLasts: Duration,
       busyTimeout: Duration
     ) -> Duration {
-      now.duration(to: theKill) - copyLasts - busyTimeout - .seconds(10)
+      now.duration(to: theKill) - copyLasts - busyTimeout - .seconds(20)
     }
 
     /// The one way out of a program that lost a file, or met a damaged one, and that has to end all the same: before `db` is let
@@ -1009,7 +1009,7 @@ extension LossesSeen {
 
   @Test(arguments: [
     // the stop time, what passed since the SIGTERM, a copy, the busyTimeout, what is left
-    (120, 8, 5, 10, 87), (90, 60, 10, 10, 0), (90, 80, 5, 10, -15), (30, 0, 1, 2, 17),
+    (120, 8, 5, 10, 77), (90, 60, 10, 10, -10), (90, 80, 5, 10, -25), (30, 0, 1, 2, 7),
   ])
   func theTimeForTheReadsIsWhatTheEndNeedsForNothingElse(
     _ stopTime: Int, _ passed: Int, _ copy: Int, _ busyTimeout: Int, _ left: Int
@@ -1033,6 +1033,8 @@ extension LossesSeen {
       case writtenOver =
         "an older copy was written over the file, and rows were added since, so that the highest key looks right"
       case aLowerKey = "the highest key is lower than it was"
+      case theCheckFails =
+        "the question for a highest key fails, as its table is not there, and so the check is not asked"
       case lostBeforeTheClose =
         "the file is moved away after the look, and is back after the close has found it lost"
       case theLookThrows = "the look for lost files throws"
@@ -1046,6 +1048,8 @@ extension LossesSeen {
         case .aRowThatBreaksARule:
           ["The database was closed, and its check says: CHECK constraint failed in ruled"]
         case .theLookThrows: ["Which files are lost could not be asked"]
+        case .theCheckFails:
+          ["Until its end it has seen this: the check before the close failed"]
         case .logLostAsTheWorkStops, .writtenOver, .aLowerKey, .lostBeforeTheClose:
           ["Until its end it has seen this: "]
         }
@@ -1093,7 +1097,7 @@ extension LossesSeen {
           }
           var program = Program(told: folder.appending(path: "told"))
           switch met {
-          case .aLowerKey, .lostBeforeTheClose, .theLookThrows: break
+          case .aLowerKey, .theCheckFails, .lostBeforeTheClose, .theLookThrows: break
           case .aWrittenIndex:
             try await db.write { tx in
               try tx.execute("CREATE VIRTUAL TABLE \"words\" USING fts5(\"word\")")
@@ -1156,7 +1160,8 @@ extension LossesSeen {
                     } catch { Issue.record("the loss before the close failed with \(error)") }
                   }
                   let highest = [.aLowerKey: 1001, .writtenOver: 1430][met] ?? 1000
-                  return [("SELECT max(\"id\") FROM \"long\"", highest)]
+                  let table = met == .theCheckFails ? "gone" : "long"
+                  return [("SELECT max(\"id\") FROM \"\(table)\"", highest)]
                 },
                 rows: { eachTurn in
                   held.release()
@@ -1210,6 +1215,10 @@ extension LossesSeen {
         }
         if met == .lostBeforeTheClose {
           #expect(told.contains { $0.contains("nothing is at") }, "it told: \(told)")
+        }
+        if met == .theCheckFails {
+          #expect(
+            Self.contents(at: path)[1]?.isEmpty == false, "a close would have deleted the log")
         }
         if met == .writtenOver {
           #expect(
@@ -1569,7 +1578,9 @@ extension LossesSeen {
           try await db.write { tx in try tx.execute(check) }
         }
         guard case .failed(let failure)? = thrown else {
-          Issue.record("the check threw \(String(describing: thrown)), wanted .failed")
+          Issue.record(
+            "db.write of fts5's 'integrity-check' threw \(String(describing: thrown)), wanted SQLiteError.failed with the code 267"
+          )
           return
         }
         #expect(failure.extendedCode == 267)
