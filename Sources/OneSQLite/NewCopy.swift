@@ -9,9 +9,9 @@ struct NewCopy: ~Copyable {
     let words: String
 
     /// By the system.
-    private init(_ what: String, errno reason: Int32) {
+    private init(_ what: String, errno reason: Int32, left: String = "") {
       code = SQLITE_CANTOPEN
-      words = "\(what): \(unsafe String(cString: strerror(reason)))"
+      words = "\(what): \(unsafe String(cString: strerror(reason)))\(left)"
     }
 
     init(_ words: String) {
@@ -29,8 +29,9 @@ struct NewCopy: ~Copyable {
       Refusal("the folder `\(folder(of: path))` cannot be opened", errno: reason)
     }
 
-    static func fileNotMade(errno reason: Int32) -> Refusal {
-      Refusal("the file cannot be made", errno: reason)
+    /// `left`: the words for a file that was made all the same and could not be deleted.
+    static func fileNotMade(errno reason: Int32, left: String = "") -> Refusal {
+      Refusal("the file cannot be made", errno: reason, left: left)
     }
 
     static func taken(_ path: String) -> Refusal {
@@ -90,7 +91,16 @@ struct NewCopy: ~Copyable {
       let reason = errno
       throw reason == EEXIST ? .taken(path) : .fileNotMade(errno: reason)
     }
-    return file
+    guard file <= STDERR_FILENO else { return file }
+    // What a program prints would go over the copy's first bytes where it closed its standard output or error and the file has that
+    // number: SQLite keeps its own files off 0, 1 and 2 too. The close drops no lock, as this process has none on the file yet.
+    defer { close(file) }
+    let higher = fcntl(file, F_DUPFD_CLOEXEC, STDERR_FILENO + 1)
+    guard higher >= 0 else {
+      let reason = errno
+      throw .fileNotMade(errno: reason, left: remove([path], ofTheCopyAt: path, openAs: file) ?? "")
+    }
+    return higher
   }
 
   /// By anything, a link to nowhere too.
@@ -106,7 +116,7 @@ struct NewCopy: ~Copyable {
 
   private enum AtThePath { case it, nothing, another }
 
-  private var atThePath: AtThePath {
+  private static func whatIsAt(_ path: String, besideTheOpen file: Int32) -> AtThePath {
     var (found, its) = (stat(), stat())
     guard unsafe lstat(path, &found) == 0 else { return .nothing }
     return unsafe fstat(file, &its) == 0 && FileIdentity(found) == FileIdentity(its)
@@ -117,7 +127,7 @@ struct NewCopy: ~Copyable {
   /// power cut the journal could be back, and the next open would take the copy back to empty by it. Nothing is deleted
   /// where it throws: SQLite has written the copy to its end.
   func syncFolder() throws(Refusal) {
-    guard case .it = atThePath else {
+    guard case .it = Self.whatIsAt(path, besideTheOpen: file) else {
       throw Refusal(
         "the file was moved, deleted or replaced while the copy was written, and what is at the path now was left: see that nothing else uses the path, and call again"
       )
@@ -132,12 +142,19 @@ struct NewCopy: ~Copyable {
   /// Deletes what is no whole copy, with a journal beside it, which SQLite made for it: none was there. Returns the words for
   /// what is left.
   func remove() -> String? {
-    switch atThePath {
+    Self.remove([path + "-journal", path], ofTheCopyAt: path, openAs: file)
+  }
+
+  /// Deletes `files` where the one at `path` is the one that is open as `file`.
+  private static func remove(_ files: [String], ofTheCopyAt path: String, openAs file: Int32)
+    -> String?
+  {
+    switch whatIsAt(path, besideTheOpen: file) {
     case .it: break
     case .nothing: return nil
     case .another: return "; another file was put at the path meanwhile, and was left there"
     }
-    let left = [path + "-journal", path].compactMap { file -> String? in
+    let left = files.compactMap { file -> String? in
       if unsafe unlink(file) == 0 || errno == ENOENT { return nil }
       return "`\(file)` (\(unsafe String(cString: strerror(errno))))"
     }
