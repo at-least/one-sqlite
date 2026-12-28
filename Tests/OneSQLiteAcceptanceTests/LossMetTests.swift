@@ -203,7 +203,8 @@ import Testing
       try await Self.whileTheLogIsAway(from: path) {
         for wasMet in [nil, SQLiteLossMet(answers: [lost])] {
           #expect(db.lossMet == wasMet)
-          let forgetting = try await db.forgetLossMetOnAPersonsWord()
+          let forgetting = try await db.forgetLossMetOnAPersonsWord(
+            SQLiteLossMet(answers: [lost]))
           #expect(forgetting == .notForgotten(lostNow: lost))
         }
       }
@@ -223,7 +224,7 @@ import Testing
       let met = SQLiteLossMet(answers: [Self.lostLog(of: path)])
       let refusal = try errorOfACall(.lostFiles, extendedCode: 1802, onDatabaseAt: path)
       try await refusingTheLookForLostFiles(on: db) {
-        await #expect(throws: refusal) { try await db.forgetLossMetOnAPersonsWord() }
+        await #expect(throws: refusal) { try await db.forgetLossMetOnAPersonsWord(met) }
         #expect(db.lossMet == met)
         // the loss counts before the failure
         await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
@@ -242,13 +243,57 @@ import Testing
       for _ in 0..<2 {
         try await Self.whileTheLogIsAway(from: path) { _ = try await db.lostFiles() }
         #expect(db.lossMet == SQLiteLossMet(answers: [lost]))
-        #expect(try await db.forgetLossMetOnAPersonsWord() == .forgotten)
+        #expect(try await db.forgetLossMetOnAPersonsWord(#require(db.lossMet)) == .forgotten)
         #expect(db.lossMet == nil)
         #expect(try await db.lostFiles() == [])
         #expect(db.lossMet == nil, "an empty answer is nothing to remember then")
       }
       try await db.closeWithEveryFileThere()
-      await #expect(throws: SQLiteError.closed) { try await db.forgetLossMetOnAPersonsWord() }
+      await #expect(throws: SQLiteError.closed) {
+        try await db.forgetLossMetOnAPersonsWord(SQLiteLossMet(answers: [lost]))
+      }
+    }
+  }
+
+  @Test func aLossThatAPersonWasNotShownIsNotForgottenByTheirWord() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await database(folder)
+      let lost = Self.lostLog(of: path)
+      try await Self.whileTheLogIsAway(from: path) { _ = try await db.lostFiles() }
+      let shown = try #require(db.lossMet)
+      try FileManager.default.moveItem(atPath: path, toPath: path + ".away")
+      _ = try await db.lostFiles()
+      try FileManager.default.moveItem(atPath: path + ".away", toPath: path)
+      let there = atThePath(path)
+      let met = SQLiteLossMet(answers: [
+        lost, [SQLiteLostFile(.database, path: path, loss: .missing)],
+        [],
+      ])
+      #expect(try await db.forgetLossMetOnAPersonsWord(shown) == .lossFoundMeanwhile(met))
+      #expect(db.lossMet == met)
+      #expect(await db.close() == .stillOpen(lossMet: met))
+      #expect(atThePath(path) == there)
+      #expect(try await db.forgetLossMetOnAPersonsWord(met) == .forgotten)
+      try await db.closeWithEveryFileThere()
+    }
+  }
+
+  /// A person is shown the loss while the file is away, and answers once it is back: that a look has found it back is no further loss.
+  @Test func anEmptyAnswerThatCameAfterTheShowingHoldsNoForgettingUp() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await database(folder)
+      let shown = try await Self.whileTheLogIsAway(from: path) {
+        _ = try await db.lostFiles()
+        return try #require(db.lossMet)
+      }
+      #expect(try await db.lostFiles() == [])
+      try #require(db.lossMet == SQLiteLossMet(answers: shown.answers + [[]]))
+      #expect(try await db.forgetLossMetOnAPersonsWord(shown) == .forgotten)
+      #expect(db.lossMet == nil)
+      #expect(
+        try await db.forgetLossMetOnAPersonsWord(shown) == .forgotten,
+        "where no loss is remembered there is nothing to forget")
+      try await db.closeWithEveryFileThere()
     }
   }
 

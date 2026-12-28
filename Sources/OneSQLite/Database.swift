@@ -510,10 +510,11 @@ public final class SQLiteDatabase: Sendable {
   /// own copying of a long log into the file, at a commit and in `vacuum()`, as said at `emptyWriteAheadLog()`. Whether a copy can lack rows by
   /// now is `SQLiteLossMet.aCopyCanLackRows`.
   ///
-  /// Only `forgetLossMetOnAPersonsWord()` takes it back.
+  /// Only `forgetLossMetOnAPersonsWord(_:)` takes it back.
   public var lossMet: SQLiteLossMet? { losses.met }
 
-  /// Forgets what `lossMet` has, for a person who has found that nothing was lost. **It mends nothing and saves nothing, and a program never
+  /// Forgets what `lossMet` has, for a person who has found that nothing was lost. `judged` is the `lossMet` that the program showed them, kept
+  /// from then on, and not one that is asked right before this call: that one can have a loss that they never saw. **It mends nothing and saves nothing, and a program never
   /// calls it by itself**, as at a start, in a loop or because `lostFiles()` is empty again: only where a person has answered, for this one
   /// loss, that no other program had the files open or wrote at their paths while they were away. The program cannot find that out.
   ///
@@ -525,18 +526,28 @@ public final class SQLiteDatabase: Sendable {
   /// can be the last place that has the rows of this one.
   ///
   /// It looks first, as `lostFiles()` does. Where a file is lost at that moment it forgets nothing and returns
-  /// `SQLiteForgetting.notForgotten(lostNow:)`. Where the look fails it forgets nothing and throws what `lostFiles()` throws then. Where another look
-  /// found a loss once this call was made, as while it waited for its turn, it forgets nothing either, though the file is back, and returns
-  /// `SQLiteForgetting.lossFoundMeanwhile`: the person has not judged that one. What was found between the person's look and this call it cannot
-  /// tell from what they judged, so the program compares `lossMet` with what it showed them right before it makes the call. After
-  /// `SQLiteForgetting.forgotten` the database is as one that never lost a file: the log begins anew, and `emptyWriteAheadLog()` and `close()`
-  /// do what they do. A loss that is found later is remembered again. What `damageMet` has stays, and with it all that is refused by it.
+  /// `SQLiteForgetting.notForgotten(lostNow:)`. Where the look fails it forgets nothing and throws what `lostFiles()` throws then.
+  ///
+  /// It forgets nothing either, though every file is back, and returns `SQLiteForgetting.lossFoundMeanwhile` with what `lossMet` has by now,
+  /// where the person has not judged all of that:
+  /// - an answer of `lossMet` that names a file is not among those of `judged`. An empty one that came since, by which no file was lost any more,
+  ///   is no loss, and holds up nothing;
+  /// - a look found a loss once this call was made, as while it waited for its turn, also one that is the same as a judged one.
+  ///
+  /// What it cannot tell is the same loss met a second time between the showing and this call, as `lossMet` has each answer once. So a person
+  /// who took long to answer is asked once more whether anything was away since they looked.
+  ///
+  /// Where `lossMet` is nil and no file is lost there is nothing to forget, and it returns `SQLiteForgetting.forgotten`. After that answer the
+  /// database is as one that never lost a file: the log begins anew, and `emptyWriteAheadLog()` and `close()` do what they do. A loss that is
+  /// found later is remembered again. What `damageMet` has stays, and with it all that is refused by it.
   ///
   /// It waits among the ordinary writes. Cancelled until its turn comes, it throws `CancellationError` and forgets nothing.
-  public func forgetLossMetOnAPersonsWord() async throws -> SQLiteForgetting {
+  public func forgetLossMetOnAPersonsWord(_ judged: SQLiteLossMet) async throws
+    -> SQLiteForgetting
+  {
     let count = losses.lossesNoted
     return try await writer.perform { connection in
-      try connection.forgetLossMet(unlessALossWasNotedSince: count)
+      try connection.forgetLossMet(judged, unlessALossWasNotedSince: count)
     }
   }
 
@@ -588,7 +599,7 @@ public final class SQLiteDatabase: Sendable {
   /// log, once SQLite has copied the whole log into the file, and that file can be the one that is gone or emptied. So the log grows with each write.
   /// SQLite goes on copying it into the file that it has open: once the log has 1000 pages, at each commit, which then lasts longer by that copy and
   /// its syncs. That a file is found again changes neither: it can have come back with what another program wrote, and that is why the log is kept.
-  /// Only `forgetLossMetOnAPersonsWord()` lets the log begin anew. Where a look failed and none has found a loss, it begins anew once the system
+  /// Only `forgetLossMetOnAPersonsWord(_:)` lets the log begin anew. Where a look failed and none has found a loss, it begins anew once the system
   /// answers again.
   ///
   /// **Into a file that was emptied SQLite copies nothing**, at a commit or in `vacuum()`, also where that file was moved, and nothing while

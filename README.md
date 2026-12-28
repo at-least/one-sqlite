@@ -839,15 +839,15 @@ func saveIfAFileIsLost(
   no program calls `db.close()` again at once. One that is told to end does so by `end` below. One that runs on, and
   only wanted to close, tells a person, keeps the database open and its loop on it, and calls `db.close()` again once a
   look of that loop has answered that no file is lost. Until then its end can cost rows, as with a lost file.
-- **Three files that are told as `.missing` can stand at their paths unharmed**: the program may not search their folder any
-  more, or one above it, as after a `chmod`, and the system then shows it nothing there. It has the files open, so its reads
-  and writes go on. It cannot tell this from files that are gone, and so it does what the code above does, and goes by all
-  that is said here of a lost file: `db.close()` returns `.stillOpen(lossMet:)` with the three, and closes nothing. The
-  person looks at the folder first, by step 1 below, before anything is moved or copied. Once they say that nothing was lost,
-  and `db.lostFiles()` gives no file any more, the person has the program call
-  `db.forgetLossMetOnAPersonsWord()`, which only a person's word allows. Once that has returned `.forgotten` the program
-  counts as one that never lost any: it works again, with a new `LossesSeen` in the place of the old one, calls the code above
-  again each second, and ends by `db.close()`.
+- **Three files that are told as `.missing` can stand at their paths unharmed**: the program may not search their folder
+  any more, or one above it, as after a `chmod`, and the system then shows it nothing there. It has the files open, so
+  its reads and writes go on. It cannot tell this from files that are gone, and so it does what the code above does, and
+  goes by all that is said here of a lost file: `db.close()` returns `.stillOpen(lossMet:)` with the three, and closes
+  nothing. The person looks at the folder first, by step 1 below, before anything is moved or copied. Once they say that
+  nothing was lost, and `db.lostFiles()` gives no file any more, the person has the program call
+  `db.forgetLossMetOnAPersonsWord(_:)` with the `db.lossMet` that it had shown them, which only a person's word allows.
+  Once that has returned `.forgotten` the program counts as one that never lost any: it works again, with a new
+  `LossesSeen` in the place of the old one, calls the code above again each second, and ends by `db.close()`.
 - **`db.lostFiles()` does not see everything.** It stays empty where the file or its log was written over in its place, as by
   `cp`, where the log was cut or emptied, where the file was cut and has bytes left, and where a file that was emptied has
   bytes again, as the ordinary write of another program can copy the log into it within a tenth of a second: of one that uses

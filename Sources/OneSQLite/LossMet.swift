@@ -2,7 +2,7 @@ import Synchronization
 
 /// What the looks for lost files found on a database, by any of its connections: the one place where that is kept, from the open of the database
 /// to its end. A file that is back at its path takes nothing away here, as another program can have written into it while it was elsewhere. Only
-/// `forget(unlessALossWasNotedSince:)` does.
+/// `forget(_:unlessALossWasNotedSince:)` does.
 final class LossMet: Sendable {
   private struct Noted {
     var answers: [[SQLiteLostFile]] = []
@@ -19,7 +19,7 @@ final class LossMet: Sendable {
     return answers.isEmpty ? nil : SQLiteLossMet(answers: answers)
   }
 
-  /// How often a look found a loss, a known one too: for `forget(unlessALossWasNotedSince:)`.
+  /// How often a look found a loss, a known one too: for `forget(_:unlessALossWasNotedSince:)`.
   var lossesNoted: UInt64 { noted.withLock(\.losses) }
 
   /// What `ask` finds, noted here before this returns.
@@ -42,10 +42,15 @@ final class LossMet: Sendable {
     }
   }
 
-  /// Nothing is forgotten where a loss was noted since `lossesNoted` was `count`, though its file is back: nobody has judged that one.
-  func forget(unlessALossWasNotedSince count: UInt64) -> SQLiteForgetting {
+  /// `judged` is what the person was shown. Nothing is forgotten where an answer that names a file is not among those of `judged`, nor where a
+  /// loss was noted since `lossesNoted` was `count`, though it is the same as a judged one and its file is back: nobody has judged that one.
+  func forget(_ judged: SQLiteLossMet, unlessALossWasNotedSince count: UInt64) -> SQLiteForgetting {
     noted.withLock {
-      guard $0.losses == count else {
+      if $0.answers.isEmpty { return .forgotten }
+      // an empty answer that came since is what the person has waited for, and no loss
+      guard $0.losses == count,
+        $0.answers.allSatisfy({ $0.isEmpty || judged.answers.contains($0) })
+      else {
         return .lossFoundMeanwhile(SQLiteLossMet(answers: $0.answers))
       }
       $0.answers = []

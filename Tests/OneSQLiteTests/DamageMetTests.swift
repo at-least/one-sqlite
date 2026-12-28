@@ -277,7 +277,7 @@ import Testing
         #expect(try await db.lostFiles() == [])
         try await theLogGrowsTwice()
         try await refusingTheLookForLostFiles(on: db) { try await theLogGrowsTwice() }
-        #expect(try await db.forgetLossMetOnAPersonsWord() == .forgotten)
+        #expect(try await db.forgetLossMetOnAPersonsWord(#require(db.lossMet)) == .forgotten)
       case .theSystemDoesNotAnswer:
         try await refusingTheLookForLostFiles(on: db) { try await theLogGrowsTwice() }
       }
@@ -402,7 +402,7 @@ import Testing
       #expect(db.lossMet == SQLiteLossMet(answers: [lost]))
       try FileManager.default.moveItem(atPath: path + ".away", toPath: path + "-wal")
       let there = Self.atThePath(path)
-      #expect(try await db.forgetLossMetOnAPersonsWord() == .forgotten)
+      #expect(try await db.forgetLossMetOnAPersonsWord(#require(db.lossMet)) == .forgotten)
       #expect(db.lossMet == nil)
       #expect(db.damageMet == damage)
       try await db.closeThatAFileFoundDamagedHoldsUp()

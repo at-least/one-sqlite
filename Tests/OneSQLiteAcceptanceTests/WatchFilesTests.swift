@@ -987,7 +987,7 @@ extension LossesSeen {
       #expect(!words.contains("no file was lost any more"), "it has seen: \(words)")
       #expect(try await seen.look(at: db) == [])
       #expect(await seen.words.contains("no file was lost any more"), "the next look finds it back")
-      #expect(try await db.forgetLossMetOnAPersonsWord() == .forgotten)
+      #expect(try await db.forgetLossMetOnAPersonsWord(#require(db.lossMet)) == .forgotten)
       try await db.closeWithEveryFileThere()
     }
   }

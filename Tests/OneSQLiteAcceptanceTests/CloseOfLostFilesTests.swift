@@ -132,7 +132,7 @@ import Testing
       let foundAgain = SQLiteClose.stillOpen(lossMet: SQLiteLossMet(answers: [lost, []]))
       #expect(await db.close() == foundAgain)
       #expect(atThePath(path) == there)
-      #expect(try await db.forgetLossMetOnAPersonsWord() == .forgotten)
+      #expect(try await db.forgetLossMetOnAPersonsWord(#require(db.lossMet)) == .forgotten)
       async let firstWithNone = db.close()
       async let secondWithNone = db.close()
       async let thirdWithNone = db.close()

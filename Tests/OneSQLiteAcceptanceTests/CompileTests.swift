@@ -367,17 +367,17 @@ private final class Anchor {}
           try await compile(
             files: [
               "plant.swift":
-                "import OneSQLite\nfunc plant(_ db: SQLiteDatabase) async throws { \(body) }"
+                "import OneSQLite\nfunc plant(_ db: SQLiteDatabase, _ judged: SQLiteLossMet) async throws { \(body) }"
             ], flags: ["-warnings-as-errors"], in: folder)
         }
-        let planted = try await compiled("try await db.forgetLossMetOnAPersonsWord()")
+        let planted = try await compiled("try await db.forgetLossMetOnAPersonsWord(judged)")
         #expect(planted.exit != 0)
         #expect(
           planted.diagnostics.contains(
-            "result of call to 'forgetLossMetOnAPersonsWord()' is unused"),
+            "result of call to 'forgetLossMetOnAPersonsWord' is unused"),
           "swiftc said: \(planted.diagnostics)")
         let control = try await compiled(
-          "if case .notForgotten(let lost) = try await db.forgetLossMetOnAPersonsWord() { print(lost) }"
+          "if case .notForgotten(let lost) = try await db.forgetLossMetOnAPersonsWord(judged) { print(lost) }"
         )
         #expect(control.exit == 0, "the control did not build: \(control.diagnostics)")
       }

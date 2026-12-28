@@ -2038,9 +2038,10 @@ struct ReadLimit: Sendable {
     }
   }
 
-  /// For `db.forgetLossMetOnAPersonsWord()`, on the connection that writes. `count` is `LossMet.lossesNoted` as the call was made, before it
+  /// For `db.forgetLossMetOnAPersonsWord(_:)`, on the connection that writes. `count` is `LossMet.lossesNoted` as the call was made, before it
   /// waited for its turn.
-  func forgetLossMet(unlessALossWasNotedSince count: UInt64) throws(SQLiteError) -> SQLiteForgetting
+  func forgetLossMet(_ judged: SQLiteLossMet, unlessALossWasNotedSince count: UInt64)
+    throws(SQLiteError) -> SQLiteForgetting
   {
     guard let losses else {
       fatalError(
@@ -2049,7 +2050,7 @@ struct ReadLimit: Sendable {
     }
     let lost = try lostFiles()
     guard lost.isEmpty else { return .notForgotten(lostNow: lost) }
-    return losses.forget(unlessALossWasNotedSince: count)
+    return losses.forget(judged, unlessALossWasNotedSince: count)
   }
 
   /// For a connection of an open that is through: from here on each look for lost files is noted in `losses`.

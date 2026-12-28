@@ -71,23 +71,24 @@ import Testing
   @Test func aLossThatIsNotedAfterTheCountIsNotForgotten() throws {
     let losses = LossMet()
     let log = [Self.lost(.log)]
+    let judged = SQLiteLossMet(answers: [log])
     _ = try losses.look { log }
     let count = losses.lossesNoted
     _ = try losses.look { log }
     #expect(
-      losses.forget(unlessALossWasNotedSince: count)
-        == .lossFoundMeanwhile(SQLiteLossMet(answers: [log])))
+      losses.forget(judged, unlessALossWasNotedSince: count) == .lossFoundMeanwhile(judged))
     #expect(losses.met?.answers == [log])
-    #expect(losses.forget(unlessALossWasNotedSince: losses.lossesNoted) == .forgotten)
+    #expect(losses.forget(judged, unlessALossWasNotedSince: losses.lossesNoted) == .forgotten)
     #expect(losses.met == nil)
   }
 
   /// A look that had begun before the person's word, with its loss remembered then, brings no empty answer into a memory that has none.
   @Test func anEmptyAnswerThatComesAfterTheForgettingIsNoLoss() throws {
     let losses = LossMet()
+    let judged = SQLiteLossMet(answers: [[Self.lost(.log)]])
     _ = try losses.look { [Self.lost(.log)] }
     _ = try losses.look { () throws(SQLiteError) in
-      #expect(losses.forget(unlessALossWasNotedSince: losses.lossesNoted) == .forgotten)
+      #expect(losses.forget(judged, unlessALossWasNotedSince: losses.lossesNoted) == .forgotten)
       return []
     }
     #expect(losses.met == nil)
@@ -106,10 +107,11 @@ import Testing
           return lost
         }
         let judged = try await isAwayForALook()
+        let shown = SQLiteLossMet(answers: [judged])
         let latch = holds.latch()
         let write = holds.task { try await db.write { _ in try latch.hold() } }
         try await latch.waitEntered()
-        let forgetting = holds.task { try await db.forgetLossMetOnAPersonsWord() }
+        let forgetting = holds.task { try await db.forgetLossMetOnAPersonsWord(shown) }
         try await until(
           { db.writer.stateNow.callsThatWait == 1 }, awaiting: "the forgetting behind the write")
         #expect(try await isAwayForALook() == judged)
@@ -118,7 +120,7 @@ import Testing
         let met = SQLiteLossMet(answers: [judged, []])
         #expect(try await forgetting.value == .lossFoundMeanwhile(met))
         #expect(db.lossMet == met)
-        #expect(try await db.forgetLossMetOnAPersonsWord() == .forgotten)
+        #expect(try await db.forgetLossMetOnAPersonsWord(#require(db.lossMet)) == .forgotten)
         try await db.closeWithEveryFileThere()
       }
     }
