@@ -480,10 +480,28 @@ import Testing
     }
   }
 
-  /// Those that one head names, as `Test: <path> SHA-256 <hex>`.
+  /// Those that one head names.
   private func testsOfSQLites(head: String) -> [(file: String, sha256: String)] {
-    head.matches(of: #/(?m)^Test: (\S+) SHA-256 (\S+)$/#).map {
-      (file: String($0.output.1), sha256: String($0.output.2))
+    testLines(head: head).compactMap {
+      switch $0 {
+      case .names(let file, let sha256): (file, sha256)
+      case .hasAnotherForm: nil
+      }
+    }
+  }
+
+  /// A line of a patch's head that begins with `Test:`.
+  private enum TestLine {
+    case names(file: String, sha256: String)
+    case hasAnotherForm(Substring)
+  }
+
+  private func testLines(head: String) -> [TestLine] {
+    head.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("Test:") }.map { line in
+      guard let parts = line.wholeMatch(of: #/Test: (\S+) SHA-256 (\S+)/#)?.output else {
+        return .hasAnotherForm(line)
+      }
+      return .names(file: String(parts.1), sha256: String(parts.2))
     }
   }
 
@@ -512,10 +530,7 @@ import Testing
       let tests = testsOfSQLites(head: head).map(\.file)
       var going = tests
       // a line that `testsOfSQLites(head:)` passes over would note a test that nothing compares
-      for line in head.split(separator: "\n")
-      where line.hasPrefix("Test:")
-        && line.wholeMatch(of: #/Test: (\S+) SHA-256 (\S+)/#) == nil
-      {
+      for case .hasAnotherForm(let line) in testLines(head: head) {
         faults.append("\(patch) has the line \"\(line)\", wanted \"Test: <path> SHA-256 <hex>\"")
       }
       for line in head.split(separator: "\n") where line.hasPrefix(start) {
