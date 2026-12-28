@@ -201,6 +201,29 @@ public struct TestSupportFailure: Error, CustomStringConvertible {
   public init(_ description: String) { self.description = description }
 }
 
+/// The standard error that the program of an exit test wrote, as text. `status` is its `exitStatus`. Throws where no byte of it
+/// came, which the words that the test looks for would tell as a fault of what the program says.
+public func standardError(
+  _ bytes: [UInt8], endedBy status: some Any, file: String = #fileID, line: Int = #line
+) throws -> String {
+  guard bytes.isEmpty else { return String(decoding: bytes, as: UTF8.self) }
+  let probed = unsafe open("/dev/null", O_RDONLY | O_CLOEXEC)
+  let code = errno
+  let lowestFree: String
+  if probed >= 0 {
+    close(probed)
+    lowestFree = "\(probed)"
+  } else {
+    lowestFree =
+      "unknown, as open(\"/dev/null\") failed with errno \(code), \(unsafe String(cString: strerror(code)))"
+  }
+  throw TestSupportFailure(
+    "standardError(_:endedBy:), called at \(file):\(line): the program of the exit test ended by \(status), and no byte of its standard error came: it wrote nothing, or nothing of what it wrote came, wanted its words. "
+      + "On macOS an exit test gets no standard error where Swift Testing's pipe for it has a number from 10,240 on. The lowest free descriptor of this process is now \(lowestFree), which may have fallen since the program was started. "
+      + "Run the tests by one-gate test, which bounds how many run at once"
+  )
+}
+
 public func until(
   _ happened: () throws -> Bool, awaiting event: String, file: String = #fileID, line: Int = #line
 ) async throws {

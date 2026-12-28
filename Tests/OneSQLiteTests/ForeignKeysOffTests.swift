@@ -20,11 +20,11 @@ import Testing
         try connection.control("BEGIN IMMEDIATE", during: .beginWrite)
         try connection.stopEnforcingForeignKeys()
       }
-      let said = String(decoding: stopped.standardErrorContent, as: UTF8.self)
+      let said = try standardError(stopped.standardErrorContent, endedBy: stopped.exitStatus)
       #expect(
         said.contains(
           "PRAGMA foreign_keys answers 1 after it was set OFF, wanted 0: stopped here, before its body ran"
-        ), "it says: \(said)")
+        ), "ended by \(stopped.exitStatus), it says: \(said)")
     }
   }
 }

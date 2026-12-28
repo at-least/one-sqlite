@@ -13,6 +13,17 @@ import Testing
       _ = try child.kill()
     }
 
+    /// Of TestSupport's `standardError`, by which the exit tests read what their programs wrote.
+    @Test func anExitTestWithNoStandardErrorSaysHowItsProgramEnded() throws {
+      let failure = #expect(throws: TestSupportFailure.self) {
+        _ = try standardError([], endedBy: ExitStatus.signal(SIGTRAP))
+      }
+      let wanted = "ended by \(ExitStatus.signal(SIGTRAP)), and no byte of its standard error came"
+      #expect(failure?.description.contains(wanted) == true, "\(String(describing: failure))")
+      #expect(
+        try standardError(Array("words".utf8), endedBy: ExitStatus.exitCode(1)) == "words")
+    }
+
     /// The program stays, stopped, in the middle of a line.
     @Test func aLineThatDoesNotComeEndsTheWaitAndKillsTheProgram() async throws {
       try await withScratch { folder in
@@ -73,10 +84,10 @@ import Testing
           _ = try await child.nextLine()
         }
       }
-      let said = String(decoding: stopped.standardErrorContent, as: UTF8.self)
+      let said = try standardError(stopped.standardErrorContent, endedBy: stopped.exitStatus)
       #expect(
         said.contains("Child's nextLine(), called at OneSQLiteAcceptanceTests/ChildTests.swift:"),
-        "\(said)")
+        "ended by \(stopped.exitStatus), it says: \(said)")
     }
 
     /// The one that took another group holds the output open past the kill, and ends once it is told: a kill does not close
@@ -296,11 +307,17 @@ import Testing
         _ = try child.kill()
         _ = try child.toItsEnd(within: patience, awaiting: "the end of sh")
       }
+      // each half says by itself that no standard error came, where the other's did not
       for (stopped, call) in [(killed, "kill()"), (awaited, "toItsEnd(within:awaiting:)")] {
-        let said = String(decoding: stopped.standardErrorContent, as: UTF8.self)
-        #expect(
-          said.contains("Child's \(call), called at OneSQLiteAcceptanceTests/ChildTests.swift:"))
-        #expect(said.contains("found /bin/sh ended by an earlier kill() or toItsEnd"))
+        do {
+          let said = try standardError(stopped.standardErrorContent, endedBy: stopped.exitStatus)
+          #expect(
+            said.contains("Child's \(call), called at OneSQLiteAcceptanceTests/ChildTests.swift:"),
+            "of \(call), ended by \(stopped.exitStatus), it says: \(said)")
+          #expect(
+            said.contains("found /bin/sh ended by an earlier kill() or toItsEnd"),
+            "of \(call), ended by \(stopped.exitStatus), it says: \(said)")
+        } catch { Issue.record(error, "of \(call)") }
       }
     }
 
