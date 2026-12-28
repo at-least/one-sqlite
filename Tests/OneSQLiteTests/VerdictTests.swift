@@ -1,4 +1,5 @@
 import CSQLite
+import TestSupport
 import Testing
 
 @testable import OneSQLite
@@ -59,11 +60,11 @@ import Testing
       let crashed = try await #require(
         processExitsWith: .failure, observing: [\.standardErrorContent]
       ) { _ = ParseRefusal.connectionSetting.noted(after: .transactionControl) }
-      let words = String(decoding: crashed.standardErrorContent, as: UTF8.self)
+      let words = try standardError(crashed.standardErrorContent, endedBy: crashed.exitStatus)
       #expect(
         words.contains(
           "a fault of OneSQLite: one parse of a statement was refused as transactionControl and then as connectionSetting, wanted one kind of refusal"
-        ), "the crash says: \(words)")
+        ), "ended by \(crashed.exitStatus), the crash says: \(words)")
     }
   #endif
 }

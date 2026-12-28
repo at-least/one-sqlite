@@ -638,15 +638,15 @@ import Testing
           try #require(Self.atThePath(path) == there)
         }
       }
-      let line = String(decoding: ended.standardErrorContent, as: UTF8.self)
+      let line = try standardError(ended.standardErrorContent, endedBy: ended.exitStatus)
       #expect(
         line.contains(
           "OneSQLite: a SQLiteDatabase was let go, or closed, after a call on it had met a damaged file. Nothing was copied or deleted."
-        ), "\(line)")
+        ), "ended by \(ended.exitStatus), it says: \(line)")
       #expect(
         line.contains(
           "What was met: SQLite failed (11): nothing was closed, copied or deleted, as a call on this database has met a damaged file"
-        ), "\(line)")
+        ), "ended by \(ended.exitStatus), it says: \(line)")
     }
   #endif
 }

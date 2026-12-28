@@ -1,5 +1,6 @@
 import CSQLite
 import Foundation
+import Synchronization
 
 enum ParseMode {
   case body
@@ -2034,13 +2035,56 @@ struct ReadLimit: Sendable {
     return words.text
   }
 
-  /// Called last on a thread of the package's own. Where nobody reads the standard error any more, a write sends the thread SIGPIPE,
-  /// which would end the process, and with it what it is to keep: so that signal waits here until the thread has ended.
+  #if canImport(Darwin)
+    /// Held from the look at F_GETNOSIGPIPE until the flag is put back. Two databases whose files were lost at once let go at once, each
+    /// on its own thread: without it the first would put the flag back while the write of the second waits on a full pipe, and the
+    /// signal would end the process once the reader goes.
+    // one-owner: outside-the-process: the process has one standard error, whose open file holds the flag, and the thread that writes to it is a connection's own, which stands outside Swift's tasks, ends with the line and can await nothing
+    private static let standardError = Mutex(())
+  #endif
+
+  /// Called last on a thread of the package's own. Where nobody reads the standard error any more, a write raises SIGPIPE, which would
+  /// end the process, and with it what it is to keep.
+  ///
+  /// Linux sends that signal to the thread that wrote, so it waits here, blocked, until the thread has ended. macOS and iOS send it to
+  /// the process, where any other thread takes it, so there the open file is told to raise none (F_SETNOSIGPIPE) while the line is
+  /// written. Where it cannot be told, nothing is written: it is a socket whose reader has gone, or no open file.
+  ///
+  /// The flag is on the open file, which others can share. While the line is written, another thread, or another process, that writes to
+  /// it after its reader went gets EPIPE and no signal: for a moment, or for as long as a full pipe holds up the line. Where the process
+  /// is ended just then, the flag stays on for whoever still has that open file. One that was on before stays on.
+  ///
+  /// No lock of the package's reaches other code that changes the flag of the same open file, be it on another thread of this program or
+  /// in another process, one with this package too. The flag is one bit, which does not say how many want it on, and the system looks at
+  /// it only as a write ends for which there is no reader. So these orders are left:
+  ///
+  /// - Other code takes the flag off between the look at it here and the end of the write here, as code does that sets it round a line of
+  ///   its own. Where nobody reads, the signal ends this process.
+  /// - Other code sets the flag after the look here has found it off, or finds it on as it was set here and counts on that. After the
+  ///   line it is off again: a write of that code that has not ended by then raises the signal where nobody reads, which ends the process
+  ///   that wrote: this one, where it is code of this program. Code that set the flag for good finds it off.
+  /// - This program puts another file on descriptor 2 (`dup2`) meanwhile. What is left of the line is written to that one, whatever its
+  ///   flag. Where the flag was set here, it is taken off that one and stays on for the first.
   private static func tellOnStandardError(_ words: String) {
-    var signals = sigset_t()
-    unsafe sigemptyset(&signals)
-    unsafe sigaddset(&signals, SIGPIPE)
-    unsafe pthread_sigmask(SIG_BLOCK, &signals, nil)
+    #if canImport(Darwin)
+      standardError.withLock { _ in
+        let isOn = fcntl(STDERR_FILENO, F_GETNOSIGPIPE)
+        guard isOn > 0 || isOn == 0 && fcntl(STDERR_FILENO, F_SETNOSIGPIPE, 1) == 0 else { return }
+        writeOnStandardError(words)
+        // refused by a socket whose reader went meanwhile, to which nobody can write any more
+        if isOn == 0 { _ = fcntl(STDERR_FILENO, F_SETNOSIGPIPE, 0) }
+      }
+    #else
+      var signals = sigset_t()
+      unsafe sigemptyset(&signals)
+      unsafe sigaddset(&signals, SIGPIPE)
+      unsafe pthread_sigmask(SIG_BLOCK, &signals, nil)
+      writeOnStandardError(words)
+    #endif
+  }
+
+  /// Only for `tellOnStandardError(_:)`, which keeps SIGPIPE from ending the process.
+  private static func writeOnStandardError(_ words: String) {
     var left = Array("\(words)\n".utf8)[...]
     while !left.isEmpty {
       let written = left.withUnsafeBytes {

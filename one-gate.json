@@ -50,6 +50,11 @@
           "fix": "a test that asks by itself whether it runs as root leaves out what only a refusal shows with no word of it, and passes: write if permissionsBind(orSayNotHeld: \"<what is then not held>\") { … }, or guard … else { return }, of TestSupport; for the name and number of the user who runs the tests write ownUser()"
         },
         {
+          "check": "exit-words",
+          "refuse-lines": { "pattern": "decoding: .*standardErrorContent", "among": ["Tests"], "endings": [".swift"] },
+          "fix": "an exit test whose program's standard error did not come would fail as if the program had said other words, with neither its status nor the reason: write let said = try standardError(ended.standardErrorContent, endedBy: ended.exitStatus), of TestSupport"
+        },
+        {
           "check": "links",
           "refuse-lines": {
             "pattern": "one-sqlite#[a-z0-9_-]+",
@@ -98,8 +103,12 @@
       "steps": [
         {
           "step": "test",
-          "why": "it is stopped long after the limit of one test (testLimitInMinutes of TestSupport), on a machine that is slowed many times over too: a wait that never ends has then said what it waited for and where",
-          "swift-test": { "package": ".", "targets": ["OneSQLiteAcceptanceTests", "OneSQLiteTests"] },
+          "why": "it is stopped long after the limit of one test (testLimitInMinutes of TestSupport), on a machine that is slowed many times over too: a wait that never ends has then said what it waited for and where. Not all of them run at once, as all at once they have more than 10,240 files open at times, and macOS then gives an exit test's program neither its standard error nor a way to report",
+          "swift-test": {
+            "package": ".",
+            "targets": ["OneSQLiteAcceptanceTests", "OneSQLiteTests"],
+            "tests-per-core": 4
+          },
           "stops-after": 900,
           "reads": ["Package.swift", "README.md", "Sources", "Tests"],
           "fix": "when the run was stopped past its bound: a test that waits does so through TestSupport (withHolds, until, waitOffPool, waitFor), bounded by patience, so give such a wait to each test named above as started and not ended"

@@ -161,12 +161,13 @@ import Testing
           }
         }
       }
-      let line = String(decoding: ended.standardErrorContent, as: UTF8.self)
+      let line = try standardError(ended.standardErrorContent, endedBy: ended.exitStatus)
       #expect(
         line.contains(
           "OneSQLite: a SQLiteDatabase was let go, or closed, while a file of it is lost."),
-        "\(line)")
-      #expect(line.contains("test.db-wal` any more"), "\(line)")
+        "ended by \(ended.exitStatus), it says: \(line)")
+      #expect(
+        line.contains("test.db-wal` any more"), "ended by \(ended.exitStatus), it says: \(line)")
     }
 
     /// Of a `SQLiteDatabase` that nobody closed, where the system does not answer. In a process of its own, as the one above.
@@ -187,13 +188,13 @@ import Testing
           try #require(try Self.openFiles(in: folder, of: "-wal") == 1, "the writer has it open")
         }
       }
-      let line = String(decoding: ended.standardErrorContent, as: UTF8.self)
+      let line = try standardError(ended.standardErrorContent, endedBy: ended.exitStatus)
       #expect(
         line.contains("OneSQLite: a SQLiteDatabase was let go, or closed, while a file of it"),
-        "\(line)")
+        "ended by \(ended.exitStatus), it says: \(line)")
       #expect(
         line.contains("Whether a file is lost the system did not say: SQLite failed (1802)"),
-        "\(line)")
+        "ended by \(ended.exitStatus), it says: \(line)")
     }
   #endif
 }
