@@ -13,6 +13,11 @@ static void log_of_errors(void *unused, int code, const char *words) {
   if (watch == 0) return;
   // of the log read_of_the_log tells it, and SQLite makes no error of it for the database's file. Here it is of a temporary file
   if (code == SQLITE_IOERR_SHORT_READ) return;
+  if (code == SQLITE_NOTADB && watch->reads_the_copy_alone) {
+    // twice for one VACUUM INTO: for the ATTACH inside it, and for itself
+    watch->the_copy_is_no_database = 1;
+    return;
+  }
   watch->told(watch->context, code);
 }
 
@@ -53,6 +58,9 @@ static int lock_of_the_file(sqlite3_file *file, int first, int count, int flags)
   csqlite_watch *watch =
       (csqlite_watch *)((char *)file->pMethods - offsetof(csqlite_watch, watched_file));
   int code = watch->methods_of_the_file->xShmLock(file, first, count, flags);
+  if (code == SQLITE_OK && flags == (SQLITE_SHM_LOCK | SQLITE_SHM_SHARED)) {
+    watch->reads_the_copy_alone = 0;
+  }
   if (flags != (SQLITE_SHM_LOCK | SQLITE_SHM_EXCLUSIVE)) return code;
   if (code != SQLITE_OK && code != SQLITE_BUSY) return code;
   int answer = watch->asked(watch->context, lock_of(first, count));

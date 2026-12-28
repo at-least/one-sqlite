@@ -33,6 +33,11 @@ struct NewCopy: ~Copyable {
       Refusal("the file cannot be made", errno: reason)
     }
 
+    /// Between `make(at:)` and SQLite's open of the file.
+    static let writtenIntoBeforeSQLite = Refusal(
+      "something wrote into the file before SQLite did: see that nothing else uses the path, and call again"
+    )
+
     static func taken(_ path: String) -> Refusal {
       Refusal(
         "something is at `\(path)` already, and a copy is never written over a file: give a path where nothing is, nor at it with -journal, -wal or -shm after it"
