@@ -1019,7 +1019,7 @@ extension LossesSeen {
     // the stop time, what passed since the SIGTERM, a copy, the busyTimeout, what is left
     (120, 8, 5, 10, 77), (90, 60, 10, 10, -10), (90, 80, 5, 10, -25), (30, 0, 1, 2, 7),
   ])
-  func theTimeForTheReadsIsWhatTheEndNeedsForNothingElse(
+  func theTimeForTheReadsIsTheTimeLeftLessACopyOneBusyTimeoutAndTwentySeconds(
     _ stopTime: Int, _ passed: Int, _ copy: Int, _ busyTimeout: Int, _ left: Int
   ) {
     let theSignal = ContinuousClock.now
