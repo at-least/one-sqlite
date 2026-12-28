@@ -170,7 +170,7 @@ import Testing
       let there = Self.atThePath(path)
       await #expect(
         throws: SQLiteError.filesAreLost(
-          [SQLiteLostFile(path: path, loss: .emptied)], log: path + "-wal")
+          [SQLiteLostFile(.database, path: path, loss: .emptied)], log: path + "-wal")
       ) { try await emptying.value }
       #expect(Self.atThePath(path) == there)
       await db.closeGivingUpLostFiles()
@@ -201,10 +201,10 @@ import Testing
       switch lost {
       case .theFileIsEmptied:
         try #require(unsafe truncate(path, 0) == 0)
-        found = SQLiteLostFile(path: path, loss: .emptied)
+        found = SQLiteLostFile(.database, path: path, loss: .emptied)
       case .theLogIsDeleted:
         try FileManager.default.removeItem(atPath: path + "-wal")
-        found = SQLiteLostFile(path: path + "-wal", loss: .missing)
+        found = SQLiteLostFile(.log, path: path + "-wal", loss: .missing)
       }
       await #expect(throws: SQLiteError.filesAreLost([found], log: path + "-wal")) {
         try await emptying.value

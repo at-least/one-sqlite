@@ -663,9 +663,9 @@ import OneSQLite
 /// it of each one, as a later answer may not show it any more.
 func aCopyCanLackRows(after lost: [SQLiteLostFile]) -> Bool {
   if lost.isEmpty { return false }
-  let log = lost.first { $0.path.hasSuffix("-wal") }
-  let index = lost.first { $0.path.hasSuffix("-shm") }
-  let file = lost.first { !$0.path.hasSuffix("-wal") && !$0.path.hasSuffix("-shm") }
+  let log = lost.first { $0.kind == .log }
+  let index = lost.first { $0.kind == .sharedMemory }
+  let file = lost.first { $0.kind == .database }
   // not named: it is at its path, where a program that opens it without its log or by another -shm file can write over its rows.
   // Replaced: a program that looked at the other one can have marked the log as written into the file, which was that one
   if file?.loss != .missing { return true }

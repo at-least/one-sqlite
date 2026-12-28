@@ -103,7 +103,7 @@ import Testing
         try await written.value
         #expect(
           try await met.value
-            == .stillOpen(lostFiles: [SQLiteLostFile(path: path + "-wal", loss: .missing)]))
+            == .stillOpen(lostFiles: [SQLiteLostFile(.log, path: path + "-wal", loss: .missing)]))
         #expect(try await rowCountOfT(in: db) == 3)
         await db.closeGivingUpLostFiles()
       }
@@ -119,7 +119,9 @@ import Testing
       async let firstWithALoss = db.close()
       async let secondWithALoss = db.close()
       async let thirdWithALoss = db.close()
-      let stillOpen = SQLiteClose.stillOpen(lostFiles: [SQLiteLostFile(path: log, loss: .missing)])
+      let stillOpen = SQLiteClose.stillOpen(lostFiles: [
+        SQLiteLostFile(.log, path: log, loss: .missing)
+      ])
       let withALoss = await [firstWithALoss, secondWithALoss, thirdWithALoss]
       #expect(withALoss == [stillOpen, stillOpen, stillOpen])
       try FileManager.default.moveItem(atPath: log + ".away", toPath: log)

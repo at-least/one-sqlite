@@ -382,7 +382,7 @@ import Testing
         ).description)
     }
     said.append(SQLiteError.filesAreLost([], log: "/app.db-wal").description)
-    said.append(SQLiteLostFile(path: "/app.db", loss: .missing).description)
+    said.append(SQLiteLostFile(.database, path: "/app.db", loss: .missing).description)
     // on the standard error, and no error: LetGoWithLostFilesTests has these
     said.append(
       Connection.wordsOfADatabaseLetGo(
@@ -418,7 +418,8 @@ import Testing
   func aLostFileSaysWhatIsNotToBeDoneAndHasTheLinkWithinTheFirst900Bytes(
     _ loss: SQLiteLostFile.Loss
   ) throws {
-    let file = SQLiteLostFile(path: String(repeating: "p", count: Self.lengthOfThePath), loss: loss)
+    let file = SQLiteLostFile(
+      .database, path: String(repeating: "p", count: Self.lengthOfThePath), loss: loss)
     let words = file.description
     let address = try #require(words.firstRange(of: file.addressOfTheSteps))
     let head = words[..<address.upperBound]

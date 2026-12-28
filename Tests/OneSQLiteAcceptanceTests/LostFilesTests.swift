@@ -87,7 +87,7 @@ import Testing
           for: ended,
           awaiting: "the end of a write that asks tx.lostFiles() while four reads are held")
         let refused = await #expect(throws: FilesAreLost.self) { try await write.value }
-        #expect(refused?.files == [SQLiteLostFile(path: path + "-wal", loss: .missing)])
+        #expect(refused?.files == [SQLiteLostFile(.log, path: path + "-wal", loss: .missing)])
         try await reads.end()
         #expect(try await rowCountOfT(in: db) == 1)
         await db.closeGivingUpLostFiles()
@@ -114,7 +114,7 @@ import Testing
       try await other.closeWithEveryFileThere()
       #expect(try await db.lostFiles() == [], "after another connection wrote and closed")
       try FileManager.default.moveItem(atPath: path, toPath: path + ".moved")
-      #expect(try await db.lostFiles() == [SQLiteLostFile(path: path, loss: .missing)])
+      #expect(try await db.lostFiles() == [SQLiteLostFile(.database, path: path, loss: .missing)])
       try FileManager.default.moveItem(atPath: path + ".moved", toPath: path)
       #expect(try await db.lostFiles() == [], "after the file was moved and put back")
       try await db.closeWithEveryFileThere()
@@ -147,7 +147,7 @@ import Testing
         let (db, path) = try await database(folder)
         let write = try await holds.write(of: db)
         try FileManager.default.removeItem(atPath: path)
-        #expect(try await db.lostFiles() == [SQLiteLostFile(path: path, loss: .missing)])
+        #expect(try await db.lostFiles() == [SQLiteLostFile(.database, path: path, loss: .missing)])
         try await write.end()
         await db.closeGivingUpLostFiles()
       }
@@ -163,8 +163,62 @@ import Testing
       let linked = try SQLiteDatabase(path: link, file: .mustExist)
       #expect(try await linked.lostFiles() == [])
       try FileManager.default.removeItem(atPath: path)
-      #expect(try await linked.lostFiles() == [SQLiteLostFile(path: path, loss: .missing)])
+      #expect(
+        try await linked.lostFiles() == [SQLiteLostFile(.database, path: path, loss: .missing)])
       await linked.closeGivingUpLostFiles()
+    }
+  }
+
+  /// The path that the program gave is another text than the one it is told then, so its test compares the kind and the loss.
+  @Test(arguments: SQLiteLostFile.Kind.allCases)
+  func theKindOfALostFileIsAsWantedAlsoWhereAFolderOnTheWayIsALink(_ kind: SQLiteLostFile.Kind)
+    async throws
+  {
+    try await withScratch { folder in
+      let files = FileManager.default
+      let home = folder.appending(path: "home")
+      try files.createDirectory(at: home, withIntermediateDirectories: false)
+      let link = folder.appending(path: "current")
+      try files.createSymbolicLink(atPath: link.path, withDestinationPath: "home")
+      let (db, path) = try await database(home)
+      try await db.closeWithEveryFileThere()
+      let given = link.path + "/test.db"
+      let linked = try SQLiteDatabase(path: given, file: .mustExist)
+      let end =
+        switch kind {
+        case .database: ""
+        case .log: "-wal"
+        case .sharedMemory: "-shm"
+        }
+      try files.removeItem(atPath: given + end)
+      let lost = try await linked.lostFiles()
+      #expect(lost.map(\.kind) == [kind])
+      #expect(lost.map(\.loss) == [.missing])
+      #expect(lost.map(\.path) == [path + end], "the link in `\(given)` is followed")
+      await linked.closeGivingUpLostFiles()
+    }
+  }
+
+  /// By the end of a path a program would take the database's own file here for a log.
+  @Test func aDatabaseWhoseOwnNameEndsAsALogDoesIsToldAsTheDatabase() async throws {
+    try await withScratch { folder in
+      let path = folder.appending(path: "test-wal").path
+      let db = try SQLiteDatabase(path: path, file: .mustBeNew)
+      try await db.write { tx in try tx.execute("CREATE TABLE \"t\" (\"x\" INTEGER) STRICT") }
+      try FileManager.default.removeItem(atPath: path)
+      #expect(try await db.lostFiles().map(\.kind) == [.database])
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  /// SQLite takes a file of one byte for an empty one, and one of two bytes for none.
+  @Test(arguments: [(0, true), (1, true), (2, false)])
+  func aFileOfOneByteIsToldAsEmptied(_ bytes: Int, _ isToldSo: Bool) async throws {
+    try await withScratch { folder in
+      let (db, path) = try await database(folder)
+      try #require(unsafe truncate(path, off_t(bytes)) == 0)
+      #expect(try await db.lostFiles().map(\.loss) == (isToldSo ? [.emptied] : []))
+      await db.closeGivingUpLostFiles()
     }
   }
 
@@ -236,11 +290,11 @@ import Testing
   @Test(arguments: [
     (SQLiteLostFile.Loss.missing, "nothing is at `/p` any more"),
     (.replaced, "another file is at `/p`"),
-    (.emptied, "the file at `/p` was emptied"),
+    (.emptied, "the file at `/p` was emptied (it has one byte at the most)"),
   ])
   func aLostFileSaysWhatWasMetAndWhatComesOfIt(_ loss: SQLiteLostFile.Loss, _ met: String) {
     #expect(
-      SQLiteLostFile(path: "/p", loss: loss).description
+      SQLiteLostFile(.database, path: "/p", loss: loss).description
         == "\(met), which this program has open as a part of its database. It may be the last to have the rows, as long as it runs: while it does, do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database in their order. What it writes can be gone, with its end or before"
     )
   }
@@ -271,7 +325,11 @@ import Testing
         defer { unsafe chmod(home.path, 0o700) }
 
         #expect(try await shell("\(search) || true", in: folder) == "")
-        let lost = ["", "-wal", "-shm"].map { SQLiteLostFile(path: path + $0, loss: .missing) }
+        let lost = [
+          SQLiteLostFile(.database, path: path, loss: .missing),
+          SQLiteLostFile(.log, path: path + "-wal", loss: .missing),
+          SQLiteLostFile(.sharedMemory, path: path + "-shm", loss: .missing),
+        ]
         #expect(try await db.lostFiles() == lost)
         try await db.write { tx in
           #expect(try tx.lostFiles() == lost)

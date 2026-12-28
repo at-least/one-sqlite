@@ -64,7 +64,7 @@ import Testing
       try FileManager.default.moveItem(atPath: path, toPath: path + ".moved")
       try #require(unsafe truncate(path + ".moved", 0) == 0)
       try await Self.write("later", into: db)
-      #expect(try await db.lostFiles() == [SQLiteLostFile(path: path, loss: .missing)])
+      #expect(try await db.lostFiles() == [SQLiteLostFile(.database, path: path, loss: .missing)])
       #expect(try Self.size(path + ".moved") == 0)
       await db.closeGivingUpLostFiles()
     }
@@ -83,7 +83,7 @@ import Testing
       try #require(unsafe truncate(path, 0) == 0)
       let before = try Data(contentsOf: URL(filePath: path + "-wal"))
       #expect(try await db.vacuum() == false)
-      #expect(try await db.lostFiles() == [SQLiteLostFile(path: path, loss: .emptied)])
+      #expect(try await db.lostFiles() == [SQLiteLostFile(.database, path: path, loss: .emptied)])
       let after = try Data(contentsOf: URL(filePath: path + "-wal"))
       #expect(after.count > before.count)
       #expect(after.prefix(before.count) == before)
@@ -156,7 +156,7 @@ import Testing
       try await withScratch { folder in
         let (db, path) = try await Self.databaseWhoseLongLogWasCopied(folder)
         func log() throws -> Data { try Data(contentsOf: URL(filePath: path + "-wal")) }
-        let emptied = SQLiteLostFile(path: path, loss: .emptied)
+        let emptied = SQLiteLostFile(.database, path: path, loss: .emptied)
         try #require(unsafe truncate(path, 0) == 0)
         for word in ["first", "second", "third"] {
           let before = try log()

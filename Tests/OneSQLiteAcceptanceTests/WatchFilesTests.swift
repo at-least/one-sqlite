@@ -9,9 +9,9 @@ import Testing
 /// it of each one, as a later answer may not show it any more.
 func aCopyCanLackRows(after lost: [SQLiteLostFile]) -> Bool {
   if lost.isEmpty { return false }
-  let log = lost.first { $0.path.hasSuffix("-wal") }
-  let index = lost.first { $0.path.hasSuffix("-shm") }
-  let file = lost.first { !$0.path.hasSuffix("-wal") && !$0.path.hasSuffix("-shm") }
+  let log = lost.first { $0.kind == .log }
+  let index = lost.first { $0.kind == .sharedMemory }
+  let file = lost.first { $0.kind == .database }
   // not named: it is at its path, where a program that opens it without its log or by another -shm file can write over its rows.
   // Replaced: a program that looked at the other one can have marked the log as written into the file, which was that one
   if file?.loss != .missing { return true }
@@ -993,12 +993,15 @@ extension LossesSeen {
       [nil, nil, nil], [.missing, nil, nil], [.missing, .missing, nil],
       [.missing, .missing, .missing],
     ]
+    let ends: [(kind: SQLiteLostFile.Kind, end: String)] = [
+      (.database, ""), (.log, "-wal"), (.sharedMemory, "-shm"),
+    ]
     for file in [nil, .missing, .replaced, .emptied] as [SQLiteLostFile.Loss?] {
       for log in [nil, .missing, .replaced] as [SQLiteLostFile.Loss?] {
         for index in [nil, .missing, .replaced] as [SQLiteLostFile.Loss?] {
           let losses = [file, log, index]
-          let lost = zip(["", "-wal", "-shm"], losses).compactMap { end, loss in
-            loss.map { SQLiteLostFile(path: "/data/test.db" + end, loss: $0) }
+          let lost = zip(ends, losses).compactMap { file, loss in
+            loss.map { SQLiteLostFile(file.kind, path: "/data/test.db" + file.end, loss: $0) }
           }
           #expect(
             aCopyCanLackRows(after: lost) == !wholeAfter.contains(losses), "\(lost)")

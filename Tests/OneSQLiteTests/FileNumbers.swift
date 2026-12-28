@@ -47,6 +47,19 @@ enum FileNumbers {
     return try await body()
   }
 
+  private static let acts = Mutex<[String: @Sendable () -> Void]>([:])
+
+  /// While `body` runs, `act` is done once, as soon as the system has answered the first `lstat` of `path`, and before the asker has the
+  /// answer: what another program can do between two looks at one path.
+  static func doing<T>(
+    _ act: @escaping @Sendable () -> Void, afterTheFirstLookAt path: String,
+    while body: () async throws -> T
+  ) async rethrows -> T {
+    acts.withLock { $0[path] = act }
+    defer { acts.withLock { _ = $0.removeValue(forKey: path) } }
+    return try await body()
+  }
+
   private static func number(aFileOnAnotherDisk found: inout stat) {
     guard found.st_mode & 0o777 == mark else { return }
     let its = Numbers(found)
@@ -112,6 +125,15 @@ enum FileNumbers {
     if answer == 0 {
       unsafe number(aFileOnAnotherDisk: &found.pointee)
       unsafe number(anEmptyFile: &found.pointee)
+    }
+    let act = acts.withLock { acts in
+      acts.isEmpty ? nil : unsafe acts.removeValue(forKey: String(cString: path))
+    }
+    if let act {
+      // the act's own calls set it anew
+      let failure = errno
+      act()
+      errno = failure
     }
     return answer
   }

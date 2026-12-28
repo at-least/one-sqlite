@@ -47,9 +47,9 @@ import Testing
         let own = try realPath(URL(filePath: path))
         #expect(
           try await db.lostFiles() == [
-            SQLiteLostFile(path: own, loss: .replaced),
-            SQLiteLostFile(path: own + "-wal", loss: .replaced),
-            SQLiteLostFile(path: own + "-shm", loss: .missing),
+            SQLiteLostFile(.database, path: own, loss: .replaced),
+            SQLiteLostFile(.log, path: own + "-wal", loss: .replaced),
+            SQLiteLostFile(.sharedMemory, path: own + "-shm", loss: .missing),
           ])
         await db.closeGivingUpLostFiles()
       }

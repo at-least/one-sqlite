@@ -17,15 +17,26 @@ struct FileIdentity: Hashable, Sendable {
   /// target, so the file at its end is lost here though it is the same one. A link to a folder on the way is followed: all three
   /// files are behind it. No file is opened: the close would drop SQLite's locks on it.
   init?(at path: [CChar]) {
-    var found = stat()
-    guard unsafe lstat(path, &found) == 0, found.st_mode & S_IFMT != S_IFLNK else { return nil }
-    self.init(found)
+    guard let file = Look(at: path).file else { return nil }
+    self = file
   }
 
-  /// How the file that was at `path` is lost there: anything else that stands there replaced it, a link to nowhere too.
-  static func loss(at path: [CChar]) -> SQLiteLostFile.Loss {
-    var found = stat()
-    return unsafe lstat(path, &found) == 0 ? .replaced : .missing
+  /// What one question to the system found at a path. Whether a file is still there and how it is lost are both told by it: by a question for
+  /// each, a file that is put back between the two would be told as replaced by itself.
+  struct Look {
+    /// As `FileIdentity.init(at:)` gives it.
+    let file: FileIdentity?
+    /// How a file that was at the path is lost there, where `file` is not that one: anything else that stands there replaced it, a link to
+    /// nowhere too.
+    let lossOfAnother: SQLiteLostFile.Loss
+
+    init(at path: [CChar]) {
+      var found = stat()
+      let isSomethingThere = unsafe lstat(path, &found) == 0
+      file =
+        isSomethingThere && found.st_mode & S_IFMT != S_IFLNK ? FileIdentity(found) : nil
+      lossOfAnother = isSomethingThere ? .replaced : .missing
+    }
   }
 
   /// Whether the volume at `path` gives a file another number with its first byte than it had with none: a FAT or exFAT one on an

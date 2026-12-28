@@ -34,53 +34,55 @@ enum FateOfTheFiles: String, CaseIterable, CustomTestStringConvertible {
     switch self {
     case .fileDeleted:
       try files.removeItem(atPath: path)
-      return [SQLiteLostFile(path: path, loss: .missing)]
+      return [SQLiteLostFile(.database, path: path, loss: .missing)]
     case .logDeleted:
       try files.removeItem(atPath: log)
-      return [SQLiteLostFile(path: log, loss: .missing)]
+      return [SQLiteLostFile(.log, path: log, loss: .missing)]
     case .allDeleted:
       for end in ["", "-wal", "-shm"] { try files.removeItem(atPath: path + end) }
       return [
-        SQLiteLostFile(path: path, loss: .missing), SQLiteLostFile(path: log, loss: .missing),
-        SQLiteLostFile(path: path + "-shm", loss: .missing),
+        SQLiteLostFile(.database, path: path, loss: .missing),
+        SQLiteLostFile(.log, path: log, loss: .missing),
+        SQLiteLostFile(.sharedMemory, path: path + "-shm", loss: .missing),
       ]
     case .sharedMemoryDeleted:
       try files.removeItem(atPath: path + "-shm")
-      return [SQLiteLostFile(path: path + "-shm", loss: .missing)]
+      return [SQLiteLostFile(.sharedMemory, path: path + "-shm", loss: .missing)]
     case .sharedMemoryReplaced:
       try replace(path + "-shm")
-      return [SQLiteLostFile(path: path + "-shm", loss: .replaced)]
+      return [SQLiteLostFile(.sharedMemory, path: path + "-shm", loss: .replaced)]
     case .renamed:
       try files.moveItem(atPath: path, toPath: path + ".renamed")
-      return [SQLiteLostFile(path: path, loss: .missing)]
+      return [SQLiteLostFile(.database, path: path, loss: .missing)]
     case .fileReplaced:
       try replace(path)
-      return [SQLiteLostFile(path: path, loss: .replaced)]
+      return [SQLiteLostFile(.database, path: path, loss: .replaced)]
     case .logReplaced:
       try replace(log)
-      return [SQLiteLostFile(path: log, loss: .replaced)]
+      return [SQLiteLostFile(.log, path: log, loss: .replaced)]
     case .emptied:
       try #require(unsafe truncate(path, 0) == 0)
-      return [SQLiteLostFile(path: path, loss: .emptied)]
+      return [SQLiteLostFile(.database, path: path, loss: .emptied)]
     case .emptiedAndTheLogDeleted:
       try #require(unsafe truncate(path, 0) == 0)
       try files.removeItem(atPath: log)
       return [
-        SQLiteLostFile(path: path, loss: .emptied), SQLiteLostFile(path: log, loss: .missing),
+        SQLiteLostFile(.database, path: path, loss: .emptied),
+        SQLiteLostFile(.log, path: log, loss: .missing),
       ]
     case .fileBehindALink:
       try putBehindALink(path)
-      return [SQLiteLostFile(path: path, loss: .replaced)]
+      return [SQLiteLostFile(.database, path: path, loss: .replaced)]
     case .logBehindALink:
       try putBehindALink(log)
-      return [SQLiteLostFile(path: log, loss: .replaced)]
+      return [SQLiteLostFile(.log, path: log, loss: .replaced)]
     case .sharedMemoryBehindALink:
       try putBehindALink(path + "-shm")
-      return [SQLiteLostFile(path: path + "-shm", loss: .replaced)]
+      return [SQLiteLostFile(.sharedMemory, path: path + "-shm", loss: .replaced)]
     case .linkToNothing:
       try files.removeItem(atPath: path)
       try files.createSymbolicLink(atPath: path, withDestinationPath: path + ".nowhere")
-      return [SQLiteLostFile(path: path, loss: .replaced)]
+      return [SQLiteLostFile(.database, path: path, loss: .replaced)]
     }
   }
 }

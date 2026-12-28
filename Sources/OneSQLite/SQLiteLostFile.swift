@@ -1,5 +1,15 @@
 /// A file of a database that is open here, where the path no longer leads to it or it was emptied: see `db.lostFiles()`.
 public struct SQLiteLostFile: Hashable, Sendable, CustomStringConvertible {
+  /// Which of the three files of a database it is.
+  public enum Kind: Hashable, Sendable, CaseIterable {
+    /// The database's own file, whatever its name ends in.
+    case database
+    /// The write-ahead log, which has the last writes until they are copied into the database's file.
+    case log
+    /// The `-shm` file, by which the programs that have the database open share what is in the log. It holds no row.
+    case sharedMemory
+  }
+
   public enum Loss: Hashable, Sendable {
     /// The file was deleted or moved, and nothing is at the path, or its folder is one that this process may not search.
     case missing
@@ -7,18 +17,24 @@ public struct SQLiteLostFile: Hashable, Sendable, CustomStringConvertible {
     /// By such a link another program opens the file with a log and a `-shm` file beside the link's target, and the two programs
     /// write over each other's commits.
     case replaced
-    /// The file is at the path, and holds nothing. Of the database's file alone: a log of no bytes is one that was emptied
-    /// into the file, as `emptyWriteAheadLog()` leaves it, and a `-shm` file is not looked at for its size.
+    /// The file is at the path and holds nothing, or one byte alone, which SQLite takes for nothing. Of the
+    /// database's file alone: a log of no bytes is one that was emptied into the file, as `emptyWriteAheadLog()` leaves it, and a
+    /// `-shm` file is not looked at for its size.
     case emptied
   }
 
-  /// The whole path as SQLite opened it, each link in the caller's path followed: that of the database's file, of its log,
-  /// which ends in `-wal`, or of its `-shm` file. Where it is not UTF-8 it cannot name the file, as a String cannot.
+  public let kind: Kind
+  /// The whole path as SQLite opened it, each link in the caller's path followed: that of the database's file, or that with `-wal` or `-shm`
+  /// after it. Where it is not UTF-8 it cannot name the file, as a String cannot.
+  ///
+  /// So it is another text than the path that the program gave wherever a folder on the way is a link, as macOS's folder for temporary files
+  /// is: `/var` there is a link to `/private/var`. A test of a program compares `kind` and `loss`, and not the path.
   public let path: String
   public let loss: Loss
 
   /// For a test of the program that acts on one: `db.lostFiles()` makes those that are true.
-  public init(path: String, loss: Loss) {
+  public init(_ kind: Kind, path: String, loss: Loss) {
+    self.kind = kind
     self.path = path
     self.loss = loss
   }
@@ -42,7 +58,7 @@ public struct SQLiteLostFile: Hashable, Sendable, CustomStringConvertible {
     switch loss {
     case .missing: "nothing is at `\(path)` any more"
     case .replaced: "another file is at `\(path)`"
-    case .emptied: "the file at `\(path)` was emptied"
+    case .emptied: "the file at `\(path)` was emptied (it has one byte at the most)"
     }
   }
 }

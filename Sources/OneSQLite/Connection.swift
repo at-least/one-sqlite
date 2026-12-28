@@ -1106,12 +1106,15 @@ struct ReadLimit: Sendable {
   /// Where this connection has a log open that is gone from its path, or another is there. One that has none open lost none, as
   /// before its first read of a database, or of a file that is not in WAL.
   var hasLostItsLog: Bool {
-    unsafe logThatIsOpen != nil && !isItsLog(at: pathOfItsLog)
+    guard unsafe logThatIsOpen != nil else { return false }
+    let path = pathOfItsLog
+    return !isItsLog(at: path, found: FileIdentity.Look(at: path))
   }
 
-  /// Whether the file at `path` is the log that this connection has open. Every comparison of a log with what is at its path is this one.
-  private func isItsLog(at path: [CChar]) -> Bool {
-    guard let itsLog, let found = FileIdentity(at: path) else { return false }
+  /// Whether the file that `look` found at `path` is the log that this connection has open. Every comparison of a log with what is at its path is
+  /// this one.
+  private func isItsLog(at path: [CChar], found look: FileIdentity.Look) -> Bool {
+    guard let itsLog, let found = look.file else { return false }
     return found == itsLog || holdsItsLogByAnotherNumber(path)
   }
 
@@ -1171,30 +1174,40 @@ struct ReadLimit: Sendable {
     }
   }
 
-  /// Asks the system alone, and takes no lock.
+  /// Asks the system alone, and takes no lock. One question for each path: `FileIdentity.Look` says why.
   func lostFiles() throws(SQLiteError) -> [SQLiteLostFile] {
     try refuseTheLookWhereATestHasIt()
     var lost: [SQLiteLostFile] = []
-    let its = itsFile
-    if !its.isStillThere {
-      lost.append(
-        SQLiteLostFile(
-          path: FileLayer.text(of: its.path),
-          loss: FileIdentity.loss(at: its.path)))
-    } else if try isItsFileEmptied {
-      lost.append(SQLiteLostFile(path: FileLayer.text(of: its.path), loss: .emptied))
+    func note(_ kind: SQLiteLostFile.Kind, at path: [CChar], _ loss: SQLiteLostFile.Loss) {
+      lost.append(SQLiteLostFile(kind, path: FileLayer.text(of: path), loss: loss))
     }
-    let sharedMemory = FileIdentity(at: pathOfItsSharedMemory)
-    for (path, isIts) in [
-      (pathOfItsLog, isItsLog(at: pathOfItsLog)),
-      (pathOfItsSharedMemory, sharedMemory != nil && sharedMemory == itsSharedMemory),
-    ] where !isIts {
-      lost.append(
-        SQLiteLostFile(
-          path: FileLayer.text(of: path),
-          loss: FileIdentity.loss(at: path)))
+    let file = pathOfItsFile
+    if let loss = lossOfItsFile(at: file) {
+      note(.database, at: file, loss)
+    } else if try isItsFileEmptied {
+      note(.database, at: file, .emptied)
+    }
+    let log = pathOfItsLog
+    let atTheLog = FileIdentity.Look(at: log)
+    if !isItsLog(at: log, found: atTheLog) { note(.log, at: log, atTheLog.lossOfAnother) }
+    let sharedMemory = pathOfItsSharedMemory
+    let atTheSharedMemory = FileIdentity.Look(at: sharedMemory)
+    if atTheSharedMemory.file == nil || atTheSharedMemory.file != itsSharedMemory {
+      note(.sharedMemory, at: sharedMemory, atTheSharedMemory.lossOfAnother)
     }
     return lost
+  }
+
+  /// Nil where the file is at its path. SQLite is asked for its number only where the one of the open is not known, as in `itsFile`.
+  private func lossOfItsFile(at path: [CChar]) -> SQLiteLostFile.Loss? {
+    let found = FileIdentity.Look(at: path)
+    let isIts =
+      if let itsFileOnceOpened {
+        found.file == itsFileOnceOpened
+      } else {
+        found.file != nil && !hasItsFileMoved
+      }
+    return isIts ? nil : found.lossOfAnother
   }
 
   /// Of the file that is open here, also where it is at its path no more. A database that was opened has bytes in its file.

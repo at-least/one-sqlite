@@ -259,7 +259,7 @@ import Testing
         await #expect(throws: refusal) { try await db.lostFiles() }
         await #expect(throws: refusal) { try await db.write { tx in try tx.lostFiles() } }
       }
-      #expect(try await db.lostFiles() == [SQLiteLostFile(path: path, loss: .missing)])
+      #expect(try await db.lostFiles() == [SQLiteLostFile(.database, path: path, loss: .missing)])
       await db.closeGivingUpLostFiles()
     }
   }
