@@ -5,72 +5,61 @@ import Synchronization
 import TestSupport
 import Testing
 
-/// Whether a copy can lack rows for good, with no error, once `db.lostFiles()` or `tx.lostFiles()` gave this answer. `LossesSeen` asks
-/// it of each one, as a later answer may not show it any more.
-func aCopyCanLackRows(after lost: [SQLiteLostFile]) -> Bool {
-  if lost.isEmpty { return false }
-  let log = lost.first { $0.kind == .log }
-  let index = lost.first { $0.kind == .sharedMemory }
-  let file = lost.first { $0.kind == .database }
-  // not named: it is at its path, where a program that opens it without its log or by another -shm file can write over its rows.
-  // Replaced: a program that looked at the other one can have marked the log as written into the file, which was that one
-  if file?.loss != .missing { return true }
-  // a program made these as it opened the path, and there was a file then
-  if log?.loss == .replaced || index?.loss == .replaced { return true }
-  // by another -shm file a program can have written over rows in the log, while there was a file
-  return index != nil && log == nil
+/// The first line by which a check of the program's own said that the file is damaged, and nothing else: `db.damageMet` does not
+/// know it, as a line is an answer and no failure. What a call met of damage is in `db.damageMet`, and each loss in
+/// `db.lossMet`. Made as the database is opened, and given to `saveIfAFileIsLost` and to `end`.
+actor DamageThatACheckFound {
+  private(set) var line: String?
+  func note(_ line: String) { if self.line == nil { self.line = line } }
 }
 
-/// What a program remembers of the losses that befell the files of one database. Made as the database is opened, and given to
-/// `saveIfAFileIsLost` and to `end`. The program notes here itself what they cannot ask later, before the task that was given it ends:
-/// the files that a call gave, as a later answer can name none, and a line of a check of its own that says that the file is damaged.
-/// Once `saveIfAFileIsLost` has returned true the program calls `look(at:)` itself, each second, for as long as it runs.
-actor LossesSeen {
-  /// Each once, in the order in which they first came, so never more than the ways in which the three files can be lost, and one more
-  /// for the empty one, which says that no file was lost any more once one had been.
-  private var answers: [[SQLiteLostFile]] = []
-  /// The words of the first.
-  private var damage: String?
+/// What a person was shown of the losses of one database, each under a number, and the way by which they say of one that nothing
+/// was lost. Made as the database is opened.
+actor LossesShown {
+  private let tellAPerson: @Sendable (String) async -> Void
+  private var count = 0
+  /// By their numbers, since the last one that was forgotten.
+  private var shown: [Int: SQLiteLossMet] = [:]
 
-  var isNone: Bool { answers.isEmpty && damage == nil }
-  var canACopyLackRows: Bool {
-    // no file any more: the one at the path is the program's own, and can have what another program wrote while it was elsewhere
-    damage != nil || answers.contains { $0.isEmpty || aCopyCanLackRows(after: $0) }
+  init(tellAPerson: @escaping @Sendable (String) async -> Void) { self.tellAPerson = tellAPerson }
+
+  /// Called once `saveIfAFileIsLost` has returned true, and after each look from then on: tells a person where `db.lossMet` has
+  /// more than they were shown.
+  func tellOfMore(in db: SQLiteDatabase) async {
+    guard let met = db.lossMet, met != shown[count] else { return }
+    count += 1
+    shown[count] = met
+    await tellAPerson("Loss \(count): \(met)")
   }
-  var words: String {
-    let seen = answers.map {
-      $0.isEmpty
-        ? "then no file was lost any more, as one was back at its path or had bytes again" : "\($0)"
+
+  /// Called only as a person gives the number of a loss and says that nothing was lost, and never by the program itself. Once it
+  /// has returned true the program calls `saveIfAFileIsLost` again each second, and works again once that has returned false.
+  func forgetOnAPersonsWord(_ number: Int, in db: SQLiteDatabase) async -> Bool {
+    guard let judged = shown[number] else {
+      await tellAPerson(
+        "Nothing was forgotten: no loss \(number) is remembered. Give the number of the last message that begins with Loss.")
+      return false
     }
-    return ([damage].compactMap { $0 } + seen).joined(separator: ", and ")
-  }
-
-  func note(_ lost: [SQLiteLostFile]) {
-    if !lost.isEmpty, !answers.contains(lost) { answers.append(lost) }
-  }
-  /// What `db.close()` and `db.emptyWriteAheadLog()` give: each answer that is not there yet, the empty one too.
-  func note(_ met: SQLiteLossMet) {
-    for answer in met.answers where !answers.contains(answer) { answers.append(answer) }
-  }
-  func noteDamage(_ words: String) { if damage == nil { damage = words } }
-
-  /// Notes which files are lost by now, and gives them, and notes whether a call has met a damaged file, also where the first throws.
-  func look(at db: SQLiteDatabase) async throws -> [SQLiteLostFile] {
-    defer { if let error = db.damageMet { noteDamage("\(error)") } }
-    // before the question: a loss that a write notes while this one is asked is no file that came back
-    let wasOneLost = !answers.isEmpty
-    let lost = try await db.lostFiles()
-    if lost.isEmpty, wasOneLost, !answers.contains([]) { answers.append([]) }
-    note(lost)
-    return lost
-  }
-}
-
-extension LossesSeen {
-  /// Returns once the look has begun its question, as an immediate task on the caller's own actor runs up to its first wait.
-  @available(macOS 26, *)
-  fileprivate func beginALook(at db: SQLiteDatabase) -> Task<[SQLiteLostFile], any Error> {
-    Task.immediate { try await self.look(at: db) }
+    do {
+      switch try await db.forgetLossMetOnAPersonsWord(judged) {
+      case .forgotten:
+        shown = [:]
+        await tellAPerson("Loss \(number) is forgotten on your word, and the work begins again.")
+        return true
+      case .notForgotten(let lost):
+        await tellAPerson(
+          "Nothing was forgotten, and the work does not begin: files are lost now, \(lost). Take the steps again from the first.")
+      case .lossFoundMeanwhile:
+        await tellOfMore(in: db)
+        await tellAPerson(
+          "Nothing was forgotten, and the work does not begin: a look has found a loss that you had not judged. Take the steps again from the first, for loss \(count)."
+        )
+      }
+    } catch {
+      await tellAPerson(
+        "Nothing was forgotten, and the work does not begin: which files are lost now could not be asked. Say it again once that is mended: \(error)")
+    }
+    return false
   }
 }
 
@@ -110,12 +99,12 @@ extension LossesSeen {
     /// Called until it returns true, each time a second after the last call has returned, and never twice at once. A file is lost
     /// or damaged then, the work has stopped, and a person was told, with a copy written where that costs no row.
     func saveIfAFileIsLost(
-      from db: SQLiteDatabase, remembering seen: LossesSeen, into folder: String
+      from db: SQLiteDatabase, remembering check: DamageThatACheckFound, into folder: String
     ) async throws -> Bool {
       // no look where damage or a loss is known, as a look waits for a reader, and the work goes on meanwhile
-      if db.damageMet == nil, await seen.isNone {
-        _ = try await seen.look(at: db)
-        if await seen.isNone { return false }
+      if db.damageMet == nil, db.lossMet == nil, await check.line == nil {
+        _ = try await db.lostFiles()
+        if db.damageMet == nil, db.lossMet == nil { return false }
       }
       // the program's own: it takes no more work, also no reads, and this returns when none is under way
       await stopWork()
@@ -123,20 +112,21 @@ extension LossesSeen {
         "take the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database"
       // asked after that wait, as what was under way can have met damage or a loss, and the files can have changed meanwhile
       var why: String?
-      do {
-        _ = try await seen.look(at: db)
-        // a copy lets go of rows in the memory first, and can lack them then, with no error
-        if await seen.canACopyLackRows {
-          why =
-            "it could lack rows that the memory of this program alone has, and would take them out of there"
-        }
-      } catch {
+      do { _ = try await db.lostFiles() } catch {
         why = "which files are lost by now could not be asked, so it could lack rows: \(error)"
       }
-      let words = await seen.words
+      let (line, met) = (await check.line, db.lossMet)
+      let damage = db.damageMet.map { "\($0)" } ?? line
+      // a copy lets go of rows in the memory first, and can lack them then, with no error
+      if why == nil, damage != nil || met?.aCopyCanLackRows == true {
+        why =
+          "it could lack rows that the memory of this program alone has, and would take them out of there"
+      }
+      // last in each message, as the paths of a loss can be long
+      let words = [damage, met.map { "\($0)" }].compactMap { $0 }.joined(separator: ", and ")
       if let why {
         await tellAPerson(
-          "\(words). No copy was written: \(why). Do not end this program, and have it write no copy before a step says so: \(steps)"
+          "No copy was written: \(why). Do not end this program, and have it write no copy before a step says so: \(steps). It has seen this: \(words)"
         )
         return true
       }
@@ -144,11 +134,11 @@ extension LossesSeen {
       do {
         try await db.writeCopy(to: copy)
         await tellAPerson(
-          "\(words). A copy is at \(copy). It can lack rows, and another program can write after it, so do not end this one before a step says so: \(steps)"
+          "A copy is at \(copy). It can lack rows, and another program can write after it, so do not end this one before a step says so: \(steps). It has seen this: \(words)"
         )
       } catch {
         await tellAPerson(
-          "\(words). No copy to count on was written: \(error). Do not end this program: it alone may have the rows."
+          "No copy to count on was written: \(error). Do not end this program, as it alone may have the rows, before a step says so: \(steps). It has seen this: \(words)"
         )
       }
       return true
@@ -266,14 +256,14 @@ extension LossesSeen {
     }
 
     /// The way of a program from a SIGTERM, or from a command to quit, to its end. Called once, for whichever comes first.
-    /// `watching`: the task that calls `saveIfAFileIsLost`, and after a loss `seen.look(at: db)`, each second. `highestKeys`, asked
+    /// `watching`: the task that calls `saveIfAFileIsLost`, and after a loss `db.lostFiles()`, each second. `highestKeys`, asked
     /// once the work has stopped: for each table whose highest rows are never deleted, and that no VACUUM can number anew as it has
     /// a key, the statement that gives its highest key, and the highest that it ever gave. `rows`: what `end` is given as `rows`,
     /// and the message that says which keys these are and which were left out. It is given the time that one turn of `end` has for
     /// all of them, zero or less where there is none, and asks the database nothing. `theKill`: the moment of the SIGKILL.
     /// `copyLasts`: the longest that a copy took of the database at its size now. `folders`: those of `end`.
     func stopTheWorkAndEnd(
-      _ db: SQLiteDatabase, remembering seen: LossesSeen, watching: Task<Void, Never>,
+      _ db: SQLiteDatabase, remembering check: DamageThatACheckFound, watching: Task<Void, Never>,
       highestKeys: @Sendable () async -> [(question: String, noted: Int)],
       rows: @Sendable (_ eachTurn: Duration) async -> (statements: [String], message: String),
       before theKill: ContinuousClock.Instant, copyLasts: Duration, into folders: [String]
@@ -284,13 +274,15 @@ extension LossesSeen {
       await watching.value
 
       // Before anything is read: a file can have been lost since the last look, and the check reads so many pages that a reader lets
-      // go of rows for them which its memory alone has by then. The look reads no page. It notes in `seen` what it finds, damage
-      // too; where it throws there is nothing to note, as `end` looks again and tells the person.
-      var isNoneLost = false
-      if (try? await seen.look(at: db)) != nil { isNoneLost = await seen.isNone }
+      // go of rows for them which its memory alone has by then. The look reads no page. What it finds is in `db.lossMet`. Where it
+      // throws nothing is asked of the file, and `end` looks again and tells the person.
+      var isSound = false
+      if (try? await db.lostFiles()) != nil {
+        isSound = await check.line == nil && db.damageMet == nil && db.lossMet == nil
+      }
 
       var toTell: [String] = []
-      if isNoneLost {
+      if isSound {
         // An older file that was copied over this one is no lost file: by it a key is lower, or, where rows were written since, the
         // check finds pages that do not fit. An older copy with the same keys shows neither.
         let keys = await highestKeys()
@@ -323,11 +315,11 @@ extension LossesSeen {
           ]
           toTell = lines.filter { line in excused.contains { line.hasPrefix($0) } }
           let damage = lower + lines.filter { $0 != "ok" && !toTell.contains($0) }
-          if !damage.isEmpty { await seen.noteDamage(damage.joined(separator: "; ")) }
-        } catch { await seen.noteDamage("the check before the close failed: \(error)") }
+          if !damage.isEmpty { await check.note(damage.joined(separator: "; ")) }
+        } catch { await check.note("the check before the close failed: \(error)") }
       }
 
-      if isNoneLost, await seen.isNone {
+      if isSound, await check.line == nil {
         // once, and never again: whatever else it answers, `end` is the way out
         switch await db.close() {
         case .closed:
@@ -336,9 +328,8 @@ extension LossesSeen {
               "The database was closed, and its check says: \(toTell.joined(separator: "; "))")
           }
           exit(0)
-        case .stillOpen(let met): await seen.note(met)
-        // `end` asks for both itself
-        case .stillOpenAsTheLookFailed, .stillOpenAsAFileIsDamaged: break
+        // `end` asks for each of these itself
+        case .stillOpen, .stillOpenAsTheLookFailed, .stillOpenAsAFileIsDamaged: break
         }
       }
 
@@ -349,7 +340,7 @@ extension LossesSeen {
       // a turn has a quarter, and the last call of it can wait for a lock of another program
       let (statements, message) = await rows(timeLeft() / 4 - db.busyTimeout)
       await tellAPerson((toTell + [message]).joined(separator: "; "))
-      await end(db, remembering: seen, rows: statements, within: timeLeft(), into: folders)
+      await end(db, remembering: check, rows: statements, within: timeLeft(), into: folders)
     }
 
     /// The `within` of `end`: ten seconds are for its messages, and ten for `askEachReader`. Zero or less where nothing is left,
@@ -368,7 +359,7 @@ extension LossesSeen {
     /// call that waits for a lock of another program. `folders`: of this database alone, on other disks than the database's, the next
     /// for where one cannot be written.
     func end(
-      _ db: SQLiteDatabase, remembering seen: LossesSeen, rows: [String],
+      _ db: SQLiteDatabase, remembering check: DamageThatACheckFound, rows: [String],
       within time: Duration, into folders: [String]
     ) async -> Never {
       let name = "ended-\(UUID().uuidString)"
@@ -552,20 +543,25 @@ extension LossesSeen {
             ? ""
             : ". The file do-not-open-\(name) could not be written into \(unmarked): see that nothing starts this program")
       )
-      var hasTheCopyAll = false
+      var isAnswered = false
       do {
-        let lost = try await seen.look(at: db)
-        // with none lost by now the file at the path can be the program's own, and have what another program wrote
-        hasTheCopyAll = await !seen.canACopyLackRows && !lost.isEmpty
+        _ = try await db.lostFiles()
+        isAnswered = true
       } catch {
         await tellAPerson(
           "Which files are lost could not be asked, so the rows are read before a copy is written: \(error)"
         )
       }
+      let (line, met) = (await check.line, db.lossMet)
+      let damage = db.damageMet.map { "\($0)" } ?? line
       // the person chooses the steps by all that was seen, and may have been told of the first loss alone
-      if await !seen.isNone {
-        await tellAPerson("Until its end it has seen this: \(await seen.words)")
+      if damage != nil || met != nil {
+        let words = [damage, met.map { "\($0)" }].compactMap { $0 }.joined(separator: ", and ")
+        await tellAPerson("Until its end it has seen this: \(words)")
       }
+      // where no loss is known either, nothing says that a copy has every row
+      let hasTheCopyAll =
+        isAnswered && damage == nil && met.map { !$0.aCopyCanLackRows } ?? false
       if hasTheCopyAll, await writeACopy() { exit(75) }
       do {
         try await giveRows()
@@ -625,17 +621,17 @@ extension LossesSeen {
       }
       let db = try await freshDatabase(folder)
       try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)") }
-      let (program, seen) = (Program(), LossesSeen())
+      let (program, check) = (Program(), DamageThatACheckFound())
       #expect(
         try await !program.saveIfAFileIsLost(
-          from: db, remembering: seen, into: saved.path))
+          from: db, remembering: check, into: saved.path))
       #expect(await program.seen.did == [])
       try fate.befall(path)
       try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)") }
 
       #expect(
         try await program.saveIfAFileIsLost(
-          from: db, remembering: seen, into: saved.path))
+          from: db, remembering: check, into: saved.path))
       let copies = try FileManager.default.contentsOfDirectory(atPath: saved.path)
       let copy = saved.appending(path: try #require(copies.first)).path
       #expect(copies.count == 1)
@@ -778,10 +774,9 @@ extension LossesSeen {
         try file.write(contentsOf: Data(contentsOf: backup))
         try file.close()
 
-        let seen = LossesSeen()
         if looksFirst {
-          #expect(try await seen.look(at: db).map(\.path) == [path + "-wal"])
-          #expect(await !seen.isNone)
+          #expect(try await db.lostFiles().map(\.path) == [path + "-wal"])
+          #expect(db.lossMet != nil)
         } else {
           _ = try await db.read { tx in
             try tx.values("SELECT \"quick_check\" FROM pragma_quick_check") as [String]
@@ -968,50 +963,177 @@ extension LossesSeen {
     }
   }
 
-  /// All readers are held, so the look waits with its question while the write notes the loss, and the file is back before the answer.
-  @available(macOS 26, *)
-  @Test func aLossThatAWriteNotesWhileALookIsAskedIsNoFileThatCameBack() async throws {
+  /// While all readers are held a look can only wait, and it is `stopWork()` that lets them go here.
+  @Test func theWorkStopsBeforeTheNextLookWhereALossIsKnown() async throws {
     try await withScratch { folder in
-      let path = folder.appending(path: "test.db").path
-      let (db, seen) = (try await freshDatabase(folder), LossesSeen())
-      let look = try await withReadersHeld(db.readerCount, of: db) {
-        let look = await seen.beginALook(at: db)
-        try FileManager.default.moveItem(atPath: path, toPath: path + ".moved")
-        await seen.note(try await db.write { tx in try tx.lostFiles() })
-        try FileManager.default.moveItem(atPath: path + ".moved", toPath: path)
-        return look
+      let (db, path) = (try await freshDatabase(folder), folder.appending(path: "test.db").path)
+      try FileManager.default.moveItem(atPath: path, toPath: path + ".moved")
+      _ = try await db.lostFiles()
+      try await withHolds { holds in
+        let held = try await holds.reads(db.readerCount, of: db)
+        var program = Program()
+        program.underWay = { held.release() }
+        #expect(
+          try await program.saveIfAFileIsLost(
+            from: db, remembering: DamageThatACheckFound(), into: folder.path))
+        let did = await program.seen.did
+        #expect(did.first == "stopped the work", "it did: \(did)")
+        // throws where a look waited until the holds gave up by themselves
+        try await held.end()
       }
-      #expect(try await look.value == [])
-      let words = await seen.words
-      #expect(words.contains("nothing is at"), "it has seen: \(words)")
-      #expect(!words.contains("no file was lost any more"), "it has seen: \(words)")
-      #expect(try await seen.look(at: db) == [])
-      #expect(await seen.words.contains("no file was lost any more"), "the next look finds it back")
-      #expect(try await db.forgetLossMetOnAPersonsWord(#require(db.lossMet)) == .forgotten)
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  @Test func aLineOfACheckStopsTheWorkAndHasNoCopyWritten() async throws {
+    try await withScratch { folder in
+      let saved = folder.appending(path: "saved")
+      try FileManager.default.createDirectory(at: saved, withIntermediateDirectories: false)
+      let (db, program, check) = (
+        try await freshDatabase(folder), Program(), DamageThatACheckFound()
+      )
+      await check.note("row 1 missing from index i")
+      await check.note("a second line")
+      #expect(
+        try await program.saveIfAFileIsLost(from: db, remembering: check, into: saved.path))
+      let did = await program.seen.did
+      try #require(did.count == 2, "it did: \(did)")
+      #expect(did[0] == "stopped the work")
+      #expect(did[1].contains("No copy was written"), "it told: \(did[1])")
+      #expect(did[1].hasSuffix("It has seen this: row 1 missing from index i"), "it told: \(did[1])")
+      #expect(try FileManager.default.contentsOfDirectory(atPath: saved.path) == [])
       try await db.closeWithEveryFileThere()
     }
   }
 
-  /// README's steps for a person read a program's messages by the same table, under "One copy has everything".
-  @Test func aCopyIsWholeOnlyWhereTheFileAloneTheFileAndItsLogOrAllThreeAreMissing() {
-    let wholeAfter: Set<[SQLiteLostFile.Loss?]> = [
-      [nil, nil, nil], [.missing, nil, nil], [.missing, .missing, nil],
-      [.missing, .missing, .missing],
-    ]
-    let ends: [(kind: SQLiteLostFile.Kind, end: String)] = [
-      (.database, ""), (.log, "-wal"), (.sharedMemory, "-shm"),
-    ]
-    for file in [nil, .missing, .replaced, .emptied] as [SQLiteLostFile.Loss?] {
-      for log in [nil, .missing, .replaced] as [SQLiteLostFile.Loss?] {
-        for index in [nil, .missing, .replaced] as [SQLiteLostFile.Loss?] {
-          let losses = [file, log, index]
-          let lost = zip(ends, losses).compactMap { file, loss in
-            loss.map { SQLiteLostFile(file.kind, path: "/data/test.db" + file.end, loss: $0) }
-          }
-          #expect(
-            aCopyCanLackRows(after: lost) == !wholeAfter.contains(losses), "\(lost)")
+  /// The four that README's steps for a person go by, with what makes each.
+  enum WordsOfTheSteps: String, CaseIterable, CustomTestStringConvertible {
+    case missing = "nothing is at"
+    case replaced = "another file is at"
+    case emptied = "was emptied"
+    case back = "then no file was lost any more"
+    var testDescription: String { rawValue }
+  }
+
+  /// Both functions that tell of a loss go by `db.lossMet`'s own words, which a person looks for by those that the steps name.
+  @Test(arguments: WordsOfTheSteps.allCases)
+  func aProgramTellsOfALossInTheWordsThatTheStepsLookFor(_ words: WordsOfTheSteps) async throws {
+    let readme = try String(contentsOf: packageRoot.appending(path: "README.md"), encoding: .utf8)
+    let section = try #require(
+      readme.split(separator: "\n## ").first {
+        $0.hasPrefix("Watch the files of an open database\n")
+      })
+    let steps = try #require(
+      section.range(of: "\nThese steps are for the person who is told."),
+      "README has no beginning of the person's steps")
+    let asOneLine = section[steps.lowerBound...].split(whereSeparator: \.isWhitespace)
+      .joined(separator: " ")
+    #expect(asOneLine.contains("\"\(words.rawValue)\""), "README's steps name no such words")
+    try await withScratch { folder in
+      let (db, path) = (try await freshDatabase(folder), folder.appending(path: "test.db").path)
+      switch words {
+      case .missing, .back:
+        try FileManager.default.moveItem(atPath: path, toPath: path + ".moved")
+        if words == .back {
+          _ = try await db.lostFiles()
+          try FileManager.default.moveItem(atPath: path + ".moved", toPath: path)
         }
+      case .replaced:
+        try FileManager.default.moveItem(atPath: path, toPath: path + ".moved")
+        try Data("another".utf8).write(to: URL(filePath: path))
+      case .emptied: try #require(unsafe truncate(path, 0) == 0)
       }
+      let program = Program()
+      #expect(
+        try await program.saveIfAFileIsLost(
+          from: db, remembering: DamageThatACheckFound(), into: folder.path))
+      let shown = LossesShown(tellAPerson: program.tellAPerson)
+      await shown.tellOfMore(in: db)
+      let told = await program.seen.did.dropFirst()
+      #expect(told.count == 2, "it told: \(told)")
+      #expect(told.allSatisfy { $0.contains(words.rawValue) }, "it told: \(told)")
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  /// By README's `LossesShown`, from the loss to the close, where the files were only away for a while.
+  @Test func aProgramWorksAgainAndClosesOnceAPersonHasSaidThatNothingWasLost() async throws {
+    try await withScratch { folder in
+      let path = folder.appending(path: "test.db").path
+      let (db, program, check) = (
+        try await freshDatabase(folder), Program(), DamageThatACheckFound()
+      )
+      let shown = LossesShown(tellAPerson: program.tellAPerson)
+      await shown.tellOfMore(in: db)
+      #expect(await program.seen.did == [], "nothing was lost yet")
+      func move(_ end: String, away: Bool) throws {
+        let (here, there) = (path + end, path + ".away" + end)
+        try FileManager.default.moveItem(
+          atPath: away ? here : there, toPath: away ? there : here)
+      }
+      func last() async -> String { await program.seen.did.last ?? "nothing" }
+
+      try move("", away: true)
+      #expect(
+        try await program.saveIfAFileIsLost(from: db, remembering: check, into: folder.path))
+      await shown.tellOfMore(in: db)
+      #expect(await last().hasPrefix("told: Loss 1: "))
+      let toldOnce = await program.seen.did.count
+      _ = try await db.lostFiles()
+      await shown.tellOfMore(in: db)
+      #expect(await program.seen.did.count == toldOnce, "the same loss is told once")
+
+      #expect(await !shown.forgetOnAPersonsWord(1, in: db))
+      #expect(await last().contains("files are lost now"))
+      #expect(await !shown.forgetOnAPersonsWord(2, in: db))
+      #expect(await last().contains("no loss 2 is remembered"))
+
+      // the log is away too for a moment, which the person was not shown
+      try move("-wal", away: true)
+      _ = try await db.lostFiles()
+      try move("-wal", away: false)
+      try move("", away: false)
+      #expect(await !shown.forgetOnAPersonsWord(1, in: db))
+      let two = await program.seen.did.suffix(2)
+      #expect(two.first?.hasPrefix("told: Loss 2: ") == true, "it told: \(two)")
+      #expect(two.last?.contains("for loss 2") == true, "it told: \(two)")
+      #expect(db.lossMet != nil)
+
+      #expect(await shown.forgetOnAPersonsWord(2, in: db))
+      #expect(db.lossMet == nil)
+      #expect(
+        try await !program.saveIfAFileIsLost(from: db, remembering: check, into: folder.path))
+      #expect(await !shown.forgetOnAPersonsWord(2, in: db), "a word counts once")
+
+      // the same loss again is another one, with another number
+      try move("", away: true)
+      _ = try await db.lostFiles()
+      await shown.tellOfMore(in: db)
+      #expect(await last().hasPrefix("told: Loss 3: "))
+      try move("", away: false)
+      #expect(await shown.forgetOnAPersonsWord(3, in: db))
+      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (7)") }
+      #expect(await db.close() == .closed)
+      #expect(try await rows(ofDatabaseAt: path) == [7])
+    }
+  }
+
+  @Test func aPersonsWordForgetsNothingWhereTheLookFails() async throws {
+    try await withScratch { folder in
+      let (db, path) = (try await freshDatabase(folder), folder.appending(path: "test.db").path)
+      let program = Program()
+      let shown = LossesShown(tellAPerson: program.tellAPerson)
+      try FileManager.default.moveItem(atPath: path, toPath: path + ".away")
+      _ = try await db.lostFiles()
+      await shown.tellOfMore(in: db)
+      try FileManager.default.moveItem(atPath: path + ".away", toPath: path)
+      try await refusingTheLookForLostFiles(on: db) {
+        #expect(await !shown.forgetOnAPersonsWord(1, in: db))
+      }
+      let told = await program.seen.did.last
+      #expect(told?.contains("could not be asked") == true, "it told: \(told ?? "nothing")")
+      #expect(await shown.forgetOnAPersonsWord(1, in: db))
+      try await db.closeWithEveryFileThere()
     }
   }
 
@@ -1157,7 +1279,7 @@ extension LossesSeen {
               - db.busyTimeout
             let end: () async -> Never = {
               await program.stopTheWorkAndEnd(
-                db, remembering: LossesSeen(), watching: Task {},
+                db, remembering: DamageThatACheckFound(), watching: Task {},
                 highestKeys: {
                   if met == .theLookThrows {
                     Issue.record("the two questions were asked, though the look threw")
@@ -1237,7 +1359,7 @@ extension LossesSeen {
     }
 
     /// The first call of `stopWork()` is that of the task that watches the files, and returns only once the second was made. That
-    /// task then goes on, as a program's does by `seen.look(at:)` each second, until it is cancelled.
+    /// task then goes on, as a program's does by `db.lostFiles()` each second, until it is cancelled.
     @Test func aProgramEndsWhereTheTaskThatWatchesIsInItsOwnCallOfStopWork() async throws {
       try await withScratch { folder in
         _ = await #expect(processExitsWith: .exitCode(0)) { [folder = folder as URL] in
@@ -1273,7 +1395,7 @@ extension LossesSeen {
           try await waitOffPool(
             for: first, awaiting: "the call of stopWork() by the task that watches")
           await program.stopTheWorkAndEnd(
-            db, remembering: LossesSeen(), watching: watching, highestKeys: { [] },
+            db, remembering: DamageThatACheckFound(), watching: watching, highestKeys: { [] },
             rows: { _ in ([], "none") }, before: .now + .seconds(patienceInSeconds),
             copyLasts: .zero, into: [])
         }
@@ -1296,7 +1418,7 @@ extension LossesSeen {
           let pipe = Pipe()
           try pipe.fileHandleForReading.close()
           await Program(log: pipe.fileHandleForWriting).end(
-            db, remembering: LossesSeen(), rows: [Self.rowOfT(7)],
+            db, remembering: DamageThatACheckFound(), rows: [Self.rowOfT(7)],
             within: .seconds(patienceInSeconds), into: [folder.appending(path: "saved").path])
         }
         let given = try FileManager.default.contentsOfDirectory(atPath: saved.path)
@@ -1378,7 +1500,7 @@ extension LossesSeen {
         try await withReadersHeld(db.readerCount - 1, of: db) {
           let row: SQL = "SELECT \"x\" FROM \"t\""
           #expect(try await db.read { tx in try tx.values(row) as [Int] } == [7])
-          let (program, seen) = (Program(), LossesSeen())
+          let (program, check) = (Program(), DamageThatACheckFound())
           switch befell {
           case .logLost, .allMovedAwaySince:
             for end in ["-wal", "-shm"] {
@@ -1389,7 +1511,7 @@ extension LossesSeen {
               in: folder)
             #expect(!deleted.contains("rror"), "sqlite3 printed \(deleted)")
             if befell == .allMovedAwaySince {
-              await seen.note(try await db.lostFiles())
+              _ = try await db.lostFiles()
               for end in ["", "-wal", "-shm"]
               where FileManager.default.fileExists(atPath: path + end) {
                 try FileManager.default.moveItem(
@@ -1401,7 +1523,7 @@ extension LossesSeen {
           }
           #expect(
             try await program.saveIfAFileIsLost(
-              from: db, remembering: seen, into: saved.path))
+              from: db, remembering: check, into: saved.path))
           #expect(try await db.read { tx in try tx.values(row) as [Int] } == [7])
           #expect(try FileManager.default.contentsOfDirectory(atPath: saved.path) == [])
           let did = await program.seen.did
@@ -1455,18 +1577,19 @@ extension LossesSeen {
           for end in ["", "-wal", "-shm"] {
             try FileManager.default.removeItem(atPath: path + end)
           }
-          let seen = LossesSeen()
+          let check = DamageThatACheckFound()
           var program = Program()
           program.underWay = {
             await #expect(throws: SQLiteError.self) {
               try await db.write { tx in _ = try tx.values(far(100)) as [Int] }
             }
           }
-          #expect(!aCopyCanLackRows(after: try await db.lostFiles()))
+          _ = try await db.lostFiles()
+          #expect(db.lossMet?.aCopyCanLackRows == false)
           #expect(db.damageMet == nil)
           #expect(
             try await program.saveIfAFileIsLost(
-              from: db, remembering: seen, into: saved.path))
+              from: db, remembering: check, into: saved.path))
           #expect(db.damageMet != nil)
           let did = await program.seen.did
           try #require(did.count == 2)
@@ -1507,7 +1630,7 @@ extension LossesSeen {
           try FileManager.default.moveItem(atPath: path + end, toPath: path + ".moved" + end)
         }
         if came == .theOtherFileWent { try Data("another".utf8).write(to: URL(filePath: path)) }
-        let seen = LossesSeen()
+        let check = DamageThatACheckFound()
         var program = Program()
         program.underWay = {
           do {
@@ -1515,7 +1638,7 @@ extension LossesSeen {
             case .aWriteSawTheLogLostFirst:
               try FileManager.default.moveItem(atPath: path + ".moved", toPath: path)
               try FileManager.default.removeItem(atPath: path + "-wal")
-              await seen.note(try await db.write { tx in try tx.lostFiles() })
+              _ = try await db.write { tx in try tx.lostFiles() }
               try FileManager.default.moveItem(atPath: path, toPath: path + ".moved")
             case .anotherFileCame: try Data("another".utf8).write(to: URL(filePath: path))
             case .theOtherFileWent: try FileManager.default.removeItem(atPath: path)
@@ -1526,7 +1649,7 @@ extension LossesSeen {
           } catch { Issue.record("what was to come during the wait failed with \(error)") }
         }
         let isDone = try await Task { [program] in
-          try await program.saveIfAFileIsLost(from: db, remembering: seen, into: saved.path)
+          try await program.saveIfAFileIsLost(from: db, remembering: check, into: saved.path)
         }.value
         #expect(isDone)
         #expect(try FileManager.default.contentsOfDirectory(atPath: saved.path) == [])
@@ -1550,12 +1673,12 @@ extension LossesSeen {
         try file.seek(toOffset: 4096)
         try file.write(contentsOf: Data(repeating: 0xff, count: 4096))
         try file.close()
-        let (program, seen) = (Program(), LossesSeen())
+        let (program, check) = (Program(), DamageThatACheckFound())
         #expect(
-          try await !program.saveIfAFileIsLost(from: db, remembering: seen, into: saved.path))
+          try await !program.saveIfAFileIsLost(from: db, remembering: check, into: saved.path))
         await #expect(throws: SQLiteError.self) { try await rowCountOfT(in: db) }
         #expect(
-          try await program.saveIfAFileIsLost(from: db, remembering: seen, into: saved.path))
+          try await program.saveIfAFileIsLost(from: db, remembering: check, into: saved.path))
         #expect(try await db.lostFiles() == [])
         #expect(try FileManager.default.contentsOfDirectory(atPath: saved.path) == [])
         let did = await program.seen.did
@@ -1571,7 +1694,7 @@ extension LossesSeen {
     /// The code 267 is an error of which `isOfDamagedFiles` is true and `db.damageMet` says nothing: a write mends the index.
     @Test func aFullTextIndexThatDoesNotFitItsTableStopsNoWork() async throws {
       try await withScratch { folder in
-        let (db, program, seen) = (try await freshDatabase(folder), Program(), LossesSeen())
+        let (db, program) = (try await freshDatabase(folder), Program())
         try await db.write { tx in
           try tx.execute(
             "CREATE TABLE \"n\" (\"id\" INTEGER PRIMARY KEY, \"body\" TEXT NOT NULL) STRICT")
@@ -1581,9 +1704,9 @@ extension LossesSeen {
           try tx.execute("INSERT INTO \"f\" (\"f\") VALUES ('rebuild')")
           try tx.execute("DELETE FROM \"n\" WHERE \"id\" = 1")
         }
-        let check: SQL = "INSERT INTO \"f\" (\"f\", \"rank\") VALUES ('integrity-check', 1)"
+        let question: SQL = "INSERT INTO \"f\" (\"f\", \"rank\") VALUES ('integrity-check', 1)"
         let thrown = await #expect(throws: SQLiteError.self) {
-          try await db.write { tx in try tx.execute(check) }
+          try await db.write { tx in try tx.execute(question) }
         }
         guard case .failed(let failure)? = thrown else {
           Issue.record(
@@ -1594,12 +1717,13 @@ extension LossesSeen {
         #expect(failure.extendedCode == 267)
         #expect(failure.isOfDamagedFiles)
         #expect(db.damageMet == nil)
-        #expect(
-          try await !program.saveIfAFileIsLost(from: db, remembering: seen, into: folder.path))
+        let goesOn = try await !program.saveIfAFileIsLost(
+          from: db, remembering: DamageThatACheckFound(), into: folder.path)
+        #expect(goesOn)
         #expect(await program.seen.did == [])
         try await db.write { tx in
           try tx.execute("INSERT INTO \"f\" (\"f\") VALUES ('rebuild')")
-          try tx.execute(check)
+          try tx.execute(question)
         }
         #expect(await db.close() == .closed)
       }
@@ -1720,7 +1844,6 @@ extension LossesSeen {
             try tx.execute("INSERT INTO \"later\" (\"y\") VALUES (8)")
           }
           let program = Program(told: folder.appending(path: "told"))
-          let seen = LossesSeen()
           switch befell {
           case .emptied: try #require(unsafe truncate(path, 0) == 0)
           case .writtenOver, .writtenOverWithNoTime, .writtenOverWithSmallPages,
@@ -1752,7 +1875,7 @@ extension LossesSeen {
             }
             if befell == .logLostThenFileMoved {
               // the look of each second
-              await seen.note(try await db.lostFiles())
+              _ = try await db.lostFiles()
             }
             let wrote = try await shell(
               "sqlite3 test.db 'DELETE FROM \"t\" WHERE \"x\" = 7; PRAGMA wal_checkpoint(TRUNCATE)'",
@@ -1767,19 +1890,13 @@ extension LossesSeen {
             }
           case .movedAwayAndBackAndAway:
             try FileManager.default.moveItem(atPath: path, toPath: path + ".moved")
-            #expect(try await seen.look(at: db).map(\.loss) == [.missing])
-            let toldBefore = await seen.words
+            #expect(try await db.lostFiles().map(\.loss) == [.missing])
             let wrote = try await shell(
               "sqlite3 test.db.moved 'DELETE FROM \"t\" WHERE \"x\" = 7; PRAGMA wal_checkpoint(TRUNCATE)' && rm -f test.db.moved-wal test.db.moved-shm",
               in: folder)
             #expect(!wrote.contains("rror"), "sqlite3 printed \(wrote)")
             try FileManager.default.moveItem(atPath: path + ".moved", toPath: path)
-            #expect(try await seen.look(at: db) == [])
-            let toldThen = await seen.words
-            #expect(toldThen.hasPrefix(toldBefore), "it has seen: \(toldThen)")
-            #expect(
-              toldThen.contains("then no file was lost any more"),
-              "a program tells a person where these words grew: \(toldThen)")
+            #expect(try await db.lostFiles() == [])
             try FileManager.default.moveItem(atPath: path, toPath: path + ".moved")
           case .deleted, .damagedThenDeleted:
             if befell == .damagedThenDeleted {
@@ -1808,7 +1925,7 @@ extension LossesSeen {
             + [7, 6, 5, 4, 3, 2, 1].map(Self.rowOfT)
             + (befell == .writtenOverByAShorterText ? [1, 2] : [1]).map(Self.longRow)
           await program.end(
-            db, remembering: seen, rows: rows,
+            db, remembering: DamageThatACheckFound(), rows: rows,
             within: befell == .writtenOverWithNoTime ? .zero : .seconds(patienceInSeconds),
             into: ["missing", "saved"].map { folder.appending(path: $0).path })
         }
@@ -1954,7 +2071,7 @@ extension LossesSeen {
             + " AND CASE (SELECT \"user_version\" FROM pragma_user_version) WHEN 0 THEN 1 ELSE abs(-9223372036854775808) END"
           try #require(unsafe truncate(log, off_t(isTheFirstPageInTheLogStill ? kept : 0)) == 0)
           await Program(told: folder.appending(path: "told")).end(
-            db, remembering: LossesSeen(),
+            db, remembering: DamageThatACheckFound(),
             rows: [
               Self.noteRow("gone", 1), Self.noteRow("gone", 2), longAtLast,
               Self.noteRow("middle", 1),
@@ -2043,8 +2160,8 @@ extension LossesSeen {
 
   @Test(arguments: [
     "/// Called until it returns true", "/// What the readers of `db` give",
-    "/// Asked before each open of the database", "/// Whether a copy can lack rows for good",
-    "/// What a program remembers of the losses",
+    "/// Asked before each open of the database", "/// The first line by which a check",
+    "/// What a person was shown of the losses",
     "/// The way of a program from a SIGTERM", "/// The `within` of `end`",
     "/// The one way out of a program",
   ])

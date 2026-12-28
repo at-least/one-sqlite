@@ -333,27 +333,30 @@ import Testing
     }
   }
 
+  /// README's steps for a person read a program's messages by the same table, under "One copy has everything".
   @Test func aCopyIsWholeOnlyWhereTheFileAloneTheFileAndItsLogOrAllThreeWereMissing() {
-    func lost(_ kinds: [SQLiteLostFile.Kind], _ loss: SQLiteLostFile.Loss) -> [SQLiteLostFile] {
-      kinds.map { SQLiteLostFile($0, path: "/data/\($0)", loss: loss) }
-    }
-    let whole = [
-      lost([.database], .missing), lost([.database, .log], .missing),
-      lost([.database, .log, .sharedMemory], .missing),
+    let wholeAfter: Set<[SQLiteLostFile.Loss?]> = [
+      [.missing, nil, nil], [.missing, .missing, nil], [.missing, .missing, .missing],
     ]
-    #expect(!SQLiteLossMet(answers: whole).aCopyCanLackRows)
-    let lacking =
-      [
-        [], lost([.log], .missing), lost([.sharedMemory], .missing),
-        lost([.log, .sharedMemory], .missing), lost([.database, .sharedMemory], .missing),
-        lost([.database], .emptied), lost([.database], .replaced), lost([.log], .replaced),
-      ]
-      + [SQLiteLostFile.Kind.log, .sharedMemory].map {
-        lost([.database], .missing) + lost([$0], .replaced)
+    let kinds: [SQLiteLostFile.Kind] = [.database, .log, .sharedMemory]
+    func answer(_ losses: [SQLiteLostFile.Loss?]) -> [SQLiteLostFile] {
+      zip(kinds, losses).compactMap { kind, loss in
+        loss.map { SQLiteLostFile(kind, path: "/data/\(kind)", loss: $0) }
       }
-    for answer in lacking {
-      for answers in [[whole[0], answer], [whole[0], answer, whole[2]]] {
-        #expect(SQLiteLossMet(answers: answers).aCopyCanLackRows, "\(answers)")
+    }
+    let whole = answer([.missing, nil, nil])
+    #expect(!SQLiteLossMet(answers: wholeAfter.map(answer)).aCopyCanLackRows)
+    for file in [nil, .missing, .replaced, .emptied] as [SQLiteLostFile.Loss?] {
+      for log in [nil, .missing, .replaced] as [SQLiteLostFile.Loss?] {
+        for index in [nil, .missing, .replaced] as [SQLiteLostFile.Loss?] {
+          let losses = [file, log, index]
+          // an answer that names none comes after one that does
+          for answers in [[whole, answer(losses)], [whole, answer(losses), whole]] {
+            #expect(
+              SQLiteLossMet(answers: answers).aCopyCanLackRows == !wholeAfter.contains(losses),
+              "\(answers)")
+          }
+        }
       }
     }
   }

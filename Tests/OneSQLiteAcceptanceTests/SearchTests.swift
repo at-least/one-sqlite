@@ -128,7 +128,7 @@ import Testing
   }
 
   /// The check without the query holds what SQLite does. Where a release of it no longer does this, README's sentence on the query goes,
-  /// with its line of code: under "Watch the files of an open database", at `await seen.noteDamage(line)`, and with it the loop over
+  /// with its line of code: under "Watch the files of an open database", at `await check.note(line)`, and with it the loop over
   /// `virtual` in `stopTheWorkAndEnd` there, which runs the query of each full-text index before its `quick_check`.
   @Test(arguments: [
     WrittenIndex(

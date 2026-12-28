@@ -91,13 +91,9 @@ import Testing
     private static let remembering = """
       import OneSQLite
 
-      actor LossesSeen {
-        let (isNone, canACopyLackRows) = (true, false)
-        let words = ""
-        func look(at db: SQLiteDatabase) async throws -> [SQLiteLostFile] { try await db.lostFiles() }
-        func note(_ lost: [SQLiteLostFile]) {}
-        func note(_ met: SQLiteLossMet) {}
-        func noteDamage(_ words: String) {}
+      actor DamageThatACheckFound {
+        let line: String? = nil
+        func note(_ line: String) {}
       }
       """
 
@@ -105,7 +101,7 @@ import Testing
       import OneSQLite
 
       func end(
-        _ db: SQLiteDatabase, remembering seen: LossesSeen, rows: [String],
+        _ db: SQLiteDatabase, remembering check: DamageThatACheckFound, rows: [String],
         within time: Duration, into folders: [String]
       ) async -> Never { fatalError() }
       """
@@ -171,7 +167,7 @@ import Testing
                 if !block.code.contains("func askEachReader(") {
                   files["asking.swift"] = Self.asking
                 }
-                if !block.code.contains("actor LossesSeen ") {
+                if !block.code.contains("actor DamageThatACheckFound ") {
                   files["remembering.swift"] = Self.remembering
                 }
                 if !block.code.contains("func end(") { files["ending.swift"] = Self.ending }
