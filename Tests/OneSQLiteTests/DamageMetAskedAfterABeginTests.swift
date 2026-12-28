@@ -46,7 +46,9 @@ import Testing
       // the next call on that connection has its turn once the begin has ended
       _ = await db.writer.afterTheCalls { _ in }
       guard case .failed(let failure)? = db.damageMet else {
-        Issue.record("db.damageMet gave \(String(describing: db.damageMet))")
+        Issue.record(
+          "db.damageMet gave \(String(describing: db.damageMet)), wanted .failed of a damaged file, with the extendedCode 11: look at what DamageMet.note(_:) was told"
+        )
         return
       }
       #expect(failure.extendedCode == 11)

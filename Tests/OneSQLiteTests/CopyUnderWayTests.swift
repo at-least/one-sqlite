@@ -330,7 +330,9 @@ import Testing
         refused = await #expect(throws: SQLiteError.self) { try await db.writeCopy(to: copy) }
       }
       guard case .cannotWriteCopy(copy, let failure) = refused else {
-        Issue.record("writeCopy(to:) threw \(refused.map { "\($0)" } ?? "no SQLiteError")")
+        Issue.record(
+          "writeCopy(to:) threw \(refused.map { "\($0)" } ?? "no SQLiteError"), wanted .cannotWriteCopy of the path \(copy)"
+        )
         return
       }
       #expect(failure.copyIsThereAlthoughTheCallThrew)
