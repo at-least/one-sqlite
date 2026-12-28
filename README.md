@@ -1081,13 +1081,14 @@ func timeForTheReads(
 - A SIGKILL follows the SIGTERM, which no program can catch: systemd sends it after the unit's `TimeoutStopSec=`, by the
   manual systemd.service(5), and `systemctl show -p TimeoutStopUSec <unit>` prints how long that is. Set that time before it
   is needed, by the sum below, and give the program the same number as a setting, as nothing tells it. `theKill` is the
-  moment of the SIGTERM and that time after it. Nothing kills a program that was told to quit: it sets the moment by the same
-  sum, from then on.
+  moment of the SIGTERM and that time after it. Nothing kills a program that was told to quit: for it `theKill` is the moment
+  of the command and the same time after it.
 - **`.closed` does not show that no file was written over by `cp`**, for which the function asks before it: where no read or
   write has failed by that, the close writes the log into that file, and rows that the memory alone had are gone. A read can
   give the older rows of that file with no error.
-- Where the message after the close names a full-text index, the program writes that one anew at its next start. Step 5 of "A
-  file that was replaced during the open" below says how, and what is done about a row that breaks a rule of its table.
+- Where the message after the close names a full-text index, the program writes that one anew at its next start: it learns of
+  it there by a person, or by the same check. Step 5 of "A file that was replaced during the open" below says how, and what
+  is done about a row that breaks a rule of its table.
 - `end` writes a copy also where one failed, and another where there is one, as another program can have written since: a
   copy costs at most the rows in the memory of the one reader that writes it, and the end costs those of every connection.
   **It reads the rows first where the copy can lack some**, as no error says so, for a set time, so that the copy has its
@@ -1114,8 +1115,8 @@ func timeForTheReads(
 
 `stopWork()` is the program's own, and returns once every write, every read and every copy has ended:
 
-- From its call on no work is begun, also none that a command asks for. `db.close()` refuses each call that is made while it
-  waits.
+- From its call on no work is begun, also none that a command asks for. After a loss a person's five ways above are open
+  again once it has returned, but not at the end. `db.close()` refuses each call that is made while it waits.
 - It cancels the tasks of the writes and reads that still wait, and awaits them: left to themselves the writes wait the whole
   `busyTimeout` for a lock of another program, one after the other, and the SIGKILL can come before `end` has begun. To
   cancel stops no read whose body has begun, and no copy that a reader has: it awaits their tasks to the end.
@@ -1140,7 +1141,8 @@ to the person: the one of `end` stands in its place.
 - `highestKeys` and `rows` go by what the program notes while it runs: the highest key of each table (the highest `"rowid"`,
   where the key is a text), right before each backup is begun, and again each time it asks `db.lostFiles()`, as the question
   can fail later. **It keeps the highest number that it ever noted for a table, and never puts a lower one in its place**:
-  once another file was at the path, the question can give the highest key of an older state, with no error.
+  once another file was at the path, the question can give the highest key of an older state, with no error. A program that
+  has these numbers in its memory alone makes a backup at each start, as it no longer knows what the last one lacks.
 - `rows` makes the statement of step 3 of "Have a running program give its rows" below for each key of its step 4, each
   written on one line, in this order:
   1. *The keys that the last backup lacks*, which are those above the number that was noted right before it, of all tables,
@@ -1181,17 +1183,18 @@ to the person: the one of `end` stands in its place.
       lasts and once the `busyTimeout` more, and an `emptyWriteAheadLog()` so and twice the `busyTimeout` more, as each waits
       for a lock to its end, also where it is cancelled.
     - *The readers*: the longest of the calls that the program makes there, a `read` with a `within:` as long as that. A
-      `writeCopy(to:)`, which `saveIfAFileIsLost` calls, counts as long as a copy lasts and five times the `busyTimeout`
-      more: it begins up to five reads one after the other, and each can wait for a lock as the two questions can.
+      `writeCopy(to:)`, for a backup or by `saveIfAFileIsLost`, counts as long as a copy lasts and five times the
+      `busyTimeout` more: it begins up to five reads one after the other, and each can wait for a lock as the two questions
+      can.
   - Ten, for the tries of SQLite's own that a cancelled call can be in.
   - Two, for the message right before `end`.
-  - `within`: four times the `busyTimeout`, and four times what reading all of `rows` takes, as a turn can be as short as a
-    quarter of it less one `busyTimeout`.
+  - `within`: four times the `busyTimeout`, and four times what reading the first two kinds of `rows` takes, and as many of
+    the third as you want read, as a turn can be as short as a quarter of it less one `busyTimeout`.
   - Once the `busyTimeout`, for the last read, which can wait past `within`.
   - What a copy lasts, for the one that `end` writes.
   - Ten, for the messages of `end` and for `askEachReader`, which asks for so long where a reader cannot begin.
 
-  With a `busyTimeout` of 10, two questions that take 4, no `vacuum()`, a copy of 5 and all of `rows` read in 1, that is 150
+  With a `busyTimeout` of 10, two questions that take 4, no `vacuum()`, a copy of 5 and those `rows` read in 1, that is 150
   seconds: 4 + 10, 5 + 50, 10, 2, 40 + 4, 10, 5 and 10. A shorter `busyTimeout` needs less.
 - `into` has two folders at least, on two disks, each there and writable: where one fails, the next is taken. Give a folder
   that was made inside the disk, and never the one that the disk is mounted at: that one is there, and empty, also while the
