@@ -92,6 +92,20 @@ import Testing
     }
   }
 
+  @Test func aVacuumWhileTheSystemDoesNotSayHowLongTheFileIsLeavesTheFileAsItWas() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await Self.databaseWhoseLongLogWasCopied(folder)
+      try await refusingTheLookForLostFiles(on: db) {
+        let before = try Data(contentsOf: URL(filePath: path))
+        #expect(try await db.vacuum() == false)
+        #expect(try Data(contentsOf: URL(filePath: path)) == before)
+      }
+      #expect(try await db.vacuum() == true)
+      #expect(try await Self.words(inTheFileAlone: path) == ["from before"])
+      try await db.closeWithEveryFileThere()
+    }
+  }
+
   /// SQLite copies nothing meanwhile, and all that it did not copy once the system answers again.
   @Test func theLogIsNotCopiedWhileTheSystemDoesNotSayHowLongTheFileIs() async throws {
     try await withScratch { folder in
