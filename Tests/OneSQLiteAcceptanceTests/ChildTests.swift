@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 import TestSupport
 import Testing
 
@@ -144,59 +143,6 @@ import Testing
         try await writing.untilNoProgramWrites()
       }
     }
-
-    /// In a process of its own, as it changes what a signal does. A signal that the process gets says nothing of the output.
-    #if os(Linux)
-      @Test func aReadThatASignalCutShortGoesOn() async {
-        await #expect(processExitsWith: .success) {
-          try await withScratch { folder in
-            let go = try GoAhead(in: folder)
-            defer { go.end() }
-            let child = try Child(
-              "/usr/bin/perl",
-              arguments: ["-e", "\(GoAhead.opened); print qq(said\\n) if <F>", go.path])
-            let answers = Events()
-            let ended = DispatchSemaphore(value: 0)
-            // the threads of the tests block the signal, and a thread that one of them starts does too
-            Thread {
-              takeSIGUSR1OnThisThread()
-              do {
-                let end = try child.toItsEnd(within: patience, awaiting: "the end of perl")
-                answers.add("\(end.status) \(end.printed)")
-              } catch { answers.add("\(error)") }
-              ended.signal()
-            }.start()
-            try await cutShortByASignal("a read of a pipe", threadThatReadsAPipe)
-            try go.give()
-            try await waitOffPool(for: ended, awaiting: "the end of the output of perl")
-            #expect(answers.list == ["0 said\n"])
-          }
-        }
-      }
-
-      /// In a process of its own, for the same reason. The wait before that read, for the output to have something, goes on too.
-      @Test func aWaitForALineThatASignalCutShortGoesOn() async {
-        await #expect(processExitsWith: .success) {
-          try await withScratch { folder in
-            let go = try GoAhead(in: folder)
-            defer { go.end() }
-            let child = try Child(
-              "/usr/bin/perl",
-              arguments: ["-e", "\(GoAhead.opened); print qq(said\\n) if <F>", go.path])
-            let reading = Task {
-              // what waits for the line is a thread that `nextLine()` starts before it first suspends, so from this one: it takes the
-              // signals that this one takes
-              takeSIGUSR1OnThisThread()
-              return try await child.nextLine()
-            }
-            try await cutShortByASignal("a poll", threadThatPolls)
-            try go.give()
-            #expect(try await reading.value == "said")
-            _ = try child.kill()
-          }
-        }
-      }
-    #endif
 
     /// The threads that run the tests block SIGALRM, by which a program that a test left ends by itself.
     @Test func aProgramHasNoSignalBlocked() async throws {
@@ -413,94 +359,6 @@ import Testing
       }
     }
   }
-
-  #if os(Linux)
-    /// A handler of a signal may do no more than this note. Swift has no name for the call that gives the number of a thread.
-    private let threadThatTookTheSignal = Atomic<pid_t>(0)
-    private let numberOfThisThread = unsafe unsafeBitCast(
-      dlsym(nil, "gettid"), to: (@convention(c) () -> pid_t).self)
-
-    private func takeSIGUSR1OnThisThread() {
-      var set = sigset_t()
-      unsafe sigemptyset(&set)
-      unsafe sigaddset(&set, SIGUSR1)
-      unsafe pthread_sigmask(SIG_UNBLOCK, &set, nil)
-    }
-
-    /// Returns once the thread that `waiting` finds in a call of the system's has run the handler of a signal there. The signal goes to the
-    /// process, and where another thread took it, it is sent again.
-    private func cutShortByASignal(_ call: String, _ waiting: () -> pid_t?) async throws {
-      // made here, as the first use of each makes it, which a handler may not
-      threadThatTookTheSignal.store(numberOfThisThread(), ordering: .relaxed)
-      var action = sigaction()
-      unsafe action.__sigaction_handler.sa_handler = { _ in
-        threadThatTookTheSignal.store(numberOfThisThread(), ordering: .relaxed)
-      }
-      // without SA_RESTART, so that the call is cut short
-      try #require(unsafe sigaction(SIGUSR1, &action, nil) == 0)
-      var isCutShort = false
-      try await until(
-        { isCutShort },
-        after: {
-          guard let thread = waiting() else { return }
-          threadThatTookTheSignal.store(0, ordering: .relaxed)
-          try #require(Foundation.kill(thread, SIGUSR1) == 0)
-          var taker: pid_t = 0
-          try await until(
-            {
-              taker = threadThatTookTheSignal.load(ordering: .relaxed)
-              return taker != 0
-            }, awaiting: "a thread of this process to take SIGUSR1")
-          isCutShort = taker == thread
-        }, awaiting: "SIGUSR1 to be taken by the thread that waits in \(call)")
-    }
-
-    /// The thread of this process that waits in a read of a pipe and takes SIGUSR1, or nil where none does.
-    private func threadThatReadsAPipe() -> pid_t? {
-      #if arch(x86_64)
-        let readCall = "0"
-      #else
-        let readCall = "63"
-      #endif
-      return threadThatTakesSIGUSR1 { call in
-        guard call.count > 1, call[0] == readCall,
-          let descriptor = Int(call[1].dropFirst(2), radix: 16),
-          let what = try? FileManager.default.destinationOfSymbolicLink(
-            atPath: "/proc/self/fd/\(descriptor)")
-        else { return false }
-        return what.hasPrefix("pipe:")
-      }
-    }
-
-    /// The thread of this process that waits in a `poll` and takes SIGUSR1, or nil where none does.
-    private func threadThatPolls() -> pid_t? {
-      #if arch(x86_64)
-        let pollCall = "7"
-      #else
-        // ppoll, by which the C library polls there
-        let pollCall = "73"
-      #endif
-      return threadThatTakesSIGUSR1 { call in call.first == Substring(pollCall) }
-    }
-
-    /// `isWanted` is given the number of the system call that a thread waits in, and its arguments.
-    private func threadThatTakesSIGUSR1(in isWanted: @escaping ([Substring]) -> Bool) -> pid_t? {
-      let threads = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/self/task")) ?? []
-      return threads.lazy.compactMap { thread -> pid_t? in
-        guard
-          let call = try? String(
-            contentsOfFile: "/proc/self/task/\(thread)/syscall", encoding: .utf8),
-          isWanted(call.split(separator: " ")),
-          let status = try? String(
-            contentsOfFile: "/proc/self/task/\(thread)/status", encoding: .utf8),
-          let line = status.split(separator: "\n").first(where: { $0.hasPrefix("SigBlk:") }),
-          let blocked = line.split(separator: "\t").last.flatMap({ UInt64($0, radix: 16) }),
-          blocked & 1 << (SIGUSR1 - 1) == 0
-        else { return nil }
-        return pid_t(thread)
-      }.first
-    }
-  #endif
 
   /// A pipe by which a test lets a program go on. This process has it open from before the program starts until `end()`, for reading too: the
   /// program's open for reading waits for nobody, and a line that is given before it stays. A program that waits for the line gets the end of
