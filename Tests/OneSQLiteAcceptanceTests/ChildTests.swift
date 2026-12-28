@@ -99,7 +99,8 @@ import Testing
           "/usr/bin/perl",
           arguments: [
             "-e",
-            "$| = 1; if (!fork) { setpgrp(0, 0); print qq(started\\n); open(F, '<', $ARGV[0]); <F>; print qq(late\\n); exit } select(undef, undef, undef, \(patienceInSeconds))",
+            // `go` for writing too, so that its open waits for nobody, also where the line was written before it
+            "$| = 1; if (!fork) { setpgrp(0, 0); print qq(started\\n); open(F, '+<', $ARGV[0]); <F>; print qq(late\\n); exit } select(undef, undef, undef, \(patienceInSeconds))",
             go.path,
           ])
         try #require(try await child.nextLine() == "started")
@@ -160,7 +161,8 @@ import Testing
             unsafe action.__sigaction_handler.sa_handler = { _ in }
             // without SA_RESTART, so that the read is cut short
             try #require(unsafe sigaction(SIGUSR1, &action, nil) == 0)
-            let child = try Child("/bin/sh", arguments: ["-c", "read x < '\(go.path)'; echo said"])
+            let child = try Child(
+              "/bin/sh", arguments: ["-c", "read x <> '\(go.path)'; echo said"])
             let answers = Events()
             let ended = DispatchSemaphore(value: 0)
             // the threads of the tests block the signal, and a thread that one of them starts does too
