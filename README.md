@@ -354,28 +354,36 @@ file first, by this function of the shell:
 
 ```sh
 readDatabase() {
+  # The path is the first word, and options come after it. With ./ before it sqlite3 takes no name for an option or a URI
+  case $1 in /*) ;; *) set -- "./$@" ;; esac
+  if test -f "$1" && ! test -r "$1"; then
+    printf '%s\n' "$1 was not opened: it is there, and this user may not read it. That says nothing of a loss. Read it as the user that its program runs as." >&2
+    return 1
+  fi
   # wc says how many bytes the file has. SQLite takes one byte for none
   if test -f "$1" && test $(wc -c < "$1") -gt 1; then
     sqlite3 -readonly "$@"
   else
-    echo "$1 was not opened: it is empty, is no file, or cannot be read. Look whether the path is right. If it is, end no program that has the database open, open it with nothing, and take the steps of https://github.com/at-least/one-sqlite#a-log-without-its-database where its log ($1-wal, or where $1 is a link, the path that it leads to with -wal after it) has bytes, else those of https://github.com/at-least/one-sqlite#an-empty-file-without-a-log" >&2
+    printf '%s\n' "$1 was not opened: it is empty, is no file, or is in a folder that this user may not look into. The path is the first word, and options come after it. Look with sudo ls -l whether the path is right, and what is there, before you take any step. If the path is right and the file is empty or gone, end no program that has the database open, open it with nothing, and take the steps of https://github.com/at-least/one-sqlite#a-log-without-its-database where its log ($1-wal, or where $1 is a link, the path that it leads to with -wal after it) has bytes, else those of https://github.com/at-least/one-sqlite#an-empty-file-without-a-log" >&2
     return 1
   fi
 }
 
 readDatabase app.db "SELECT count(*) FROM sqlite_schema"
+readDatabase app.db -json "SELECT name FROM sqlite_schema"
 ```
 
-- Where the file is empty or not there it opens nothing, leaves each file as it is, says so on the standard error, and returns
-  1. It ends no program.
+- Where the file is empty, not there or not to be read by this user, it opens nothing, leaves each file as it is, says so on the
+  standard error, and returns 1. It ends no program.
+- The path comes first, and is the name of a file: not an option, and no URI that begins with `file:`.
 - A moment is left between the look and the open: a file that is emptied right then still costs the log.
 - Of a file with bytes `sqlite3 -readonly` changes neither the file nor its log. Where no program has the database open it
   leaves a `-shm` file, and an empty `-wal` where there was none. `sqlite3` without `-readonly` copies the log into the file
   as it ends, where it is the last to have the database open, and deletes the log.
 - It does not see that a log is another database's: `sqlite3 -readonly` then reads what that log says as this one's, with no
   error, and without `-readonly` writes that into the file.
-- `file:app.db?mode=ro` as the path does what `-readonly` does, and deletes the log beside an empty file too.
-  `file:app.db?immutable=1` changes no file that is there, but reads no log: it gives older rows with no error.
+- `sqlite3` by itself, given `file:app.db?mode=ro` as the path, does what `-readonly` does, and deletes the log beside an empty
+  file too. By `file:app.db?immutable=1` it changes no file that is there, but reads no log: it gives older rows with no error.
 
 ## Tell a first start from a lost database
 
@@ -832,11 +840,13 @@ func saveIfAFileIsLost(
     what they met.
   - The code above does the rest at its next call, whichever call met the damage, also one whose body caught the error or
     whose caller had gone. Reads go on until then, and each can let go of rows that the program's memory alone has. So **a
-    program begins no new read and no new write from the moment that an error comes for which `isOfDamagedFiles` is true, or
-    the answer `.stillOpenAsAFileIsDamaged`**, and has a loop that waits for longer than a second go on at once. The program
-    does not end. It calls `db.closeGivingUpLostFiles()` only once a person says that the rows are saved: that closes the
-    database, and copies and deletes nothing. A program that ends by `end` below, or that a person ends, needs no such call
-    and no way to be told that.
+    program asks `db.damageMet` after each call that threw, and once that is not nil it begins no new read and no new write**:
+    it is set before the call throws. The answer `.stillOpenAsAFileIsDamaged` says the same. A loop that waits for longer than
+    a second goes on at once then. Where `db.damageMet` is nil the program works on, also after an error for which
+    `isOfDamagedFiles` is true: that is so of a full-text index, as the last point here says, and where a temporary file of
+    SQLite's was cut, by the code 522. After damage the program does not end. It calls `db.closeGivingUpLostFiles()` only once
+    a person says that the rows are saved: that closes the database, and copies and deletes nothing. A program that ends by
+    `end` below, or that a person ends, needs no such call and no way to be told that.
   - The database does not know what another program alone has met, nor of damage that no call has come upon yet. Nor may it
     know by a line of `PRAGMA integrity_check` that says that the file is damaged, as that is an answer and no failure: a
     program that is given such a line notes it in `seen`, as said above, and calls neither `db.emptyWriteAheadLog()` nor

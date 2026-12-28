@@ -1168,6 +1168,41 @@ extension LossesSeen {
       }
     }
 
+    /// The code 267 is an error of which `isOfDamagedFiles` is true and `db.damageMet` says nothing: a write mends the index.
+    @Test func aFullTextIndexThatDoesNotFitItsTableStopsNoWork() async throws {
+      try await withScratch { folder in
+        let (db, program, seen) = (try await freshDatabase(folder), Program(), LossesSeen())
+        try await db.write { tx in
+          try tx.execute(
+            "CREATE TABLE \"n\" (\"id\" INTEGER PRIMARY KEY, \"body\" TEXT NOT NULL) STRICT")
+          try tx.execute("INSERT INTO \"n\" (\"body\") VALUES ('first'), ('second')")
+          try tx.execute(
+            "CREATE VIRTUAL TABLE \"f\" USING fts5(\"body\", content='n', content_rowid='id')")
+          try tx.execute("INSERT INTO \"f\" (\"f\") VALUES ('rebuild')")
+          try tx.execute("DELETE FROM \"n\" WHERE \"id\" = 1")
+        }
+        let check: SQL = "INSERT INTO \"f\" (\"f\", \"rank\") VALUES ('integrity-check', 1)"
+        let thrown = await #expect(throws: SQLiteError.self) {
+          try await db.write { tx in try tx.execute(check) }
+        }
+        guard case .failed(let failure)? = thrown else {
+          Issue.record("the check threw \(String(describing: thrown)), wanted .failed")
+          return
+        }
+        #expect(failure.extendedCode == 267)
+        #expect(failure.isOfDamagedFiles)
+        #expect(db.damageMet == nil)
+        #expect(
+          try await !program.saveIfAFileIsLost(from: db, remembering: seen, into: folder.path))
+        #expect(await program.seen.did == [])
+        try await db.write { tx in
+          try tx.execute("INSERT INTO \"f\" (\"f\") VALUES ('rebuild')")
+          try tx.execute(check)
+        }
+        #expect(await db.close() == .closed)
+      }
+    }
+
     /// What befell the files of a program that is then told to end.
     enum BeforeTheEnd: String, CaseIterable, Codable, CustomTestStringConvertible {
       case emptied = "the file was emptied"
