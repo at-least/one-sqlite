@@ -61,7 +61,6 @@ actor LossesSeen {
   }
 }
 
-/// README's "Watch the files of an open database": its program, and then its person's steps where the copy has everything.
 extension LossesSeen {
   /// Returns once the look has begun its question, as an immediate task on the caller's own actor runs up to its first wait.
   @available(macOS 26, *)
@@ -70,6 +69,7 @@ extension LossesSeen {
   }
 }
 
+/// README's "Watch the files of an open database": its program, and then its person's steps where the copy has everything.
 @Suite struct WatchFilesTests {
   actor Seen {
     private(set) var did: [String] = []

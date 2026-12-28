@@ -1031,11 +1031,12 @@ A copy that has begun goes on to its end. The time that all this takes comes off
   bytes again, and a file that was at the path, another one or the database's own, can be gone from there later, while what
   a program did there with the rows and the log stays. `saveIfAFileIsLost` is not called any more once it returned true. So
   from then on the program calls `seen.look(at: db)` itself, each second still. `end` does so once more, and tells the person
-  all that `seen` has. By an answer that names the file alone, the file and its log, or all
-  three, each as `.missing`, a copy has every row: they went all together. A file that came back, and that a look found there,
-  is told, also once it is gone again. Where another file, or the program's own, came to the path and went again between two
-  looks, or the log went first and the file before the next look, no answer may tell of it, and none ever tells that a program opened the file under a new name and changed it there: `saveIfAFileIsLost` then writes a copy, and
-  `end` takes the copy alone for enough, and it can lack rows. The steps below have the person ask about that.
+  all that `seen` has. By an answer that names the file alone, the file and its log, or all three, each as `.missing`, a copy
+  has every row: they went all together. A file that came back, and that a look found there, is told, also once it is gone
+  again. Where another file, or the program's own, came to the path and went again between two looks, or the log went first
+  and the file before the next look, no answer may tell of it, and none ever tells that a program opened the file under a new
+  name and changed it there: `saveIfAFileIsLost` then writes a copy, and `end` takes the copy alone for enough, and it can
+  lack rows. The steps below have the person ask about that.
 - `rows` has the statement of step 3 of "Have a running program give its rows" below for each key of its step 4, each
   written on one line. Nobody gives the program a key then, so it makes them by itself. The keys that the last backup lacks
   come first, of all tables, those of the table with the fewest rows before the others, and in each from the highest down.
@@ -1445,9 +1446,9 @@ the other programs that have the database open and keeps the rest out. Then go b
 so.
 
 But **where its messages say "nothing is at" of all three, `F`, `L`, and `F` with `-shm` after it, none of them says "then no
-file was lost any more", and `sudo ls -l` shows a file with bytes at `F`**, the program may only have been shut out of the folder, and its files be the ones that are there: its
-end left them as they were. No number shows it any more, but the rows do. Where step 1 has kept every other program out, and
-none has the database open:
+file was lost any more", and `sudo ls -l` shows a file with bytes at `F`**, the program may only have been shut out of the
+folder, and its files be the ones that are there: its end left them as they were. No number shows it any more, but the rows
+do. Where step 1 has kept every other program out, and none has the database open:
 
 - Copy `F`, with `L` where that is there, to a new folder, and make a second copy of that, and one of the copy that the
   program told of. The folder is shut to you too, so each copy is made with `sudo`, and then given to you by `sudo chown`.
