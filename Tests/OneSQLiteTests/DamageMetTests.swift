@@ -332,7 +332,7 @@ import Testing
         await #expect(throws: SQLiteError.self) { try await read.value }
         for answer in [try await met.value, await db.close()] {
           guard case .stillOpenAsAFileIsDamaged(let error) = answer else {
-            Issue.record("the close answered \(answer)")
+            Issue.record("db.close() answered \(answer), wanted .stillOpenAsAFileIsDamaged")
             continue
           }
           #expect(Self.isOfADamagedFile(error, at: .close), "\(error)")
@@ -457,7 +457,9 @@ import Testing
         }
       }
       guard case .failed(let failure) = met else {
-        Issue.record("the check of the index threw \(String(describing: met))")
+        Issue.record(
+          "tx.execute of fts5's 'integrity-check' threw \(String(describing: met)), wanted SQLiteError.failed"
+        )
         return
       }
       #expect(failure.extendedCode == 267)
@@ -527,7 +529,9 @@ import Testing
         try await db.read { tx in _ = try tx.oneValue(Self.count) as Int64 }
       }
       guard case .failed(let failure) = met else {
-        Issue.record("the read threw \(String(describing: met))")
+        Issue.record(
+          "db.read of oneValue(Self.count) threw \(String(describing: met)), wanted SQLiteError.failed"
+        )
         return
       }
       #expect(failure.extendedCode == wanted)

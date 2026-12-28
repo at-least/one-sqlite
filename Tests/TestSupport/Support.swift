@@ -26,6 +26,18 @@ public func permissionsBind(
   return false
 }
 
+/// The user of this process, whose files a test makes, as the words of a refusal have it: with a name where the system knows one.
+public func ownUser() -> String {
+  var entry = unsafe passwd()
+  var found: UnsafeMutablePointer<passwd>?
+  var room = [CChar](repeating: 0, count: 4096)
+  // tests that run side by side ask it, and getpwuid gives each of them the same memory
+  guard unsafe getpwuid_r(geteuid(), &entry, &room, room.count, &found) == 0,
+    let name = unsafe found?.pointee.pw_name
+  else { return "\(geteuid())" }
+  return "`\(unsafe String(cString: name))` (\(geteuid()))"
+}
+
 public func freshDatabase(_ folder: URL) async throws -> SQLiteDatabase {
   try await withTableT(
     SQLiteDatabase(path: folder.appending(path: "test.db").path, file: .mustBeNew))

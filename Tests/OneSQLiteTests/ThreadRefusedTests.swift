@@ -46,10 +46,15 @@ import Testing
           [path = path as String, folder = name as String, megabytes = megabytes as Int] in
           try requireVFSByFileName()
           let acts = Counter()
-          VFSByFileName.once(in: URL(filePath: path).deletingLastPathComponent()) {
+          let openAtTheLimit = Events()
+          let inFolder = URL(filePath: path).deletingLastPathComponent()
+          VFSByFileName.once(in: inFolder, readers: 4) {
             acts.add()
-            return acts.now == 1 || limitTheAddressSpace(toWhatItHasAnd: megabytes)
-              ? SQLITE_OK : SQLITE_IOERR
+            if acts.now == 1 { return SQLITE_OK }
+            let ofTheFile = "/\(folder)/\(VFSByFileName.actedOnAroundTheQuestionsWhetherItMoved)"
+            openAtTheLimit.add(
+              (try? "\(openPaths().filter { $0.hasSuffix(ofTheFile) }.count)") ?? "not listed")
+            return limitTheAddressSpace(toWhatItHasAnd: megabytes) ? SQLITE_OK : SQLITE_IOERR
           }
           let refused = #expect(throws: SQLiteError.self) {
             _ = try SQLiteDatabase(path: path, file: .mustBeNew)
@@ -58,6 +63,8 @@ import Testing
             refused?.description
               == "cannot open `\(path)`: the system did not start one of the 5 threads that an open database has: Resource temporarily unavailable (errno 11): close the databases that are no longer used, end threads of this program, or raise what limits its threads or its address space (ulimit -u and ulimit -v, which a systemd service has as LimitNPROC and LimitAS, and its TasksMax)"
           )
+          #expect(
+            openAtTheLimit.list == ["5"], "connections that had the file open as the limit was set")
           #expect(refused?.openAgain == .canGoThroughByItself)
           if case .cannotOpen(_, _, let failure) = refused {
             #expect(!failure.filesChangedDuringTheOpen)

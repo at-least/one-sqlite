@@ -84,7 +84,7 @@ import Testing
         let program = try Child(
           try productsFolder().appending(path: "OneSQLiteLetGoChild").path, arguments: [path],
           joiningErrors: true)
-        let line = await program.nextLine() ?? "nothing"
+        let line = try await program.nextLine() ?? "nothing"
         #expect(try program.kill() == SIGKILL)
         #expect(
           line.hasPrefix(

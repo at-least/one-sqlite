@@ -67,7 +67,9 @@ enum VFSByFileName {
     nonisolated(unsafe) let methods: UnsafePointer<sqlite3_io_methods>
   }
 
-  static func once(in folder: URL, _ act: @escaping Act) {
+  /// `readers`: of the open that the act is for, which only the two names around the questions whether the file was moved ask.
+  static func once(in folder: URL, readers: Int = 1, _ act: @escaping Act) {
+    readersOfTheOpens.withLock { $0[folder.lastPathComponent] = readers }
     _ = foldersWhoseJournalIsDeleted.withLock { $0.remove(folder.lastPathComponent) }
     acts.withLock { $0[folder.lastPathComponent] = act }
   }
@@ -85,9 +87,10 @@ enum VFSByFileName {
   static let actedOnBeforeItsSecondOpen = "acted-on-before-its-second-open.db"
   /// The same, but run twice: right before that second open, and right after it.
   static let actedOnAroundItsSecondOpen = "acted-on-around-its-second-open.db"
-  /// The same, run twice too, in an open with one reader: right before SQLite's layer is asked whether the file was moved for the
-  /// first time after both connections are open, and right after it was asked for the second time then. `SQLiteDatabase` asks it
-  /// once for each connection as the last of them is open. What each asks as it opens the file is not counted.
+  /// The same, run twice too, in an open with as many readers as `once(in:readers:_:)` is told of: right before SQLite's layer is
+  /// asked whether the file was moved for the first time after all its connections are open, and right after it was asked for the
+  /// second time then. `SQLiteDatabase` asks it once for each connection as the last of them is open. What each asks as it opens
+  /// the file is not counted.
   static let actedOnAroundTheQuestionsWhetherItMoved =
     "acted-on-around-the-questions-whether-it-moved.db"
   /// The same, but right before the first of these questions and right after that one. A refused open asks it for the writer alone:
@@ -95,8 +98,7 @@ enum VFSByFileName {
   static let actedOnAroundTheFirstQuestionWhetherItMoved =
     "acted-on-around-the-first-question-whether-it-moved.db"
   private static let questionsWhetherItMoved = Mutex<[String: Int]>([:])
-  /// Of the writer and one reader, before and after each looks at the file that it has opened.
-  private static let questionsOfTheOpens = 4
+  private static let readersOfTheOpens = Mutex<[String: Int]>([:])
 
   /// Answers with what `ask` does. The act stays given until it was run twice.
   fileprivate static func aroundAQuestionWhetherItMoved(_ path: String, _ ask: () -> Int32) -> Int32
@@ -104,7 +106,9 @@ enum VFSByFileName {
     let folder = folderName(path)
     let number = questionsWhetherItMoved.withLock {
       $0[folder, default: 0] += 1
-      return $0[folder, default: 0] - questionsOfTheOpens
+      // of the writer and each reader, before and after each looks at the file that it has opened
+      return $0[folder, default: 0] - 2
+        * (1 + readersOfTheOpens.withLock { $0[folder, default: 1] })
     }
     if number == 1, let act = acts.withLock({ $0[folder] }) {
       let answer = act()

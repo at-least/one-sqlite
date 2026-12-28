@@ -22,7 +22,8 @@ public final class Child: Sendable {
   private let executable: String
   private let pid: Int32
   private let output: Int32
-  /// `isEnded`: whether `kill()` or `toItsEnd(within:awaiting:)` was called, each of which gives `pid` and `output` free.
+  /// `isEnded`: whether `kill()` or `toItsEnd(within:awaiting:)` was called, or a `nextLine` gave up, each of which gives
+  /// `pid` and `output` free.
   /// `readers`: the threads that read `output`. It is closed by the last of them once the program is ended, or by `kill()`
   /// where none reads, so that no thread reads a descriptor that was closed, which may be another file's by then.
   private let state = Mutex((isEnded: false, readers: 0))
@@ -158,25 +159,76 @@ public final class Child: Sendable {
     }
   }
 
-  /// The next line the program prints, or nil once its output has ended; a last line without its newline is dropped. Stops the
-  /// tests where `kill` or `toItsEnd` was called before.
-  public func nextLine(file: String = #fileID, line: Int = #line) async -> String? {
+  /// The next line the program prints, or nil once its output has ended; a last line without its newline is dropped. Where
+  /// neither has come within `patience`, the program is killed with what it started in its process group, and `NeverHappened`
+  /// thrown, with what it had printed of the line: that ends the program as `kill` does. Stops the tests where the program
+  /// was ended before.
+  public func nextLine(
+    within patience: DispatchTimeInterval = TestSupport.patience, file: String = #fileID,
+    line: Int = #line
+  ) async throws -> String? {
     startToRead(by: "nextLine()", file: file, line: line)
-    return await withCheckedContinuation { continuation in
+    return try await withCheckedThrowingContinuation { continuation in
       // its own: it is held until the program prints
       Thread { [self] in
-        var bytes: [UInt8] = []
-        var byte: UInt8 = 0
-        var isALine = false
-        while !isALine,
-          withUnsafeMutableBytes(of: &byte, { unsafe readSome(into: $0) }) == 1
-        {
-          if byte == 10 { isALine = true } else { bytes.append(byte) }
-        }
+        let read = Result { try readLine(within: patience, file: file, line: line) }
         endToRead()
-        continuation.resume(returning: isALine ? String(decoding: bytes, as: UTF8.self) : nil)
+        continuation.resume(with: read)
       }.start()
     }
+  }
+
+  private func readLine(within patience: DispatchTimeInterval, file: String, line: Int) throws
+    -> String?
+  {
+    let deadline = DispatchTime.now() + patience
+    var bytes: [UInt8] = []
+    var byte: UInt8 = 0
+    while true {
+      let now = DispatchTime.now()
+      // rounded up, as a poll of 0 ms before the deadline would give up too early
+      let left =
+        now < deadline
+        ? min((deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000 + 1, 60_000) : 0
+      guard isReadable(within: Int32(left)) else {
+        if left > 0 { continue }
+        break
+      }
+      guard withUnsafeMutableBytes(of: &byte, { unsafe readSome(into: $0) }) == 1 else {
+        return nil
+      }
+      if byte == 10 { return String(decoding: bytes, as: UTF8.self) }
+      bytes.append(byte)
+      // a program that prints on and on without a newline
+      if left == 0 { break }
+    }
+    // else `kill()` was called while the line was awaited, and the pid is another's to use by now
+    let isMineToEnd = state.withLock { state in
+      defer { state.isEnded = true }
+      return !state.isEnded
+    }
+    if isMineToEnd {
+      signalKill()
+      _ = try status()
+    }
+    let printed = String(decoding: bytes, as: UTF8.self)
+    throw NeverHappened(
+      "a line that \(executable) prints (of it, it had printed \(printed.debugDescription))",
+      waited: patience, file: file, line: line)
+  }
+
+  /// Whether a read of the output would give something, or its end, within `milliseconds`.
+  private func isReadable(within milliseconds: Int32) -> Bool {
+    var asked = pollfd(fd: output, events: Int16(POLLIN), revents: 0)
+    let answer = unsafe poll(&asked, 1, milliseconds)
+    let code = errno
+    if answer >= 0 { return answer > 0 }
+    // a signal that the process got says nothing of the output
+    if code == EINTR { return false }
+    fatalError(
+      "Child could not wait for what \(executable) prints: poll(\(output)) failed with errno \(code), \(unsafe String(cString: strerror(code))), wanted 0 or 1: "
+        + "the fix cannot be known from here; look at that error"
+    )
   }
 
   /// What `read` gives of the output: 0 once it has ended.
@@ -227,7 +279,7 @@ public final class Child: Sendable {
   private func stopWhereEnded(_ isEnded: Bool, by call: String, file: String, line: Int) {
     guard !isEnded else {
       fatalError(
-        "Child's \(call), called at \(file):\(line), found \(executable) ended by an earlier kill() or toItsEnd(within:awaiting:), wanted no call after the one that ends it: "
+        "Child's \(call), called at \(file):\(line), found \(executable) ended by an earlier kill() or toItsEnd(within:awaiting:), or by a nextLine() that threw NeverHappened, wanted no call after the one that ends it: "
           + "its pid and its descriptor may be another program's and another test's by now; delete this call, or the earlier one"
       )
     }
@@ -237,6 +289,23 @@ public final class Child: Sendable {
   private func signalKill() {
     _ = Foundation.kill(-pid, SIGKILL)
     _ = Foundation.kill(pid, SIGKILL)
+  }
+
+  /// Returns once the program has ended, and leaves its pid the program's until `status()`, so that a kill meanwhile can meet no
+  /// other one; or once the system says that it cannot tell, whose error `status()` then throws.
+  private func waitForTheEnd() {
+    // allocated, as a variable of the type is unsafe to the compiler on macOS, where it holds a pointer, and not on Linux
+    let told = UnsafeMutablePointer<siginfo_t>.allocate(capacity: 1)
+    defer { unsafe told.deallocate() }
+    while true {
+      let answer = unsafe waitid(P_PID, id_t(pid), told, WEXITED | WNOWAIT)
+      let code = errno
+      if answer == -1, code == EINTR { continue }
+      guard answer == 0, unsafe told.pointee.si_code == Int32(CLD_STOPPED) else { return }
+      // macOS answers for a program that has stopped too, which WEXITED does not ask for, and again at once until that stop is
+      // taken. This takes it, and nothing of a program that has ended since
+      _ = unsafe waitid(P_PID, id_t(pid), told, WSTOPPED | WNOHANG)
+    }
   }
 
   /// As waitpid gives it, which waits for the program's end and gives its pid free.
@@ -262,7 +331,7 @@ public final class Child: Sendable {
 
   /// Holds its thread until the program has ended, and gives all that it printed. Called in place of `nextLine` and `kill`.
   /// Where the program has not ended within `patience` it is killed with what it started in its process group, and
-  /// `NeverHappened` thrown, with what it had printed. Stops the tests where `kill` or `toItsEnd` was called before.
+  /// `NeverHappened` thrown, with what it had printed. Stops the tests where the program was ended before.
   public func toItsEnd(
     within patience: DispatchTimeInterval, awaiting event: String,
     file: String = #fileID, line: Int = #line
@@ -282,24 +351,18 @@ public final class Child: Sendable {
     }.start()
     // a thread of its own, which has ended once `exited` is signalled: the pid is waited for by none after `status()` gave it free
     Thread { [self] in
-      // the pid stays the program's until `status()`, so that the kill below can meet no other one
-      withUnsafeTemporaryAllocation(of: siginfo_t.self, capacity: 1) {
-        // one that a signal cut short says nothing of the program
-        while unsafe waitid(P_PID, id_t(pid), $0.baseAddress, WEXITED | WNOWAIT) == -1,
-          errno == EINTR
-        {}
-      }
+      waitForTheEnd()
       exited.signal()
     }.start()
     let deadline = DispatchTime.now() + patience
-    guard outputEnded.wait(timeout: deadline) == .success,
-      exited.wait(timeout: deadline) == .success
-    else {
+    let isOutputEnded = outputEnded.wait(timeout: deadline) == .success
+    guard isOutputEnded, exited.wait(timeout: deadline) == .success else {
       signalKill()
       // Not by the caller's patience, which may be too short for these threads to run
       if exited.wait(timeout: .now() + TestSupport.patience) == .success { _ = try status() }
-      // for the last of what it printed; bounded, as a program that it started in another group may hold the output open
-      _ = outputEnded.wait(timeout: .now() + TestSupport.patience)
+      // for the last of what it printed; bounded, as a program that it started in another group may hold the output open.
+      // Not where the output had ended: that signal is taken, and no other comes
+      if !isOutputEnded { _ = outputEnded.wait(timeout: .now() + TestSupport.patience) }
       throw NeverHappened(
         "\(event) (it had printed \(printed.text.debugDescription))", waited: patience, file: file,
         line: line)

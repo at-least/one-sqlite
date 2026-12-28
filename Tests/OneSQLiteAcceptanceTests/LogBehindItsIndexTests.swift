@@ -105,9 +105,9 @@ import Testing
         ])
     if isCopied {
       // the log's pages, and how many of them are in the file
-      try #require(await child.nextLine() == "0|1|1")
+      try #require(try await child.nextLine() == "0|1|1")
     }
-    try #require(await child.nextLine() == "it has written")
+    try #require(try await child.nextLine() == "it has written")
     return child
   }
 

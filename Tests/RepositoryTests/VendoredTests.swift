@@ -162,6 +162,18 @@ import Testing
         "the target: name: \"theirs\"", "the target",
         "has the line \"Goes-With: Package.swift, the target\", wanted "
       ),
+      (
+        " SHA-256 ", " SHA256 ",
+        "has the line \"Test: Sources/theirs/theirs.c SHA256 "
+      ),
+      (
+        "Goes-With: Package.swift,", "Test: Sources/theirs/other.c\nGoes-With: Package.swift,",
+        "has the line \"Test: Sources/theirs/other.c\", wanted \"Test: <path> SHA-256 <hex>\""
+      ),
+      (
+        "\nGoes-With: Package.swift,", " \nGoes-With: Package.swift,",
+        "wanted \"Test: <path> SHA-256 <hex>\""
+      ),
     ])
     func aHeadThatDoesNotNameWhatGoesWithItsPatchIsRefused(
       _ line: String, written other: String, saying words: String
@@ -175,6 +187,23 @@ import Testing
         #expect(
           refused?.description.contains(words) == true,
           "the refusal says: \(refused?.description ?? "nothing")")
+      }
+    }
+
+    @Test func aGitGrepThatFailsIsThrownWithItsCommandAndItsStatus() async throws {
+      try await withCheckout { checkout in
+        // git grep refuses it, and git ls-files, which the rule runs first, does not look
+        _ = try await answer(
+          ["git", "config", "grep.threads", "-1"], in: checkout,
+          fix: "git's words above say what it lacks")
+        let refused = await #expect(throws: TestSupportFailure.self) {
+          try await refuseHeadsThatDoNotNameWhatGoesWithThePatch(in: checkout)
+        }
+        #expect(
+          refused?.description.contains(
+            "git grep --untracked -zlF -e theirs -- . :!\(patchFolder), which looks for what names the test that "
+              + "\(patchFolder)/\(firstPatch) carries, ended with 128, wanted 0 or 1: the fix cannot be known from here"
+          ) == true, "the refusal says: \(refused?.description ?? "nothing")")
       }
     }
 
@@ -472,7 +501,8 @@ import Testing
   }
 
   /// The lines `Goes-With:` of the patches' heads are what somebody deletes with a patch, as scripts/update-sqlite.sh tells
-  /// them: each names what is there, and none is left out that names the test of SQLite's own.
+  /// them: each names what is there, and none is left out that names the test of SQLite's own. That test is named by a line
+  /// `Test:`, which is refused in another form.
   private func refuseHeadsThatDoNotNameWhatGoesWithThePatch(in checkout: URL) async throws {
     let start = "Goes-With: "
     var faults: [String] = []
@@ -481,6 +511,13 @@ import Testing
       let head = try head(ofPatch: name, in: checkout)
       let tests = testsOfSQLites(head: head).map(\.file)
       var going = tests
+      // a line that `testsOfSQLites(head:)` passes over would note a test that nothing compares
+      for line in head.split(separator: "\n")
+      where line.hasPrefix("Test:")
+        && line.wholeMatch(of: #/Test: (\S+) SHA-256 (\S+)/#) == nil
+      {
+        faults.append("\(patch) has the line \"\(line)\", wanted \"Test: <path> SHA-256 <hex>\"")
+      }
       for line in head.split(separator: "\n") where line.hasPrefix(start) {
         guard let parts = line.wholeMatch(of: #/Goes-With: ([^,]+)(?:, [^:]+: (.+))?/#)?.output
         else {
@@ -501,11 +538,15 @@ import Testing
       for test in tests {
         let named = URL(filePath: test).deletingPathExtension().lastPathComponent
         // the test itself has its name in most cases, and git grep ends with 1 where no file has it
-        let found = try await runToItsEnd(
-          ["git", "grep", "--untracked", "-zlF", "-e", named, "--", ".", ":!\(patchFolder)"],
-          in: checkout)
+        let search = [
+          "git", "grep", "--untracked", "-zlF", "-e", named, "--", ".", ":!\(patchFolder)",
+        ]
+        let found = try await runToItsEnd(search, in: checkout)
         guard found.status <= 1 else {
-          throw TestSupportFailure("\(found.errors)git grep … ended with \(found.status)")
+          throw TestSupportFailure(
+            "\(found.errors)\(search.joined(separator: " ")), which looks for what names the test that \(patch) carries, "
+              + "ended with \(found.status), wanted 0 or 1: the fix cannot be known from here; look at git's error above"
+          )
         }
         let files = found.printed.split(separator: "\0").map(String.init)
         for file in files where !going.contains(file) {
