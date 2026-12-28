@@ -122,8 +122,13 @@ public final class Child: Sendable {
     defer { unsafe attributes.deallocate() }
     unsafe posix_spawnattr_init(attributes)
     defer { unsafe posix_spawnattr_destroy(attributes) }
-    unsafe posix_spawnattr_setflags(attributes, Int16(POSIX_SPAWN_SETPGROUP))
+    unsafe posix_spawnattr_setflags(
+      attributes, Int16(POSIX_SPAWN_SETPGROUP) | Int16(POSIX_SPAWN_SETSIGMASK))
     unsafe posix_spawnattr_setpgroup(attributes, 0)
+    // the threads that run the tests block most signals, and the program would have them blocked too: its own alarm would not end it
+    var none = sigset_t()
+    unsafe sigemptyset(&none)
+    unsafe posix_spawnattr_setsigmask(attributes, &none)
     let argv: [UnsafeMutablePointer<CChar>?] =
       unsafe ([executable] + arguments).map { unsafe strdup($0) } + [nil]
     defer { for unsafe arg in unsafe argv { unsafe free(arg) } }
@@ -163,24 +168,30 @@ public final class Child: Sendable {
   /// neither has come within `patience`, the program is killed with what it started in its process group, and `NeverHappened`
   /// thrown, with what it had printed of the line: that ends the program as `kill` does. Stops the tests where the program
   /// was ended before.
+  /// `beforeGivingUp`: for the test of this call alone. It is run once `patience` is over, before the look whether the program was ended
+  /// meanwhile.
   public func nextLine(
-    within patience: DispatchTimeInterval = TestSupport.patience, file: String = #fileID,
+    within patience: DispatchTimeInterval = TestSupport.patience,
+    beforeGivingUp: @escaping @Sendable () throws -> Void = {}, file: String = #fileID,
     line: Int = #line
   ) async throws -> String? {
     startToRead(by: "nextLine()", file: file, line: line)
     return try await withCheckedThrowingContinuation { continuation in
       // its own: it is held until the program prints
       Thread { [self] in
-        let read = Result { try readLine(within: patience, file: file, line: line) }
+        let read = Result {
+          try readLine(within: patience, beforeGivingUp: beforeGivingUp, file: file, line: line)
+        }
         endToRead()
         continuation.resume(with: read)
       }.start()
     }
   }
 
-  private func readLine(within patience: DispatchTimeInterval, file: String, line: Int) throws
-    -> String?
-  {
+  private func readLine(
+    within patience: DispatchTimeInterval, beforeGivingUp: () throws -> Void, file: String,
+    line: Int
+  ) throws -> String? {
     let deadline = DispatchTime.now() + patience
     var bytes: [UInt8] = []
     var byte: UInt8 = 0
@@ -202,6 +213,7 @@ public final class Child: Sendable {
       // a program that prints on and on without a newline
       if left == 0 { break }
     }
+    try beforeGivingUp()
     // else `kill()` was called while the line was awaited, and the pid is another's to use by now
     let isMineToEnd = state.withLock { state in
       defer { state.isEnded = true }
