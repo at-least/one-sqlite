@@ -1106,30 +1106,41 @@ struct ReadLimit: Sendable {
   }
 
   /// Where this connection has a log open that is gone from its path, or another is there. One that has none open lost none, as
-  /// before its first read of a database, or of a file that is not in WAL.
+  /// before its first read of a database, or of a file that is not in WAL. For an open, which is refused by it, also where the system does
+  /// not answer.
   var hasLostItsLog: Bool {
     guard unsafe logThatIsOpen != nil else { return false }
     let path = pathOfItsLog
-    return !isItsLog(at: path, found: FileIdentity.Look(at: path))
+    do throws(FileIdentity.NotAnswered) {
+      return try !isItsLog(at: path, found: FileIdentity.Look(at: path))
+    } catch {
+      return true
+    }
   }
 
   /// Whether the file that `look` found at `path` is the log that this connection has open. Every comparison of a log with what is at its path is
   /// this one.
-  private func isItsLog(at path: [CChar], found look: FileIdentity.Look) -> Bool {
+  private func isItsLog(at path: [CChar], found look: FileIdentity.Look)
+    throws(FileIdentity.NotAnswered) -> Bool
+  {
     guard let itsLog, let found = look.file else { return false }
-    return found == itsLog || holdsItsLogByAnotherNumber(path)
+    if found == itsLog { return true }
+    return try holdsItsLogByAnotherNumber(path)
   }
 
-  private func holdsItsLogByAnotherNumber(_ path: [CChar]) -> Bool {
-    // the two calls after it follow a link
-    FileIdentity(at: path) != nil && FileIdentity.changesWithTheFirstByte(at: path)
-      && holdsWhatItsLogHolds(path)
+  /// Of a path where no link stands: each call in it follows one.
+  private func holdsItsLogByAnotherNumber(_ path: [CChar]) throws(FileIdentity.NotAnswered) -> Bool
+  {
+    guard try FileIdentity.changesWithTheFirstByte(at: path) else { return false }
+    return try holdsWhatItsLogHolds(path)
   }
 
   /// For an open, which asks it of each connection where the numbers that they noted are not one: the first write of another program
-  /// can come between two of their looks, and give the log another number.
+  /// can come between two of their looks, and give the log another number. False also where the system does not answer.
   var hasTheLogAtThePathByAnotherNumber: Bool {
-    itsLog != nil && holdsItsLogByAnotherNumber(pathOfItsLog)
+    let path = pathOfItsLog
+    return itsLog != nil && FileIdentity(at: path) != nil
+      && (try? holdsItsLogByAnotherNumber(path)) == true
   }
 
   /// SQLite's file of the log. In a journal mode that keeps no log it answers with the journal's, which is open in a
@@ -1172,7 +1183,7 @@ struct ReadLimit: Sendable {
 
   private func refuseTheLookWhereATestHasIt() throws(SQLiteError) {
     if isTheLookForLostFilesRefused {
-      throw refusalOfTheFile(SQLITE_IOERR | (7 << 8), during: .lostFiles)
+      throw refusalOfTheFile(Self.fileNotAnswered, during: .lostFiles)
     }
   }
 
@@ -1182,7 +1193,8 @@ struct ReadLimit: Sendable {
     return try losses.look(filesThatAreLostNow)
   }
 
-  /// Asks the system alone, and takes no lock. One question for each path: `FileIdentity.Look` says why.
+  /// Asks the system alone, and takes no lock. One question for each path: `FileIdentity.Look` says why. Whole or none: a list that says
+  /// nothing of a path that the system did not answer about would be read as that file's being there.
   private func filesThatAreLostNow() throws(SQLiteError) -> [SQLiteLostFile] {
     try refuseTheLookWhereATestHasIt()
     var lost: [SQLiteLostFile] = []
@@ -1190,32 +1202,66 @@ struct ReadLimit: Sendable {
       lost.append(SQLiteLostFile(kind, path: FileLayer.text(of: path), loss: loss))
     }
     let file = pathOfItsFile
-    if let loss = lossOfItsFile(at: file) {
-      note(.database, at: file, loss)
+    let lossOfItsFile = try answered { () throws(FileIdentity.NotAnswered) in
+      try lossOfItsFile(at: file)
+    }
+    if let lossOfItsFile {
+      note(.database, at: file, lossOfItsFile)
     } else if try isItsFileEmptied {
       note(.database, at: file, .emptied)
     }
     let log = pathOfItsLog
-    let atTheLog = FileIdentity.Look(at: log)
-    if !isItsLog(at: log, found: atTheLog) { note(.log, at: log, atTheLog.lossOfAnother) }
+    let lossOfItsLog = try answered { () throws(FileIdentity.NotAnswered) in
+      let found = try FileIdentity.Look(at: log)
+      return try isItsLog(at: log, found: found) ? nil : found.lossOfAnother
+    }
+    if let lossOfItsLog { note(.log, at: log, lossOfItsLog) }
     let sharedMemory = pathOfItsSharedMemory
-    let atTheSharedMemory = FileIdentity.Look(at: sharedMemory)
+    let atTheSharedMemory = try answered { () throws(FileIdentity.NotAnswered) in
+      try FileIdentity.Look(at: sharedMemory)
+    }
     if atTheSharedMemory.file == nil || atTheSharedMemory.file != itsSharedMemory {
       note(.sharedMemory, at: sharedMemory, atTheSharedMemory.lossOfAnother)
     }
     return lost
   }
 
+  /// What `look` found, for `lostFiles()`, with the error that says of which path the system did not answer, and what it said.
+  private func answered<Found>(_ look: () throws(FileIdentity.NotAnswered) -> Found)
+    throws(SQLiteError) -> Found
+  {
+    do throws(FileIdentity.NotAnswered) {
+      return try look()
+    } catch {
+      throw .failed(
+        SQLiteFailure(
+          code: SQLITE_IOERR, extendedCode: Self.fileNotAnswered,
+          message:
+            "the system did not say what is at `\(FileLayer.text(of: error.path))`: \(unsafe String(cString: strerror(error.reason))) (errno \(error.reason))",
+          sql: "", step: .lostFiles, busyTimeout: busyWait.timeout, log: ownLog))
+    }
+  }
+
+  /// SQLITE_IOERR_FSTAT, a macro Swift is not given: the system does not say what it knows of a file.
+  private static let fileNotAnswered = SQLITE_IOERR | (7 << 8)
+
   /// Nil where the file is at its path. SQLite is asked for its number only where the one of the open is not known, as in `itsFile`.
-  private func lossOfItsFile(at path: [CChar]) -> SQLiteLostFile.Loss? {
-    let found = FileIdentity.Look(at: path)
-    let isIts =
-      if let itsFileOnceOpened {
-        found.file == itsFileOnceOpened
-      } else {
-        found.file != nil && !hasItsFileMoved
+  private func lossOfItsFile(at path: [CChar]) throws(FileIdentity.NotAnswered)
+    -> SQLiteLostFile.Loss?
+  {
+    let found = try FileIdentity.Look(at: path)
+    guard let its = itsFileOnceOpened else {
+      guard found.file != nil else { return found.lossOfAnother }
+      // SQLite says of a file that it was moved also where the system did not answer it, and the reason stands in errno alone
+      errno = 0
+      let hasMoved = hasItsFileMoved
+      let reason = errno
+      if hasMoved, reason != 0, let failure = FileIdentity.NotAnswered(reason, at: path) {
+        throw failure
       }
-    return isIts ? nil : found.lossOfAnother
+      return hasMoved ? found.lossOfAnother : nil
+    }
+    return found.file == its ? nil : found.lossOfAnother
   }
 
   /// Of the file that is open here, also where it is at its path no more. A database that was opened has bytes in its file.
@@ -1233,8 +1279,10 @@ struct ReadLimit: Sendable {
   /// the path is another program's, and the first write into either tells them apart.
   ///
   /// The file is opened and closed here, unlike the database's own file: SQLite has no lock on a log, which the close would drop.
-  func holdsWhatItsLogHolds(_ path: [CChar]) -> Bool {
-    Self.isOneLog({ logNow }, { Self.log(at: path) })
+  func holdsWhatItsLogHolds(_ path: [CChar]) throws(FileIdentity.NotAnswered) -> Bool {
+    try Self.isOneLog(
+      { () throws(FileIdentity.NotAnswered) in try logNow },
+      { () throws(FileIdentity.NotAnswered) in try Self.log(at: path) })
   }
 
   /// What tells a log at one moment: its length and its first bytes.
@@ -1245,12 +1293,14 @@ struct ReadLimit: Sendable {
 
   /// Whether what `own` reads is the same file as what `there` reads. Both are read again and again, as another connection can add to the
   /// log, empty it or begin it anew between the two: that they differ counts only where `own` is the same before and after `there`, but for
-  /// a length that has grown meanwhile. False where either cannot be read.
-  static func isOneLog(_ own: () -> LogNow?, _ there: () -> LogNow?) -> Bool {
-    guard var before = own() else { return false }
+  /// a length that has grown meanwhile. False where either is none.
+  static func isOneLog<Failure: Error>(
+    _ own: () throws(Failure) -> LogNow?, _ there: () throws(Failure) -> LogNow?
+  ) throws(Failure) -> Bool {
+    guard var before = try own() else { return false }
     // as often as `lacksPagesOfItsLog()` looks. A log that is begun anew in each of so many looks is one that nobody has seen
     for _ in 0..<100 {
-      guard let found = there(), let after = own() else { return false }
+      guard let found = try there(), let after = try own() else { return false }
       if found.firstBytes == after.firstBytes, after.firstBytes == before.firstBytes,
         (before.size...max(before.size, after.size)).contains(found.size)
       {
@@ -1264,27 +1314,40 @@ struct ReadLimit: Sendable {
 
   /// Of the log that this connection has open.
   private var logNow: LogNow? {
-    guard let (log, methods) = unsafe itsLogUnwatched else { return nil }
-    var size: Int64 = 0
-    guard unsafe methods.pointee.xFileSize(log, &size) == SQLITE_OK else { return nil }
-    var bytes = [UInt8](repeating: 0, count: Int(min(size, Int64(Self.headerOfALog))))
-    let read =
-      bytes.isEmpty
-      ? SQLITE_OK : unsafe methods.pointee.xRead(log, &bytes, Int32(bytes.count), 0)
-    // cut since it was measured: SQLite has put zeros in the place of what is gone, and the next look finds another length
-    guard read == SQLITE_OK || read == Self.shortRead else { return nil }
-    return LogNow(size: size, firstBytes: bytes)
+    get throws(FileIdentity.NotAnswered) {
+      guard let (log, methods) = unsafe itsLogUnwatched else { return nil }
+      var size: Int64 = 0
+      guard unsafe methods.pointee.xFileSize(log, &size) == SQLITE_OK else {
+        throw FileIdentity.NotAnswered(ofTheOpenFileAt: pathOfItsLog, errno)
+      }
+      var bytes = [UInt8](repeating: 0, count: Int(min(size, Int64(Self.headerOfALog))))
+      let read =
+        bytes.isEmpty
+        ? SQLITE_OK : unsafe methods.pointee.xRead(log, &bytes, Int32(bytes.count), 0)
+      // cut since it was measured: SQLite has put zeros in the place of what is gone, and the next look finds another length
+      guard read == SQLITE_OK || read == Self.shortRead else {
+        throw FileIdentity.NotAnswered(ofTheOpenFileAt: pathOfItsLog, errno)
+      }
+      return LogNow(size: size, firstBytes: bytes)
+    }
   }
 
-  private static func log(at path: [CChar]) -> LogNow? {
+  private static func log(at path: [CChar]) throws(FileIdentity.NotAnswered) -> LogNow? {
     let file = unsafe open(path, O_RDONLY | O_CLOEXEC)
-    guard file >= 0 else { return nil }
+    guard file >= 0 else {
+      if let failure = FileIdentity.NotAnswered(errno, at: path) { throw failure }
+      return nil
+    }
     defer { _ = Foundation.close(file) }
     var found = stat()
-    guard unsafe fstat(file, &found) == 0 else { return nil }
+    guard unsafe fstat(file, &found) == 0 else {
+      throw FileIdentity.NotAnswered(ofTheOpenFileAt: path, errno)
+    }
     let size = Int64(found.st_size)
     var bytes = [UInt8](repeating: 0, count: Int(min(size, Int64(headerOfALog))))
-    guard unsafe pread(file, &bytes, bytes.count, 0) >= 0 else { return nil }
+    guard unsafe pread(file, &bytes, bytes.count, 0) >= 0 else {
+      throw FileIdentity.NotAnswered(ofTheOpenFileAt: path, errno)
+    }
     return LogNow(size: size, firstBytes: bytes)
   }
 
@@ -1638,7 +1701,7 @@ struct ReadLimit: Sendable {
     var answer = unsafe methods.pointee.xFileSize(file, &size)
     // SQLite asks the system once. A file system in user space (FUSE) can answer that a signal came, and the next call then has the
     // length; every other reason stands a moment later too
-    while answer == SQLITE_IOERR | (7 << 8), errno == EINTR {
+    while answer == Self.fileNotAnswered, errno == EINTR {
       answer = unsafe methods.pointee.xFileSize(file, &size)
     }
     guard answer == SQLITE_OK else { throw refusalOfTheFile(answer, during: step) }

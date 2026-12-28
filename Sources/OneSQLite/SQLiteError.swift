@@ -20,7 +20,8 @@ public enum SQLiteStep: Hashable, Sendable {
   case writeCopy
   /// Inside `SQLiteClose.stillOpenAsAFileIsDamaged`, and thrown by no call.
   case close
-  /// The system did not say how large the database's file is.
+  /// The system did not say what is at the path of the database's file, of its log or of the `-shm` file, and `SQLiteFailure.message` is
+  /// the package's own words for which it was asked for and what it said; or it did not say how large the database's file is.
   case lostFiles
   /// Of `db.damageMet` alone, and thrown by no call: what an earlier call on the database met, whichever it was.
   case damageMet

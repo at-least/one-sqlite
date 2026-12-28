@@ -72,7 +72,7 @@ import Testing
       let (db, path) = try await Self.databaseGrownInItsLog(folder)
       let done = Self.emptyTheLogOnce(in: folder, of: path)
       let isIts = await db.readers.afterTheCalls {
-        $0.holdsWhatItsLogHolds(Array((path + "-wal").utf8CString))
+        (try? $0.holdsWhatItsLogHolds(Array((path + "-wal").utf8CString))) == true
       }
       #expect(isIts == true)
       #expect(done.list == ["the log was emptied"])

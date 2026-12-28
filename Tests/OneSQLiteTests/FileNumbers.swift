@@ -60,6 +60,22 @@ enum FileNumbers {
     return try await body()
   }
 
+  private static let unanswered = Mutex<[String: Int32]>([:])
+
+  /// While `body` runs, the system does not answer the next `lstat` of `path`: that one fails with `reason`, and each after it has the
+  /// system's answer. An issue is recorded where nothing asked.
+  static func notAnswering<T>(
+    theNextLookAt path: String, by reason: Int32, while body: () async throws -> T
+  ) async rethrows -> T {
+    unanswered.withLock { $0[path] = reason }
+    defer {
+      if unanswered.withLock({ $0.removeValue(forKey: path) }) != nil {
+        Issue.record("no lstat of \(path) came, so the answer of the system was withheld from none")
+      }
+    }
+    return try await body()
+  }
+
   private static func number(aFileOnAnotherDisk found: inout stat) {
     guard found.st_mode & 0o777 == mark else { return }
     let its = Numbers(found)
@@ -121,6 +137,13 @@ enum FileNumbers {
   fileprivate static func answer(
     ofLstat path: UnsafePointer<CChar>, _ found: UnsafeMutablePointer<stat>
   ) -> Int32 {
+    let reason = unanswered.withLock { unanswered in
+      unanswered.isEmpty ? nil : unsafe unanswered.removeValue(forKey: String(cString: path))
+    }
+    if let reason {
+      errno = reason
+      return -1
+    }
     let answer = unsafe systemsLstat(path, found)
     if answer == 0 {
       unsafe number(aFileOnAnotherDisk: &found.pointee)

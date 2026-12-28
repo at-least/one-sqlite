@@ -15,22 +15,22 @@ import Testing
       func write(_ sql: SQL) throws {
         _ = try connection.execute(sql.text, binding: sql.binds, pieces: sql.pieces)
       }
-      func holds(_ path: String) -> Bool {
-        connection.holdsWhatItsLogHolds(Array(path.utf8CString))
+      func holds(_ path: String) throws -> Bool {
+        try connection.holdsWhatItsLogHolds(Array(path.utf8CString))
       }
       try write("CREATE TABLE \"t\" (\"x\" INTEGER NOT NULL) STRICT")
       let (log, copy) = (path + "-wal", path + ".copy")
       try FileManager.default.copyItem(atPath: log, toPath: copy)
-      #expect(holds(log))
-      #expect(holds(copy))
+      #expect(try holds(log))
+      #expect(try holds(copy))
       try write("INSERT INTO \"t\" VALUES (1)")
-      #expect(holds(log))
-      #expect(!holds(copy), "it lacks what was written since")
+      #expect(try holds(log))
+      #expect(try !holds(copy), "it lacks what was written since")
       var bytes = try Data(contentsOf: URL(filePath: log))
       bytes[16] ^= 1
       try bytes.write(to: URL(filePath: copy))
-      #expect(!holds(copy), "it is as long, and has another salt")
-      #expect(!holds(path + ".none"))
+      #expect(try !holds(copy), "it is as long, and has another salt")
+      #expect(try !holds(path + ".none"))
     }
   }
 
@@ -41,8 +41,8 @@ import Testing
       let path = try realPath(folder) + "/test.db"
       let connection = try Connection(writing: path, file: .mustBeNew, busyTimeout: .seconds(1))
       defer { connection.close() }
-      func holds(_ path: String) -> Bool {
-        connection.holdsWhatItsLogHolds(Array(path.utf8CString))
+      func holds(_ path: String) throws -> Bool {
+        try connection.holdsWhatItsLogHolds(Array(path.utf8CString))
       }
       func write(_ sql: SQL) throws {
         _ = try connection.execute(sql.text, binding: sql.binds, pieces: sql.pieces)
@@ -50,17 +50,17 @@ import Testing
       try write("CREATE TABLE \"t\" (\"x\" INTEGER)")
       let (log, other) = (path + "-wal", path + ".other")
       try Data().write(to: URL(filePath: other))
-      #expect(!holds(other), "the one that is open has pages to lose")
+      #expect(try !holds(other), "the one that is open has pages to lose")
       _ = try connection.pragma("PRAGMA wal_checkpoint(TRUNCATE)", during: .open)
       try #require(FileManager.default.contents(atPath: log) == Data())
-      #expect(holds(log))
-      #expect(holds(other), "another program's, before its first write")
+      #expect(try holds(log))
+      #expect(try holds(other), "another program's, before its first write")
       try Data(count: 1).write(to: URL(filePath: other))
-      #expect(!holds(other))
+      #expect(try !holds(other))
       try Data().write(to: URL(filePath: other))
       try write("INSERT INTO \"t\" VALUES (1)")
-      #expect(!holds(other))
-      #expect(holds(log))
+      #expect(try !holds(other))
+      #expect(try holds(log))
     }
   }
 

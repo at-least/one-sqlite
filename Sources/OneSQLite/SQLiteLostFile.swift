@@ -11,7 +11,9 @@ public struct SQLiteLostFile: Hashable, Sendable, CustomStringConvertible {
   }
 
   public enum Loss: Hashable, Sendable {
-    /// The file was deleted or moved, and nothing is at the path, or its folder is one that this process may not search.
+    /// The file was deleted or moved, and nothing is at the path, or a folder on the way is gone, is one that this process may not search, or
+    /// is a link that leads nowhere. By each of these the system says that the program does not get to its file there. Where the system
+    /// fails to say what is at the path, as for a fault of the disk, no file is told as lost: `db.lostFiles()` throws.
     case missing
     /// The file was deleted or moved, and something else is at the path: another file, or a link, also one that leads to the very file.
     /// By such a link another program opens the file with a log and a `-shm` file beside the link's target, and the two programs

@@ -15,14 +15,37 @@ struct FileIdentity: Hashable, Sendable {
   /// there, whatever it leads to. A path given here is one that SQLite has resolved, or that with `-wal` or `-shm` after it, and
   /// SQLite has no link open there. One that came since leads each other program to a log and a `-shm` file beside the link's
   /// target, so the file at its end is lost here though it is the same one. A link to a folder on the way is followed: all three
-  /// files are behind it. No file is opened: the close would drop SQLite's locks on it.
+  /// files are behind it. No file is opened: the close would drop SQLite's locks on it. For an open, to which a path that the system
+  /// does not answer about is one without the file: it is refused then, and nothing is noted as lost.
   init?(at path: [CChar]) {
-    guard let file = Look(at: path).file else { return nil }
+    guard let file = (try? Look(at: path))?.file else { return nil }
     self = file
   }
 
+  /// The system did not say what is at a path: the file can be there as it was. No loss is told of it, and none remembered.
+  struct NotAnswered: Error {
+    /// Its bytes and the 0 that ends them.
+    let path: [CChar]
+    /// An errno.
+    let reason: Int32
+
+    /// Nil for a reason that is an answer: nothing is at the path, or this process does not get there and so has no file there.
+    init?(_ reason: Int32, at path: [CChar]) {
+      switch reason {
+      case ENOENT, ENOTDIR, EACCES, EPERM, ELOOP: return nil
+      default: self.init(ofTheOpenFileAt: path, reason)
+      }
+    }
+
+    /// Of a file that is open, for which each reason is a failure.
+    init(ofTheOpenFileAt path: [CChar], _ reason: Int32) {
+      self.path = path
+      self.reason = reason
+    }
+  }
+
   /// What one question to the system found at a path. Whether a file is still there and how it is lost are both told by it: by a question for
-  /// each, a file that is put back between the two would be told as replaced by itself.
+  /// each, a file that is put back between the two would be told as replaced by itself. A reason that is no answer is thrown.
   struct Look {
     /// As `FileIdentity.init(at:)` gives it.
     let file: FileIdentity?
@@ -30,9 +53,14 @@ struct FileIdentity: Hashable, Sendable {
     /// nowhere too.
     let lossOfAnother: SQLiteLostFile.Loss
 
-    init(at path: [CChar]) {
+    init(at path: [CChar]) throws(NotAnswered) {
       var found = stat()
-      let isSomethingThere = unsafe lstat(path, &found) == 0
+      var isSomethingThere = unsafe lstat(path, &found) == 0
+      // as a file system in user space (FUSE) can answer: only the next call has what is there
+      while !isSomethingThere, errno == EINTR {
+        isSomethingThere = unsafe lstat(path, &found) == 0
+      }
+      if !isSomethingThere, let failure = NotAnswered(errno, at: path) { throw failure }
       file =
         isSomethingThere && found.st_mode & S_IFMT != S_IFLNK ? FileIdentity(found) : nil
       lossOfAnother = isSomethingThere ? .replaced : .missing
@@ -41,10 +69,13 @@ struct FileIdentity: Hashable, Sendable {
 
   /// Whether the volume at `path` gives a file another number with its first byte than it had with none: a FAT or exFAT one on an
   /// Apple system, which counts by the place of the file's first block.
-  static func changesWithTheFirstByte(at path: [CChar]) -> Bool {
+  static func changesWithTheFirstByte(at path: [CChar]) throws(NotAnswered) -> Bool {
     #if canImport(Darwin)
       var volume = statfs()
-      guard unsafe statfs(path, &volume) == 0 else { return false }
+      guard unsafe statfs(path, &volume) == 0 else {
+        if let failure = NotAnswered(errno, at: path) { throw failure }
+        return false
+      }
       let kind = withUnsafeBytes(of: volume.f_fstypename) { name in
         unsafe String(decoding: name.prefix { $0 != 0 }, as: UTF8.self)
       }

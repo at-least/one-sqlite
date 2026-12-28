@@ -830,12 +830,14 @@ func saveIfAFileIsLost(
   nothing: that one stays empty, and `db.lostFiles()` goes on naming it, for as long as no other program writes into it.
   So a program that runs on for long with a lost file needs room for its log. That the files are found again changes
   nothing in this: only the call that the point on three files below names has the log begin anew.
-- `db.lostFiles()` throws where the system does not answer how long the database's file is that the program has open. That
-  does not say that no file is lost: the loop catches the error, tells a person once, runs on, and asks again a second later.
-  The look after `stopWork()` is caught by the function itself, which then writes no copy and says so to the person.
-  `db.close()` returns `.stillOpenAsTheLookFailed(error)` then, and has closed nothing. The system does not take that back a
-  moment later, so no program calls `db.close()` again at once. One that is told to end does so by `end` below. One that runs
-  on, and only wanted to close, tells a person, keeps the database open and its loop on it, and calls `db.close()` again once a
+- `db.lostFiles()` throws where the system does not answer what is at the path of one of the three files, or how long
+  the database's file is that the program has open, as where the disk or the network fails for a moment. It throws so
+  too where another file is known to be lost, and notes no loss. That does not say that no file is lost: the loop
+  catches the error, tells a person once, runs on, and asks again a second later. The look after `stopWork()` is caught
+  by the function itself, which then writes no copy and says so to the person. `db.close()` returns
+  `.stillOpenAsTheLookFailed(error)` then, and has closed nothing. The system does not take that back a moment later, so
+  no program calls `db.close()` again at once. One that is told to end does so by `end` below. One that runs on, and
+  only wanted to close, tells a person, keeps the database open and its loop on it, and calls `db.close()` again once a
   look of that loop has answered that no file is lost. Until then its end can cost rows, as with a lost file.
 - **Three files that are told as `.missing` can stand at their paths unharmed**: the program may not search their folder any
   more, or one above it, as after a `chmod`, and the system then shows it nothing there. It has the files open, so its reads

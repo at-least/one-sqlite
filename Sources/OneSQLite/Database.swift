@@ -476,6 +476,12 @@ public final class SQLiteDatabase: Sendable {
   /// log is not told as replaced where the one at the path has the same first bytes and the same length as the one that is open
   /// here, or where neither has a byte, and so no page to lose.
   ///
+  /// It throws `SQLiteError.failed` with the step `lostFiles` and the code 1802 where the system does not answer: what is at the path of one of
+  /// the three files, as a network's or a disk's fault of a moment has it (EIO, ESTALE, ETIMEDOUT), or how long the database's file is. The
+  /// words name the path and what the system said. That is no loss: nothing is noted in `lossMet`, and a later call can have the answer. It
+  /// throws so also where another file is known to be lost, as an answer names every lost file or there is none. That nothing is at the
+  /// path, that a link there leads nowhere, and that this process may not search the folder are answers, and a loss: `.missing`.
+  ///
   /// Cancelled before a reader is free for it, it throws `CancellationError`.
   ///
   /// The answer is what is so as it is asked. The database remembers each loss that it names, though the file is back a moment later: `lossMet`
