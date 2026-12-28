@@ -668,18 +668,23 @@ func aCopyCanLackRows(after lost: [SQLiteLostFile]) -> Bool {
 /// the files that a call gave, as a later answer can name none, and a line of a check of its own that says that the file is damaged.
 /// Once `saveIfAFileIsLost` has returned true the program calls `look(at:)` itself, each second, for as long as it runs.
 actor LossesSeen {
-  /// Each once, in the order in which they came: 35 at most, as the database's file has three losses, and the log and the `-shm` file
-  /// two each.
+  /// Each once, in the order in which they first came: 36 at most, as the database's file has three losses, and the log and the `-shm`
+  /// file two each. An empty one says that no file was lost any more once one had been.
   private var answers: [[SQLiteLostFile]] = []
   /// The words of the first.
   private var damage: String?
 
   var isNone: Bool { answers.isEmpty && damage == nil }
   var canACopyLackRows: Bool {
-    damage != nil || answers.contains { aCopyCanLackRows(after: $0) }
+    // no file any more: the one at the path is the program's own, and can have what another program wrote while it was elsewhere
+    damage != nil || answers.contains { $0.isEmpty || aCopyCanLackRows(after: $0) }
   }
   var words: String {
-    ([damage].compactMap { $0 } + answers.map { "\($0)" }).joined(separator: ", and ")
+    let seen = answers.map {
+      $0.isEmpty
+        ? "then no file was lost any more, as one was back at its path or had bytes again" : "\($0)"
+    }
+    return ([damage].compactMap { $0 } + seen).joined(separator: ", and ")
   }
 
   func note(_ lost: [SQLiteLostFile]) {
@@ -690,7 +695,10 @@ actor LossesSeen {
   /// Notes which files are lost by now, and gives them, and notes whether a call has met a damaged file, also where the first throws.
   func look(at db: SQLiteDatabase) async throws -> [SQLiteLostFile] {
     defer { if let error = db.damageMet { noteDamage("\(error)") } }
+    // before the question: a loss that a write notes while this one is asked is no file that came back
+    let wasOneLost = !answers.isEmpty
     let lost = try await db.lostFiles()
+    if lost.isEmpty, wasOneLost, !answers.contains([]) { answers.append([]) }
     note(lost)
     return lost
   }
@@ -713,11 +721,9 @@ func saveIfAFileIsLost(
   // asked after that wait, as what was under way can have met damage or a loss, and the files can have changed meanwhile
   var why: String?
   do {
-    let lost = try await seen.look(at: db)
-    // a copy lets go of rows in the memory first, and can lack them then, with no error. With none lost by now the file at the
-    // path can be the program's own, and have what another program wrote while it was elsewhere
-    let canLackRows = await seen.canACopyLackRows
-    if canLackRows || lost.isEmpty {
+    _ = try await seen.look(at: db)
+    // a copy lets go of rows in the memory first, and can lack them then, with no error
+    if await seen.canACopyLackRows {
       why =
         "it could lack rows that the memory of this program alone has, and would take them out of there"
     }
@@ -749,9 +755,9 @@ func saveIfAFileIsLost(
 - The copy lacks what is written after the call, so the work stops first, and the reads too: each can take the place of rows
   that the memory alone has.
 - **No copy is written where a call has met a damaged file, or where `aCopyCanLackRows(after:)` is true of any answer that
-  `seen` has**, as where the log or the `-shm` file is lost and the file is at its path still. Nor is one where the look after
-  the wait names no file, as the file can have come back with what another program wrote, or where that look throws, as where
-  the call was cancelled. Another program can have
+  `seen` has**, as where the log or the `-shm` file is lost and the file is at its path still. **Nor is one once a look has
+  named no file after one was lost**: the file can have come back with what another program wrote, also where it is gone again
+  by now. Nor is one where the look after the wait throws, as where the call was cancelled. Another program can have
   written over rows then, which are in the memory of one connection of this one alone. `db.writeCopy(to:)` lets go of the
   memory of the connection that writes the copy before it reads, so the copy would lack such a row with no error, and the
   row be gone from the memory too. The rows are read first, by the steps below, and the copy comes after that. The program
@@ -1012,9 +1018,9 @@ A copy that has begun goes on to its end. The time that all this takes comes off
   a program did there with the rows and the log stays. `saveIfAFileIsLost` is not called any more once it returned true. So
   from then on the program calls `seen.look(at: db)` itself, each second still. `end` does so once more, and tells the person
   all that `seen` has. By an answer that names the file alone, the file and its log, or all
-  three, each as `.missing`, a copy has every row: they went all together. Where another file came to the path and went
-  again between two looks, or the log went first and the file before the next look, no answer may tell of it, and none ever
-  tells that a program opened the file under a new name and changed it there: `saveIfAFileIsLost` then writes a copy, and
+  three, each as `.missing`, a copy has every row: they went all together. A file that came back, and that a look found there,
+  is told, also once it is gone again. Where another file, or the program's own, came to the path and went again between two
+  looks, or the log went first and the file before the next look, no answer may tell of it, and none ever tells that a program opened the file under a new name and changed it there: `saveIfAFileIsLost` then writes a copy, and
   `end` takes the copy alone for enough, and it can lack rows. The steps below have the person ask about that.
 - `rows` has the statement of step 3 of "Have a running program give its rows" below for each key of its step 4, each
   written on one line. Nobody gives the program a key then, so it makes them by itself. The keys that the last backup lacks
@@ -1424,8 +1430,8 @@ another one. Where it is in none, make one by hand in a folder where the program
 the other programs that have the database open and keeps the rest out. Then go by the files of each program that has ended
 so.
 
-But **where its messages say "nothing is at" of all three, `F`, `L`, and `F` with `-shm` after it, and `sudo ls -l` shows a
-file with bytes at `F`**, the program may only have been shut out of the folder, and its files be the ones that are there: its
+But **where its messages say "nothing is at" of all three, `F`, `L`, and `F` with `-shm` after it, none of them says "then no
+file was lost any more", and `sudo ls -l` shows a file with bytes at `F`**, the program may only have been shut out of the folder, and its files be the ones that are there: its
 end left them as they were. No number shows it any more, but the rows do. Where step 1 has kept every other program out, and
 none has the database open:
 
@@ -1444,7 +1450,8 @@ none has the database open:
 In every other case:
 
 - *There is a `.db` file that the program told of, and no `.sql` file.* It is the copy of a program at whose path no file was
-  as it ended, and which had seen neither another file there nor its log or its `-shm` file lost before the file. Take step 2
+  as it ended, and which had seen neither another file there, nor its log or its `-shm` file lost before the file, nor its own
+  file back at the path after a loss. Take step 2
   for the other programs, with the ended one as one whose copy is there and that cannot be told anything, and go on as it
   says. In step 4 no program is left to end, and the owner and the permissions are those of a program's file or of the log,
   as the third rule says, also where all of these are gone.
@@ -1598,7 +1605,9 @@ In every other case:
        them is enough for this case not to be so, where it
        - names the log or the `-shm` file, and not the file;
        - says "another file is at" of the file, of the log or of the `-shm` file;
-       - names the file and the `-shm` file, and not the log.
+       - names the file and the `-shm` file, and not the log;
+       - says "then no file was lost any more": the file was back at `F` for a time, with what another program can have
+         changed in it.
 
        Where each message says "nothing is at" of the file alone, of the file and the log, or of all three, and nobody knows of
        one that went first, they count as gone all together, and the copy has everything. Of an emptied file, with which the

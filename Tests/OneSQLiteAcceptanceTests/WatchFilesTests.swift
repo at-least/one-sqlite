@@ -25,18 +25,23 @@ func aCopyCanLackRows(after lost: [SQLiteLostFile]) -> Bool {
 /// the files that a call gave, as a later answer can name none, and a line of a check of its own that says that the file is damaged.
 /// Once `saveIfAFileIsLost` has returned true the program calls `look(at:)` itself, each second, for as long as it runs.
 actor LossesSeen {
-  /// Each once, in the order in which they came: 35 at most, as the database's file has three losses, and the log and the `-shm` file
-  /// two each.
+  /// Each once, in the order in which they first came: 36 at most, as the database's file has three losses, and the log and the `-shm`
+  /// file two each. An empty one says that no file was lost any more once one had been.
   private var answers: [[SQLiteLostFile]] = []
   /// The words of the first.
   private var damage: String?
 
   var isNone: Bool { answers.isEmpty && damage == nil }
   var canACopyLackRows: Bool {
-    damage != nil || answers.contains { aCopyCanLackRows(after: $0) }
+    // no file any more: the one at the path is the program's own, and can have what another program wrote while it was elsewhere
+    damage != nil || answers.contains { $0.isEmpty || aCopyCanLackRows(after: $0) }
   }
   var words: String {
-    ([damage].compactMap { $0 } + answers.map { "\($0)" }).joined(separator: ", and ")
+    let seen = answers.map {
+      $0.isEmpty
+        ? "then no file was lost any more, as one was back at its path or had bytes again" : "\($0)"
+    }
+    return ([damage].compactMap { $0 } + seen).joined(separator: ", and ")
   }
 
   func note(_ lost: [SQLiteLostFile]) {
@@ -47,13 +52,24 @@ actor LossesSeen {
   /// Notes which files are lost by now, and gives them, and notes whether a call has met a damaged file, also where the first throws.
   func look(at db: SQLiteDatabase) async throws -> [SQLiteLostFile] {
     defer { if let error = db.damageMet { noteDamage("\(error)") } }
+    // before the question: a loss that a write notes while this one is asked is no file that came back
+    let wasOneLost = !answers.isEmpty
     let lost = try await db.lostFiles()
+    if lost.isEmpty, wasOneLost, !answers.contains([]) { answers.append([]) }
     note(lost)
     return lost
   }
 }
 
 /// README's "Watch the files of an open database": its program, and then its person's steps where the copy has everything.
+extension LossesSeen {
+  /// Returns once the look has begun its question, as an immediate task on the caller's own actor runs up to its first wait.
+  @available(macOS 26, *)
+  fileprivate func beginALook(at db: SQLiteDatabase) -> Task<[SQLiteLostFile], any Error> {
+    Task.immediate { try await self.look(at: db) }
+  }
+}
+
 @Suite struct WatchFilesTests {
   actor Seen {
     private(set) var did: [String] = []
@@ -100,11 +116,9 @@ actor LossesSeen {
       // asked after that wait, as what was under way can have met damage or a loss, and the files can have changed meanwhile
       var why: String?
       do {
-        let lost = try await seen.look(at: db)
-        // a copy lets go of rows in the memory first, and can lack them then, with no error. With none lost by now the file at the
-        // path can be the program's own, and have what another program wrote while it was elsewhere
-        let canLackRows = await seen.canACopyLackRows
-        if canLackRows || lost.isEmpty {
+        _ = try await seen.look(at: db)
+        // a copy lets go of rows in the memory first, and can lack them then, with no error
+        if await seen.canACopyLackRows {
           why =
             "it could lack rows that the memory of this program alone has, and would take them out of there"
         }
@@ -849,6 +863,29 @@ actor LossesSeen {
     }
   }
 
+  /// All readers are held, so the look waits with its question while the write notes the loss, and the file is back before the answer.
+  @available(macOS 26, *)
+  @Test func aLossThatAWriteNotesWhileALookIsAskedIsNoFileThatCameBack() async throws {
+    try await withScratch { folder in
+      let path = folder.appending(path: "test.db").path
+      let (db, seen) = (try await freshDatabase(folder), LossesSeen())
+      let look = try await withReadersHeld(db.readerCount, of: db) {
+        let look = await seen.beginALook(at: db)
+        try FileManager.default.moveItem(atPath: path, toPath: path + ".moved")
+        await seen.note(try await db.write { tx in try tx.lostFiles() })
+        try FileManager.default.moveItem(atPath: path + ".moved", toPath: path)
+        return look
+      }
+      #expect(try await look.value == [])
+      let words = await seen.words
+      #expect(words.contains("nothing is at"), "it has seen: \(words)")
+      #expect(!words.contains("no file was lost any more"), "it has seen: \(words)")
+      #expect(try await seen.look(at: db) == [])
+      #expect(await seen.words.contains("no file was lost any more"), "the next look finds it back")
+      try await db.closeWithEveryFileThere()
+    }
+  }
+
   /// README's steps for a person read a program's messages by the same table, under "One copy has everything".
   @Test func aCopyIsWholeOnlyWhereTheFileAloneTheFileAndItsLogOrAllThreeAreMissing() {
     let wholeAfter: Set<[SQLiteLostFile.Loss?]> = [
@@ -1150,6 +1187,8 @@ actor LossesSeen {
         "the log and the -shm file were deleted, another program deleted a row in the file, and all was moved away"
       case logReplacedThenFileMoved =
         "between two looks the log and the -shm file were deleted, another program deleted a row in the file, and the file was moved away"
+      case movedAwayAndBackAndAway =
+        "the file was moved away, another program deleted a row in it there, it was back for a look, and was moved away again"
       case deleted = "the file, the log and the -shm file were deleted"
       case damagedThenDeleted =
         "a read met a damaged file, and then the file, the log and the -shm file were deleted"
@@ -1289,6 +1328,22 @@ actor LossesSeen {
                 try FileManager.default.moveItem(atPath: file, toPath: file + ".moved")
               }
             }
+          case .movedAwayAndBackAndAway:
+            try FileManager.default.moveItem(atPath: path, toPath: path + ".moved")
+            #expect(try await seen.look(at: db).map(\.loss) == [.missing])
+            let toldBefore = await seen.words
+            let wrote = try await shell(
+              "sqlite3 test.db.moved 'DELETE FROM \"t\" WHERE \"x\" = 7; PRAGMA wal_checkpoint(TRUNCATE)' && rm -f test.db.moved-wal test.db.moved-shm",
+              in: folder)
+            #expect(!wrote.contains("rror"), "sqlite3 printed \(wrote)")
+            try FileManager.default.moveItem(atPath: path + ".moved", toPath: path)
+            #expect(try await seen.look(at: db) == [])
+            let toldThen = await seen.words
+            #expect(toldThen.hasPrefix(toldBefore), "it has seen: \(toldThen)")
+            #expect(
+              toldThen.contains("then no file was lost any more"),
+              "a program tells a person where these words grew: \(toldThen)")
+            try FileManager.default.moveItem(atPath: path, toPath: path + ".moved")
           case .deleted, .damagedThenDeleted:
             if befell == .damagedThenDeleted {
               // the first page is in the log too
