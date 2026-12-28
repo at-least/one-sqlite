@@ -291,6 +291,23 @@ public final class Child: Sendable {
     _ = Foundation.kill(pid, SIGKILL)
   }
 
+  /// Returns once the program has ended, and leaves its pid the program's until `status()`, so that a kill meanwhile can meet no
+  /// other one; or once the system says that it cannot tell, whose error `status()` then throws.
+  private func waitForTheEnd() {
+    // allocated, as a variable of the type is unsafe to the compiler on macOS, where it holds a pointer, and not on Linux
+    let told = UnsafeMutablePointer<siginfo_t>.allocate(capacity: 1)
+    defer { unsafe told.deallocate() }
+    while true {
+      let answer = unsafe waitid(P_PID, id_t(pid), told, WEXITED | WNOWAIT)
+      let code = errno
+      if answer == -1, code == EINTR { continue }
+      guard answer == 0, unsafe told.pointee.si_code == Int32(CLD_STOPPED) else { return }
+      // macOS answers for a program that has stopped too, which WEXITED does not ask for, and again at once until that stop is
+      // taken. This takes it, and nothing of a program that has ended since
+      _ = unsafe waitid(P_PID, id_t(pid), told, WSTOPPED | WNOHANG)
+    }
+  }
+
   /// As waitpid gives it, which waits for the program's end and gives its pid free.
   private func status() throws -> Int32 {
     while true {
@@ -334,13 +351,7 @@ public final class Child: Sendable {
     }.start()
     // a thread of its own, which has ended once `exited` is signalled: the pid is waited for by none after `status()` gave it free
     Thread { [self] in
-      // the pid stays the program's until `status()`, so that the kill below can meet no other one
-      withUnsafeTemporaryAllocation(of: siginfo_t.self, capacity: 1) {
-        // one that a signal cut short says nothing of the program
-        while unsafe waitid(P_PID, id_t(pid), $0.baseAddress, WEXITED | WNOWAIT) == -1,
-          errno == EINTR
-        {}
-      }
+      waitForTheEnd()
       exited.signal()
     }.start()
     let deadline = DispatchTime.now() + patience

@@ -35,6 +35,7 @@ import Testing
     }
 
     /// The end of the output was taken by the first of its waits, and no second one comes.
+    /// macOS tells of a stop where the end alone was asked for: taken for the end, it would hold this test for good.
     @Test func aProgramThatClosedItsOutputAndStaysIsKilledWhereItsOwnPatienceRunsOut() async throws
     {
       let child = try Child("/bin/sh", arguments: ["-c", "exec 1>&-; kill -STOP $$"])
