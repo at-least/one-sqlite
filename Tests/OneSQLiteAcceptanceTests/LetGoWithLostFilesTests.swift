@@ -100,6 +100,28 @@ import Testing
     }
   #endif
 
+  #if os(macOS)
+    /// With that word the program ends once the threads of the database have, which it finds in Linux's /proc/self/task alone.
+    @Test func theProgramRefusesToLoseTheReaderOfItsErrorsOffLinux() async throws {
+      try await withScratch { folder in
+        let path = try realPath(folder) + "/test.db"
+        let program = try Child(
+          try productsFolder().appending(path: "OneSQLiteLetGoChild").path,
+          arguments: [path, "--nobody-reads-its-errors"], joiningErrors: true)
+        let ended = try await onAThreadOfItsOwn {
+          try program.toItsEnd(
+            within: patience, awaiting: "the end of a program that refuses a word")
+        }
+        #expect(ended.status == 2)
+        #expect(
+          ended.printed.hasPrefix(
+            "OneSQLiteLetGoChild got --nobody-reads-its-errors, wanted the path of a database file alone on this system"
+          ), "\(ended.printed)")
+        #expect(!FileManager.default.fileExists(atPath: path))
+      }
+    }
+  #endif
+
   #if os(Linux)
     /// The line on the standard error is a write that sends SIGPIPE there, which would end the program, and what it keeps open with it.
     @Test func aProgramWhoseStandardErrorNobodyReadsGoesOn() async throws {
