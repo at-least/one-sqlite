@@ -98,55 +98,53 @@ import Testing
           ), "\(line)")
       }
     }
-  #endif
 
-  #if os(macOS)
-    /// With that word the program ends once the threads of the database have, which it finds in Linux's /proc/self/task alone.
-    @Test func theProgramRefusesToLoseTheReaderOfItsErrorsOffLinux() async throws {
-      try await withScratch { folder in
-        let path = try realPath(folder) + "/test.db"
-        let program = try Child(
-          try productsFolder().appending(path: "OneSQLiteLetGoChild").path,
-          arguments: [path, "--nobody-reads-its-errors"], joiningErrors: true)
-        let ended = try await onAThreadOfItsOwn {
-          try program.toItsEnd(
-            within: patience, awaiting: "the end of a program that refuses a word")
-        }
-        #expect(ended.status == 2)
-        #expect(
-          ended.printed.hasPrefix(
-            "OneSQLiteLetGoChild got --nobody-reads-its-errors, wanted the path of a database file alone on this system"
-          ), "\(ended.printed)")
-        #expect(!FileManager.default.fileExists(atPath: path))
-      }
+    /// The program sets SIGPIPE to end it. The line is a write that raises that signal, which would end what the program keeps open
+    /// too: on Linux for the thread that writes, which blocks it, and on macOS for the whole process, where no mask of that thread's
+    /// holds it, so that the open file is told to raise none, or nothing is written.
+    @Test(arguments: ["pipe", "socket"])
+    func aProgramWhoseStandardErrorNobodyReadsGoesOn(_ errors: String) async throws {
+      let ended = try await letGoWhereNobodyReads(errors)
+      #expect(ended.status == 0, "\(SIGPIPE) is SIGPIPE")
+      #if os(macOS)
+        // off again, as another program that has the same open file could count on the signal to end it
+        #expect(ended.printed == "it goes on\nF_GETNOSIGPIPE of its standard error: 0\n")
+      #else
+        #expect(ended.printed == "it goes on\n")
+      #endif
     }
-  #endif
 
-  #if os(Linux)
-    /// The line on the standard error is a write that sends SIGPIPE there, which would end the program, and what it keeps open with it.
-    @Test func aProgramWhoseStandardErrorNobodyReadsGoesOn() async throws {
+    #if os(macOS)
+      @Test func aStandardErrorThatTheProgramToldToRaiseNoSIGPIPERaisesNoneAfterTheLine()
+        async throws
+      {
+        let ended = try await letGoWhereNobodyReads("pipe-without-sigpipe")
+        #expect(ended.status == 0, "\(SIGPIPE) is SIGPIPE")
+        #expect(ended.printed == "it goes on\nF_GETNOSIGPIPE of its standard error: 1\n")
+      }
+    #endif
+
+    private func letGoWhereNobodyReads(_ errors: String) async throws -> Child.Ended {
       try await withScratch { folder in
         let path = try realPath(folder) + "/test.db"
         let program = try Child(
           try productsFolder().appending(path: "OneSQLiteLetGoChild").path,
-          arguments: [path, "--nobody-reads-its-errors"])
-        let ended = try await onAThreadOfItsOwn {
+          arguments: [path, "--nobody-reads-its-errors", errors])
+        return try await onAThreadOfItsOwn {
           try program.toItsEnd(
             within: patience, awaiting: "the end of a program that let a database go")
         }
-        #expect(ended.status == 0, "\(SIGPIPE) is SIGPIPE")
-        #expect(ended.printed == "it goes on\n")
       }
     }
 
-    /// Else the test above could take it for a program that the lost line has ended.
+    /// Else `aProgramWhoseStandardErrorNobodyReadsGoesOn` could take it for a program that the lost line has ended.
     @Test func theProgramWhoseStandardErrorNobodyReadsSaysWhyItsSetUpFailed() async throws {
       try await withScratch { folder in
         let path = try realPath(folder) + "/test.db"
         try Data().write(to: URL(filePath: path))
         let program = try Child(
           try productsFolder().appending(path: "OneSQLiteLetGoChild").path,
-          arguments: [path, "--nobody-reads-its-errors"], joiningErrors: true)
+          arguments: [path, "--nobody-reads-its-errors", "pipe"], joiningErrors: true)
         let ended = try await onAThreadOfItsOwn {
           try program.toItsEnd(
             within: patience, awaiting: "the end of a program that cannot make its database")

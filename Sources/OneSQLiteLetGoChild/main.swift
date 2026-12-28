@@ -17,25 +17,26 @@ func end(_ status: Int32, saying words: String) -> Never {
   exit(status)
 }
 let nobodyReads = "--nobody-reads-its-errors"
-let hasReader = CommandLine.arguments.count == 2
-guard
-  hasReader || CommandLine.arguments.count == 3 && CommandLine.arguments[2] == nobodyReads
-else {
+/// What its standard error is once nobody reads it.
+enum LostErrors: String, CaseIterable {
+  case pipe
+  case socket
+  #if canImport(Darwin)
+    /// The program itself has set F_SETNOSIGPIPE on it, which Linux has not.
+    case pipeWithoutSIGPIPE = "pipe-without-sigpipe"
+  #endif
+}
+let words = CommandLine.arguments.dropFirst()
+/// Nil where somebody reads its standard error to its end.
+let lostErrors =
+  words.count == 3 && words[2] == nobodyReads ? LostErrors(rawValue: words[3]) : nil
+guard words.count == 1 || lostErrors != nil else {
   end(
     2,
     saying:
-      "got the arguments \(CommandLine.arguments.dropFirst()), wanted the path of a database file to make where none is, and after it \(nobodyReads) or nothing: run OneSQLiteLetGoChild <path>"
+      "got the arguments \(words), wanted the path of a database file to make where none is, and after it nothing, or \(nobodyReads) and one of \(LostErrors.allCases.map(\.rawValue)): run OneSQLiteLetGoChild <path>"
   )
 }
-#if !os(Linux)
-  if !hasReader {
-    end(
-      2,
-      saying:
-        "got \(nobodyReads), wanted the path of a database file alone on this system: with it the program ends once the threads of the database have, which it finds in Linux's /proc/self/task alone"
-    )
-  }
-#endif
 
 /// SIGPIPE ends the program, whatever it was started with. The threads of a database take the mask over as it is opened.
 func dieBySIGPIPE() {
@@ -45,14 +46,61 @@ func dieBySIGPIPE() {
   else { end(4, saying: "could not have SIGPIPE end it: errno \(errno)") }
   _ = signal(SIGPIPE, SIG_DFL)
 }
-/// Its standard error is a pipe from here on whose reading end is closed.
-func loseTheReaderOfTheErrors() {
+/// Its standard error is from here on a pipe or a socket whose other end is closed.
+func loseTheReader(of lost: LostErrors) {
+  #if canImport(Glibc)
+    let stream = Int32(SOCK_STREAM.rawValue)
+  #else
+    let stream = SOCK_STREAM
+  #endif
   var ends: [Int32] = [0, 0]
-  guard unsafe pipe(&ends) == 0, close(ends[0]) == 0, dup2(ends[1], STDERR_FILENO) == STDERR_FILENO
-  else { end(4, saying: "could not make a pipe that nobody reads: errno \(errno)") }
+  let isMade =
+    switch lost {
+    case .pipe: unsafe pipe(&ends) == 0
+    case .socket: unsafe socketpair(AF_UNIX, stream, 0, &ends) == 0
+    #if canImport(Darwin)
+      case .pipeWithoutSIGPIPE:
+        unsafe pipe(&ends) == 0 && fcntl(ends[1], F_SETNOSIGPIPE, 1) == 0
+    #endif
+    }
+  guard isMade, close(ends[0]) == 0, dup2(ends[1], STDERR_FILENO) == STDERR_FILENO
+  else { end(4, saying: "could not make a \(lost.rawValue) that nobody reads: errno \(errno)") }
 }
 
-#if os(Linux)
+#if canImport(Darwin)
+  /// The names of the threads of this program, without one that has ended.
+  func namesOfTheThreads() throws -> [String] {
+    struct Refused: Error { let call: String, code: Int32 }
+    let task = task_self_trap()
+    defer { mach_port_deallocate(task, task) }
+    var threads: thread_act_array_t?
+    var count: mach_msg_type_number_t = 0
+    let answer = unsafe task_threads(task, &threads, &count)
+    guard answer == KERN_SUCCESS, let threads = unsafe threads else {
+      throw Refused(call: "task_threads", code: answer)
+    }
+    let all = unsafe Array(UnsafeBufferPointer(start: threads, count: Int(count)))
+    defer {
+      for thread in all { mach_port_deallocate(task, thread) }
+      vm_deallocate(
+        task, vm_address_t(UInt(bitPattern: threads)),
+        vm_size_t(Int(count) * MemoryLayout<thread_act_t>.stride))
+    }
+    return try all.compactMap { thread in
+      guard let thread = unsafe pthread_from_mach_thread_np(thread) else { return nil }
+      var bytes = [CChar](repeating: 0, count: 64)
+      let refusal = unsafe pthread_getname_np(thread, &bytes, bytes.count)
+      if refusal == ESRCH { return nil }
+      guard refusal == 0 else { throw Refused(call: "pthread_getname_np", code: refusal) }
+      return String(decoding: bytes.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+    }
+  }
+#else
+  /// The names of the threads of this program, without one that has ended.
+  func namesOfTheThreads() throws -> [String] {
+    try FileManager.default.contentsOfDirectory(atPath: "/proc/self/task")
+      .compactMap(name(ofTheThread:))
+  }
   /// The name of a thread of this program, and nil where it has ended.
   func name(ofTheThread id: String) throws -> String? {
     struct Refused: Error { let call, path: String, errno: Int32 }
@@ -71,16 +119,15 @@ func loseTheReaderOfTheErrors() {
     }
     return String(decoding: bytes.prefix(count), as: UTF8.self)
   }
-  /// The threads of the database, by the name that OneSQLite gives them. Ends the program where the system does not say which it has: it
-  /// would take that for none.
-  func threadsOfTheDatabase() -> Int {
-    do {
-      return try FileManager.default.contentsOfDirectory(atPath: "/proc/self/task").count {
-        try name(ofTheThread: $0)?.hasPrefix("sqlite") == true
-      }
-    } catch { end(5, saying: "could not learn which threads it has: \(error)") }
-  }
 #endif
+
+/// The threads of the database, by the name that OneSQLite gives them. Ends the program where the system does not say which it has: it
+/// would take that for none.
+func threadsOfTheDatabase() -> Int {
+  do {
+    return try namesOfTheThreads().count { $0.hasPrefix("sqlite") }
+  } catch { end(5, saying: "could not learn which threads it has: \(error)") }
+}
 
 /// The database is let go as this returns. `act` runs right before that.
 func loseTheLogOfADatabase(at path: String, andThen act: () -> Void) async throws {
@@ -89,30 +136,29 @@ func loseTheLogOfADatabase(at path: String, andThen act: () -> Void) async throw
   try FileManager.default.removeItem(atPath: path + "-wal")
   withExtendedLifetime(db, act)
 }
-if !hasReader { dieBySIGPIPE() }
+if lostErrors != nil { dieBySIGPIPE() }
 do {
   try await loseTheLogOfADatabase(at: CommandLine.arguments[1]) {
-    if hasReader { return }
-    #if os(Linux)
-      guard threadsOfTheDatabase() > 0 else {
-        end(
-          5,
-          saying:
-            "found no thread whose name begins with sqlite while the database is open, by which it learns that the line was tried: give threadsOfTheDatabase() the name that OneSQLite gives them now"
-        )
-      }
-    #endif
-    loseTheReaderOfTheErrors()
+    guard let lostErrors else { return }
+    guard threadsOfTheDatabase() > 0 else {
+      end(
+        5,
+        saying:
+          "found no thread whose name begins with sqlite while the database is open, by which it learns that the line was tried: give threadsOfTheDatabase() the name that OneSQLite gives them now"
+      )
+    }
+    loseTheReader(of: lostErrors)
   }
 } catch {
   end(3, saying: "could not make a database and delete its log: \(error)")
 }
-#if os(Linux)
-  if !hasReader {
-    // the thread that writes the line has written it, or tried to, before it ends
-    while threadsOfTheDatabase() > 0 { usleep(1000) }
-    print("it goes on")
-    exit(0)
-  }
-#endif
+if lostErrors != nil {
+  // the thread that writes the line has written it, or tried to, before it ends
+  while threadsOfTheDatabase() > 0 { usleep(1000) }
+  print("it goes on")
+  #if canImport(Darwin)
+    print("F_GETNOSIGPIPE of its standard error: \(fcntl(STDERR_FILENO, F_GETNOSIGPIPE))")
+  #endif
+  exit(0)
+}
 while true { pause() }

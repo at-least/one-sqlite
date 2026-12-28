@@ -1,5 +1,6 @@
 import CSQLite
 import Foundation
+import Synchronization
 
 enum ParseMode {
   case body
@@ -2034,13 +2035,49 @@ struct ReadLimit: Sendable {
     return words.text
   }
 
-  /// Called last on a thread of the package's own. Where nobody reads the standard error any more, a write sends the thread SIGPIPE,
-  /// which would end the process, and with it what it is to keep: so that signal waits here until the thread has ended.
+  #if canImport(Darwin)
+    /// Held from the look at F_GETNOSIGPIPE until the flag is put back. Two databases whose files were lost at once let go at once, each
+    /// on its own thread: without it the first would put the flag back while the write of the second waits on a full pipe, and the
+    /// signal would end the process once the reader goes. It is the process's one standard error that is held, which no actor can own,
+    /// as a thread that ends cannot wait for one.
+    private static let standardError = Mutex(())
+  #endif
+
+  /// Called last on a thread of the package's own. Where nobody reads the standard error any more, a write raises SIGPIPE, which would
+  /// end the process, and with it what it is to keep.
+  ///
+  /// Linux sends that signal to the thread that wrote, so it waits here, blocked, until the thread has ended. macOS and iOS send it to
+  /// the process, where any other thread takes it, so there the open file is told to raise none (F_SETNOSIGPIPE) while the line is
+  /// written. Where it cannot be told, nothing is written: it is a socket whose reader has gone, or no open file.
+  ///
+  /// The flag is on the open file, which others can share. While the line is written, another thread, or another process, that writes to
+  /// it after its reader went gets EPIPE and no signal: for a moment, or for as long as a full pipe holds up the line. Where the process
+  /// is ended just then, the flag stays on for whoever still has that open file. One that was on before stays on.
+  ///
+  /// Two things are left, as no lock of the package's reaches the others. Another process, one with this package too, that puts the flag
+  /// back in the moment of the write, while the reader is gone, has the signal end this one. And code of this program that sets the flag
+  /// for good between the look at it here and its putting back finds it off afterwards; code that sets it at each line of its own loses
+  /// nothing by that.
   private static func tellOnStandardError(_ words: String) {
-    var signals = sigset_t()
-    unsafe sigemptyset(&signals)
-    unsafe sigaddset(&signals, SIGPIPE)
-    unsafe pthread_sigmask(SIG_BLOCK, &signals, nil)
+    #if canImport(Darwin)
+      standardError.withLock { _ in
+        let isOn = fcntl(STDERR_FILENO, F_GETNOSIGPIPE)
+        guard isOn > 0 || isOn == 0 && fcntl(STDERR_FILENO, F_SETNOSIGPIPE, 1) == 0 else { return }
+        writeOnStandardError(words)
+        // refused by a socket whose reader went meanwhile, to which nobody can write any more
+        if isOn == 0 { _ = fcntl(STDERR_FILENO, F_SETNOSIGPIPE, 0) }
+      }
+    #else
+      var signals = sigset_t()
+      unsafe sigemptyset(&signals)
+      unsafe sigaddset(&signals, SIGPIPE)
+      unsafe pthread_sigmask(SIG_BLOCK, &signals, nil)
+      writeOnStandardError(words)
+    #endif
+  }
+
+  /// Only for `tellOnStandardError(_:)`, which keeps SIGPIPE from ending the process.
+  private static func writeOnStandardError(_ words: String) {
     var left = Array("\(words)\n".utf8)[...]
     while !left.isEmpty {
       let written = left.withUnsafeBytes {
