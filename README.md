@@ -787,7 +787,25 @@ func saveIfAFileIsLost(
   - the files that `db.close()` gives by `.stillOpen(lostFiles:)`, and `db.emptyWriteAheadLog()` by
     `SQLiteError.filesAreLost(let files, _)`, in the same way;
   - a line of a check of its own that says that the file is damaged, by `await seen.noteDamage(line)`: a line of `PRAGMA
-    integrity_check` is an answer and no failure, so `db.damageMet` does not know it.
+    integrity_check` is an answer and no failure, so `db.damageMet` does not know it. **A line of one of the two kinds that
+    step 5 of "A file that was replaced during the open" below excuses is not noted**: it does not say that the file is
+    damaged, and `seen` never takes back what it was given, so the program would stop its work for good over a whole file.
+    The program works on, and tells a person of the line. That step says for each kind what is done about it: a full-text
+    index is written anew by the program itself, while it runs.
+
+    **Before its own `PRAGMA integrity_check` or `quick_check`, and in the same `db.read`, a program runs a small query of
+    each full-text index, and passes over that query's error**: SQLite can else call a sound index wrong once another
+    connection has written to it, also one of this same database. An index that is broken is told by the check all the same:
+
+    ```swift
+    import OneSQLite
+
+    let lines = try await db.read { tx in
+      // this line once for each full-text index, with the name of that index in the place of notes_fts
+      _ = try? tx.values("SELECT \"rowid\" FROM \"notes_fts\" LIMIT 1") as [Int]
+      return try tx.values("PRAGMA integrity_check") as [String]
+    }
+    ```
 
   From then on this function does all that is said here at its next call, also where a later answer of `db.lostFiles()` is
   empty. The program keeps no mark of a call that failed by a damaged file: `db.damageMet` tells that.
@@ -854,7 +872,7 @@ func saveIfAFileIsLost(
   - The database does not know what another program alone has met, nor of damage that no call has come upon yet. Nor may it
     know by a line of `PRAGMA integrity_check` that says that the file is damaged, as that is an answer and no failure: a
     program that is given such a line notes it in `seen`, as said above, and calls neither `db.emptyWriteAheadLog()` nor
-    `db.close()`.
+    `db.close()`. A line of the two kinds that are not noted, as is said there too, keeps it from neither.
   - The code 267 is of a full-text index that does not fit its table. The file may be whole, so none of this is done for it:
     once the program has written the index anew, as the words of the error say, it goes on, empties the log and closes as
     before. Where the file is damaged as well, the check that those words ask for tells it.
@@ -969,8 +987,9 @@ of a machine that shuts down. It gives what it still has first, as all of that i
   - the highest key of each table whose highest rows it never deletes. One that is lower than the one that it noted, as is
     said of `rows` below, shows that an older file was copied over this one;
   - `SELECT "quick_check" FROM pragma_quick_check`, as rows that were written after such a copy make the highest key look
-    right. It reads the whole file, so try how long that takes, and set the stop time for it: the time comes off `within`
-    too.
+    right. The small query of each full-text index comes before it in that read, as is shown above at
+    `await seen.noteDamage(line)`. The check reads the whole file, so try how long that takes, and set the stop time for it:
+    the time comes off `within` too.
 
   Where a key is lower, the read fails, or the check gives a line that is neither `ok` nor one of the two kinds that step 5
   of "A file that was replaced during the open" below excuses, it does not close, but notes that by

@@ -58,6 +58,8 @@ import Testing
   private static let search: SQL =
     "SELECT \"title\" FROM \"notes_fts\" WHERE \"notes_fts\" MATCH 'blue'"
   private static let check: SQL = "PRAGMA integrity_check"
+  /// How the lines of a check begin that speak of a full-text index alone.
+  private static let ofAnIndex = ["malformed inverted index for FTS5 table", "fts5: "]
   private static let rebuild: SQL = "INSERT INTO \"notes_fts\" (\"notes_fts\") VALUES ('rebuild')"
 
   /// The index names a row that is gone from its content= table, beside a table `keep` of 2000 rows.
@@ -96,6 +98,81 @@ import Testing
       #expect(titles == ["A blue boat"])
       let kept: Int = try await db.read { tx in try tx.oneValue("SELECT count(*) FROM \"keep\"") }
       #expect(kept == 2000)
+    }
+  }
+
+  /// The query of README's "Watch the files of an open database" before a program's own check, and the check, in one read.
+  private static func checkAfterTheQuery(in db: SQLiteDatabase) async throws -> [String] {
+    try await db.read { tx in
+      _ = try? tx.values("SELECT \"rowid\" FROM \"notes_fts\" LIMIT 1") as [Int]
+      return try tx.values(check)
+    }
+  }
+
+  @Test func theQueryOfREADMEBeforeACheckIsTheOneTestedHere() throws {
+    let query = #"_ = try? tx.values("SELECT \"rowid\" FROM \"notes_fts\" LIMIT 1") as [Int]"#
+    for file in [packageRoot.appending(path: "README.md").path, #filePath] {
+      let lines = try String(contentsOfFile: file, encoding: .utf8).split(separator: "\n")
+      #expect(
+        lines.contains { $0.drop { $0 == " " } == query },
+        "\(file) has no line that is `\(query)`: README, under \"Watch the files of an open database\", and checkAfterTheQuery(in:) here are to have the same"
+      )
+    }
+  }
+
+  /// An index, and a write of another connection to it after which a connection that checked it before calls it wrong.
+  struct WrittenIndex: Sendable, CustomTestStringConvertible {
+    let testDescription: String
+    let options: String
+    let write: SQL
+  }
+
+  /// The check without the query holds what SQLite does. Where a release of it no longer does this, README's sentence on the query goes,
+  /// with its line of code: under "Watch the files of an open database", at `await seen.noteDamage(line)`, and with it the words at
+  /// `SELECT "quick_check" FROM pragma_quick_check` there that send to it.
+  @Test(arguments: [
+    WrittenIndex(
+      testDescription: "its own texts, and one row more", options: "",
+      write: "INSERT INTO \"notes_fts\" (\"title\") VALUES ('Red kite')"),
+    WrittenIndex(
+      testDescription: "the texts of a content= table, and its parts merged",
+      options: ", content='notes', content_rowid='id'",
+      write: "INSERT INTO \"notes_fts\" (\"notes_fts\") VALUES ('optimize')"),
+  ])
+  func aSoundIndexThatAnotherConnectionWroteToIsCalledWrongByACheckAloneAndNotAfterTheQuery(
+    _ index: WrittenIndex
+  ) async throws {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      try await db.write { tx in
+        try tx.execute(
+          "CREATE TABLE \"notes\" (\"id\" INTEGER PRIMARY KEY, \"title\" TEXT NOT NULL) STRICT")
+        try tx.execute(
+          "CREATE VIRTUAL TABLE \"notes_fts\" USING fts5(\"title\"\(sql: SQL(trusted: index.options)))"
+        )
+        try tx.execute(
+          "CREATE TRIGGER \"notes_added\" AFTER INSERT ON \"notes\" BEGIN INSERT INTO \"notes_fts\" (\"rowid\", \"title\") VALUES (NEW.\"id\", NEW.\"title\"); END"
+        )
+      }
+      // each commit gives the index one part more, which 'optimize' merges
+      for title in ["Blue whale", "A blue boat"] {
+        try await db.write { tx in
+          try tx.execute("INSERT INTO \"notes\" (\"title\") VALUES (\(title))")
+        }
+      }
+      // one reader is left, so that each check is of the same connection
+      try await withReadersHeld(db.readerCount - 1, of: db) {
+        #expect(try await db.read { tx in try tx.values(Self.check) } == ["ok"])
+        try await db.write { tx in try tx.execute(index.write) }
+        let alone: [String] = try await db.read { tx in try tx.values(Self.check) }
+        #expect(
+          alone.contains { line in Self.ofAnIndex.contains { line.hasPrefix($0) } },
+          "the check without the query gave \(alone), wanted a line of the index: see what README says of the query, as this test's documentation tells"
+        )
+        let after = try await Self.checkAfterTheQuery(in: db)
+        #expect(after == ["ok"], "the check after the query gave \(after), wanted ok alone")
+      }
+      #expect(db.damageMet == nil)
     }
   }
 
@@ -151,12 +228,17 @@ import Testing
       #expect(words.hasPrefix("SQLite failed (267)"), "\(words)")
       #expect(try words.hasSuffix(Self.wayOfAnIndexThatDoesNotFit(in: folder)), "\(words)")
       let answers: [String] = try await db.read { tx in try tx.values(Self.check) }
-      let ofTheIndex = ["malformed inverted index for FTS5 table", "fts5: "]
       #expect(
-        answers.allSatisfy { line in ofTheIndex.contains { line.hasPrefix($0) } }, "\(answers)")
-      for beginning in ofTheIndex {
+        answers.allSatisfy { line in Self.ofAnIndex.contains { line.hasPrefix($0) } }, "\(answers)")
+      for beginning in Self.ofAnIndex {
         #expect(try Self.wayOfAnIndexThatDoesNotFit(in: folder).contains("\"\(beginning)\""))
       }
+      let after = try await Self.checkAfterTheQuery(in: db)
+      #expect(
+        after == answers,
+        "the check after the query gave \(after), wanted the lines of the one without it: \(answers)"
+      )
+      #expect(db.damageMet == nil)
       try await db.write { tx in try tx.execute(Self.rebuild) }
       let titles: [String] = try await db.read { tx in try tx.values(Self.search) }
       #expect(titles == broken.foundOnceWrittenAnew)
