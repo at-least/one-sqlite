@@ -95,7 +95,7 @@ import Testing
 
   private struct ThrownByTheBody: Error, Equatable { let known: SQLiteError? }
 
-  /// Its caller is told what the body made of it alone. Where the body returns in place of that, SQLite refuses the commit by the code 11.
+  /// Its caller is told what the body made of it alone.
   @Test(arguments: [true, false])
   func whatABodyCaughtItselfIsToldInsideThatBodyAndAfterIt(_ isAWrite: Bool) async throws {
     try await withScratch { folder in
@@ -119,6 +119,96 @@ import Testing
     }
   }
 
+  private struct Past {
+    /// The code of the error that the body caught, or what its read gave.
+    let caught: [String]
+    let thrown: SQLiteError?
+    /// Of the row that the body wrote, where it can write.
+    let rowsKept: Int64
+  }
+
+  /// A call whose body catches the error of its read of every page, and returns.
+  private static func past(aBodyThatCatchesIn isAWrite: Bool, of db: SQLiteDatabase) async throws
+    -> Past
+  {
+    let caught = Events()
+    let reading: @Sendable (SQLiteReadTx) -> Int = { tx in
+      do { caught.add("read \(try tx.oneValue(Self.count) as Int64)") } catch {
+        if case .failed(let failure)? = error as? SQLiteError {
+          caught.add("\(failure.extendedCode)")
+        } else {
+          caught.add("\(error)")
+        }
+      }
+      return 7
+    }
+    var thrown: SQLiteError?
+    do {
+      if isAWrite {
+        _ = try await db.write { tx in
+          // the first page of rows has it, which no test here cuts off
+          try tx.execute("INSERT INTO \"n\" (\"id\", \"body\") VALUES (0, 'new')")
+          return reading(tx)
+        }
+      } else {
+        _ = try await db.read(reading)
+      }
+    } catch let error as SQLiteError { thrown = error }
+    let kept: SQL = "SELECT count(*) FROM \"n\" WHERE \"id\" = 0"
+    return Past(
+      caught: caught.list, thrown: thrown,
+      rowsKept: try await db.read { tx in try tx.oneValue(kept) })
+  }
+
+  @Test(arguments: [true, false])
+  func aBodyThatCaughtTheCode11AndReturnedIsRefusedAtTheCommitAndNothingOfItIsKept(
+    _ isAWrite: Bool
+  ) async throws {
+    try await withScratch { folder in
+      let (db, path) = try await Self.database(folder)
+      try Self.cut(path)
+      let past = try await Self.past(aBodyThatCatchesIn: isAWrite, of: db)
+      #expect(past.caught == ["11"])
+      let failure = try Self.damaged(past.thrown)
+      #expect(failure.extendedCode == 11)
+      #expect(failure.step == .commit)
+      #expect(past.rowsKept == 0)
+      #expect(try Self.damaged(db.damageMet).extendedCode == 11)
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  /// The code 522, of a log that was cut: SQLite ends the transaction itself, so there is none to commit.
+  @Test(arguments: [true, false])
+  func aBodyThatCaughtTheCode522AndReturnedIsRefusedTooAndNothingOfItIsKept(_ isAWrite: Bool)
+    async throws
+  {
+    try await withScratch { folder in
+      let (db, path) = try await Self.database(folder)
+      // of another connection, as the writer of `db` would have the page of its own write in memory, and read no log
+      let other = try SQLiteDatabase(path: path, file: .mustExist)
+      try await other.write { tx in
+        try tx.execute("UPDATE \"n\" SET \"body\" = 'x' WHERE \"id\" = 300")
+      }
+      try #require(unsafe truncate(path + "-wal", 100) == 0)
+      let past = try await Self.past(aBodyThatCatchesIn: isAWrite, of: db)
+      #expect(past.caught == ["522"])
+      if isAWrite {
+        #expect(past.thrown == .rolledBack(sql: nil))
+      } else if case .failed(let failure)? = past.thrown {
+        #expect(failure.extendedCode == 1)
+        #expect(failure.step == .commit)
+      } else {
+        Issue.record(
+          "the read threw \(String(describing: past.thrown)), wanted the .failed of the commit")
+      }
+      #expect(past.rowsKept == 0)
+      #expect(try Self.damaged(db.damageMet).extendedCode == 522)
+      await other.closeGivingUpLostFiles()
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
   /// The code 267, of an index that a write mends.
   @Test func aFullTextIndexThatDoesNotFitItsTableIsNoDamage() async throws {
     try await withScratch { folder in
@@ -135,6 +225,16 @@ import Testing
         }
       }
       #expect(try Self.damaged(thrown).extendedCode == 267)
+      // a body that catches it and returns is committed
+      try await db.write { tx in
+        try tx.execute("INSERT INTO \"n\" (\"id\", \"body\") VALUES (1000, 'new')")
+        let caught = #expect(throws: SQLiteError.self) {
+          try tx.execute("INSERT INTO \"f\" (\"f\", \"rank\") VALUES ('integrity-check', 1)")
+        }
+        #expect(try Self.damaged(caught).extendedCode == 267)
+      }
+      let kept: SQL = "SELECT count(*) FROM \"n\" WHERE \"id\" = 1000"
+      #expect(try await db.read { tx in try tx.oneValue(kept) as Int64 } == 1)
       #expect(db.damageMet == nil)
       try await db.closeWithEveryFileThere()
     }
