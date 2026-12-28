@@ -1143,6 +1143,108 @@ A copy that has begun goes on to its end. The time that all this takes comes off
 ```swift
 import Foundation
 import OneSQLite
+
+/// The way of a program from a SIGTERM, or from a command to quit, to its end. Called once, for whichever comes first.
+/// `watching`: the task that calls `saveIfAFileIsLost`, and after a loss `seen.look(at: db)`, each second. `highestKeys`, asked
+/// once the work has stopped: for each table whose highest rows are never deleted, and that no VACUUM can number anew as it has
+/// a key, the statement that gives its highest key, and the highest that it ever gave. `rows`: what `end` is given as `rows`,
+/// and the message that says which keys these are and which were left out. It is given the time that one turn of `end` has for
+/// all of them, zero or less where there is none, and asks the database nothing. `theKill`: the moment of the SIGKILL.
+/// `copyLasts`: the longest that a copy took of the database at its size now. `folders`: those of `end`.
+func stopTheWorkAndEnd(
+  _ db: SQLiteDatabase, remembering seen: LossesSeen, watching: Task<Void, Never>,
+  highestKeys: @Sendable () async -> [(question: String, noted: Int)],
+  rows: @Sendable (_ eachTurn: Duration) async -> (statements: [String], message: String),
+  before theKill: ContinuousClock.Instant, copyLasts: Duration, into folders: [String]
+) async -> Never {
+  watching.cancel()
+  await stopWork()
+  // only now, as that task can be in its own call of stopWork()
+  await watching.value
+
+  // Before anything is read: a file can have been lost since the last look, and the check reads so many pages that a reader lets
+  // go of rows for them which its memory alone has by then. The look reads no page. It notes in `seen` what it finds, damage
+  // too; where it throws there is nothing to note, as `end` looks again and tells the person.
+  var isNoneLost = false
+  if (try? await seen.look(at: db)) != nil { isNoneLost = await seen.isNone }
+
+  var toTell: [String] = []
+  if isNoneLost {
+    // An older file that was copied over this one is no lost file: by it a key is lower, or, where rows were written since, the
+    // check finds pages that do not fit. An older copy with the same keys shows neither.
+    let keys = await highestKeys()
+    do {
+      let (lower, lines) = try await db.read { tx in
+        // SQLite can else call a sound full-text index wrong. The check tells of a broken one all the same
+        let virtual: [String] = try tx.values(
+          "SELECT \"name\" FROM pragma_table_list WHERE \"schema\" = 'main' AND \"type\" = 'virtual'"
+        )
+        for name in virtual {
+          _ = try? tx.rows("SELECT \"rowid\" FROM \(identifier: name) LIMIT 1")
+        }
+        var lower: [String] = []
+        for key in keys {
+          let highest: Int? = try tx.value(SQL(trusted: key.question))
+          if (highest ?? .min) < key.noted {
+            lower.append(
+              "\(key.question) gives \(highest.map { "\($0)" } ?? "none"), and gave \(key.noted) before"
+            )
+          }
+        }
+        return (
+          lower, try tx.values("SELECT \"quick_check\" FROM pragma_quick_check") as [String]
+        )
+      }
+      // a full-text index that is out of step, and a row that breaks a rule of its table: the file is whole
+      let excused = [
+        "malformed inverted index for FTS5 table", "fts5: ", "CHECK constraint failed in",
+        "NULL value in",
+      ]
+      toTell = lines.filter { line in excused.contains { line.hasPrefix($0) } }
+      let damage = lower + lines.filter { $0 != "ok" && !toTell.contains($0) }
+      if !damage.isEmpty { await seen.noteDamage(damage.joined(separator: "; ")) }
+    } catch { await seen.noteDamage("the check before the close failed: \(error)") }
+  }
+
+  if isNoneLost, await seen.isNone {
+    // once, and never again: whatever else it answers, `end` is the way out
+    switch await db.close() {
+    case .closed:
+      if !toTell.isEmpty {
+        await tellAPerson(
+          "The database was closed, and its check says: \(toTell.joined(separator: "; "))")
+      }
+      exit(0)
+    case .stillOpen(let lost): await seen.note(lost)
+    // `end` asks for both itself
+    case .stillOpenAsTheLookFailed, .stillOpenAsAFileIsDamaged: break
+    }
+  }
+
+  func timeLeft() -> Duration {
+    timeForTheReads(
+      from: .now, before: theKill, copyLasts: copyLasts, busyTimeout: db.busyTimeout)
+  }
+  // a turn has a quarter, and the last call of it can wait for a lock of another program
+  let (statements, message) = await rows(timeLeft() / 4 - db.busyTimeout)
+  await tellAPerson((toTell + [message]).joined(separator: "; "))
+  await end(db, remembering: seen, rows: statements, within: timeLeft(), into: folders)
+}
+
+/// The `within` of `end`: ten seconds are for its messages, and for `askEachReader`. Zero or less where nothing is left, and
+/// `end` then reads no row and writes only a copy.
+func timeForTheReads(
+  from now: ContinuousClock.Instant, before theKill: ContinuousClock.Instant,
+  copyLasts: Duration,
+  busyTimeout: Duration
+) -> Duration {
+  now.duration(to: theKill) - copyLasts - busyTimeout - .seconds(10)
+}
+```
+
+```swift
+import Foundation
+import OneSQLite
 import Synchronization
 
 /// The one way out of a program that lost a file, or met a damaged one, and that has to end all the same: before `db` is let

@@ -81,7 +81,7 @@ import Testing
       let db = try! SQLiteDatabase(path: "app.db", file: .mustExist)
       """
 
-    /// This one and the next are of README itself, for its blocks that call what another one has.
+    /// This one and the next two are of README itself, for its blocks that call what another one has.
     private static let asking = """
       import OneSQLite
 
@@ -98,6 +98,15 @@ import Testing
         func note(_ lost: [SQLiteLostFile]) {}
         func noteDamage(_ words: String) {}
       }
+      """
+
+    private static let ending = """
+      import OneSQLite
+
+      func end(
+        _ db: SQLiteDatabase, remembering seen: LossesSeen, rows: [String],
+        within time: Duration, into folders: [String]
+      ) async -> Never { fatalError() }
       """
 
     private struct Toolchain: Decodable {
@@ -164,6 +173,7 @@ import Testing
                 if !block.code.contains("actor LossesSeen ") {
                   files["remembering.swift"] = Self.remembering
                 }
+                if !block.code.contains("func end(") { files["ending.swift"] = Self.ending }
                 compiled = try await compile(files: files, flags: testing, in: folder)
               }
               #expect(

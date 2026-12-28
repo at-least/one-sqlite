@@ -1,5 +1,6 @@
 import Foundation
 import OneSQLite
+import OneSQLiteTesting
 import Synchronization
 import TestSupport
 import Testing
@@ -255,6 +256,103 @@ extension LossesSeen {
       // an end before can have been unable to leave its mark
       if !canOneBeWritten { await tellAPerson("Nothing is opened, as no folder can be written.") }
       return canOneBeWritten
+    }
+
+    /// The way of a program from a SIGTERM, or from a command to quit, to its end. Called once, for whichever comes first.
+    /// `watching`: the task that calls `saveIfAFileIsLost`, and after a loss `seen.look(at: db)`, each second. `highestKeys`, asked
+    /// once the work has stopped: for each table whose highest rows are never deleted, and that no VACUUM can number anew as it has
+    /// a key, the statement that gives its highest key, and the highest that it ever gave. `rows`: what `end` is given as `rows`,
+    /// and the message that says which keys these are and which were left out. It is given the time that one turn of `end` has for
+    /// all of them, zero or less where there is none, and asks the database nothing. `theKill`: the moment of the SIGKILL.
+    /// `copyLasts`: the longest that a copy took of the database at its size now. `folders`: those of `end`.
+    func stopTheWorkAndEnd(
+      _ db: SQLiteDatabase, remembering seen: LossesSeen, watching: Task<Void, Never>,
+      highestKeys: @Sendable () async -> [(question: String, noted: Int)],
+      rows: @Sendable (_ eachTurn: Duration) async -> (statements: [String], message: String),
+      before theKill: ContinuousClock.Instant, copyLasts: Duration, into folders: [String]
+    ) async -> Never {
+      watching.cancel()
+      await stopWork()
+      // only now, as that task can be in its own call of stopWork()
+      await watching.value
+
+      // Before anything is read: a file can have been lost since the last look, and the check reads so many pages that a reader lets
+      // go of rows for them which its memory alone has by then. The look reads no page. It notes in `seen` what it finds, damage
+      // too; where it throws there is nothing to note, as `end` looks again and tells the person.
+      var isNoneLost = false
+      if (try? await seen.look(at: db)) != nil { isNoneLost = await seen.isNone }
+
+      var toTell: [String] = []
+      if isNoneLost {
+        // An older file that was copied over this one is no lost file: by it a key is lower, or, where rows were written since, the
+        // check finds pages that do not fit. An older copy with the same keys shows neither.
+        let keys = await highestKeys()
+        do {
+          let (lower, lines) = try await db.read { tx in
+            // SQLite can else call a sound full-text index wrong. The check tells of a broken one all the same
+            let virtual: [String] = try tx.values(
+              "SELECT \"name\" FROM pragma_table_list WHERE \"schema\" = 'main' AND \"type\" = 'virtual'"
+            )
+            for name in virtual {
+              _ = try? tx.rows("SELECT \"rowid\" FROM \(identifier: name) LIMIT 1")
+            }
+            var lower: [String] = []
+            for key in keys {
+              let highest: Int? = try tx.value(SQL(trusted: key.question))
+              if (highest ?? .min) < key.noted {
+                lower.append(
+                  "\(key.question) gives \(highest.map { "\($0)" } ?? "none"), and gave \(key.noted) before"
+                )
+              }
+            }
+            return (
+              lower, try tx.values("SELECT \"quick_check\" FROM pragma_quick_check") as [String]
+            )
+          }
+          // a full-text index that is out of step, and a row that breaks a rule of its table: the file is whole
+          let excused = [
+            "malformed inverted index for FTS5 table", "fts5: ", "CHECK constraint failed in",
+            "NULL value in",
+          ]
+          toTell = lines.filter { line in excused.contains { line.hasPrefix($0) } }
+          let damage = lower + lines.filter { $0 != "ok" && !toTell.contains($0) }
+          if !damage.isEmpty { await seen.noteDamage(damage.joined(separator: "; ")) }
+        } catch { await seen.noteDamage("the check before the close failed: \(error)") }
+      }
+
+      if isNoneLost, await seen.isNone {
+        // once, and never again: whatever else it answers, `end` is the way out
+        switch await db.close() {
+        case .closed:
+          if !toTell.isEmpty {
+            await tellAPerson(
+              "The database was closed, and its check says: \(toTell.joined(separator: "; "))")
+          }
+          exit(0)
+        case .stillOpen(let lost): await seen.note(lost)
+        // `end` asks for both itself
+        case .stillOpenAsTheLookFailed, .stillOpenAsAFileIsDamaged: break
+        }
+      }
+
+      func timeLeft() -> Duration {
+        timeForTheReads(
+          from: .now, before: theKill, copyLasts: copyLasts, busyTimeout: db.busyTimeout)
+      }
+      // a turn has a quarter, and the last call of it can wait for a lock of another program
+      let (statements, message) = await rows(timeLeft() / 4 - db.busyTimeout)
+      await tellAPerson((toTell + [message]).joined(separator: "; "))
+      await end(db, remembering: seen, rows: statements, within: timeLeft(), into: folders)
+    }
+
+    /// The `within` of `end`: ten seconds are for its messages, and for `askEachReader`. Zero or less where nothing is left, and
+    /// `end` then reads no row and writes only a copy.
+    func timeForTheReads(
+      from now: ContinuousClock.Instant, before theKill: ContinuousClock.Instant,
+      copyLasts: Duration,
+      busyTimeout: Duration
+    ) -> Duration {
+      now.duration(to: theKill) - copyLasts - busyTimeout - .seconds(10)
     }
 
     /// The one way out of a program that lost a file, or met a damaged one, and that has to end all the same: before `db` is let
@@ -906,8 +1004,243 @@ extension LossesSeen {
     }
   }
 
+  @Test(arguments: [
+    // the stop time, what passed since the SIGTERM, a copy, the busyTimeout, what is left
+    (120, 8, 5, 10, 87), (90, 60, 10, 10, 0), (90, 80, 5, 10, -15), (30, 0, 1, 2, 17),
+  ])
+  func theTimeForTheReadsIsWhatTheEndNeedsForNothingElse(
+    _ stopTime: Int, _ passed: Int, _ copy: Int, _ busyTimeout: Int, _ left: Int
+  ) {
+    let theSignal = ContinuousClock.now
+    #expect(
+      Program().timeForTheReads(
+        from: theSignal + .seconds(passed), before: theSignal + .seconds(stopTime),
+        copyLasts: .seconds(copy), busyTimeout: .seconds(busyTimeout)) == .seconds(left))
+  }
+
   // iOS starts no other program, and so has no exit test.
   #if !os(iOS)
+    /// What a program meets on its way from the SIGTERM to its end.
+    enum OnTheWayToTheEnd: String, CaseIterable, Codable, CustomTestStringConvertible {
+      case aWrittenIndex =
+        "nothing, and a check alone would call its full-text index wrong, as another connection wrote to it"
+      case aRowThatBreaksARule = "the check names a row that breaks a rule of its table"
+      case logLostAsTheWorkStops =
+        "the log is deleted and the file written over as the work stops, and one reader alone has a row"
+      case writtenOver =
+        "an older copy was written over the file, and rows were added since, so that the highest key looks right"
+      case aLowerKey = "the highest key is lower than it was"
+      case lostBeforeTheClose =
+        "the file is moved away after the look, and is back after the close has found it lost"
+      case theLookThrows = "the look for lost files throws"
+      var testDescription: String { rawValue }
+
+      var status: Int32 { [.aWrittenIndex, .aRowThatBreaksARule].contains(self) ? 0 : 75 }
+      /// In what the person is told, each at the beginning of a message.
+      var told: [String] {
+        switch self {
+        case .aWrittenIndex: []
+        case .aRowThatBreaksARule:
+          ["The database was closed, and its check says: CHECK constraint failed in ruled"]
+        case .theLookThrows: ["Which files are lost could not be asked"]
+        case .logLostAsTheWorkStops, .writtenOver, .aLowerKey, .lostBeforeTheClose:
+          ["Until its end it has seen this: "]
+        }
+      }
+    }
+
+    /// By README's `stopTheWorkAndEnd`, in a process of its own.
+    @Test(arguments: OnTheWayToTheEnd.allCases)
+    func aProgramThatIsToldToEndClosesAWholeDatabaseAndGivesTheRowsOfAnyOther(
+      _ met: OnTheWayToTheEnd
+    ) async throws {
+      try await withScratch { folder in
+        let (path, saved) = (
+          folder.appending(path: "test.db").path, folder.appending(path: "saved")
+        )
+        try FileManager.default.createDirectory(at: saved, withIntermediateDirectories: false)
+        await #expect(processExitsWith: .exitCode(met.status)) {
+          [folder = folder as URL, met = met as OnTheWayToTheEnd] in
+          let (path, backup) = (
+            folder.appending(path: "test.db").path, folder.appending(path: "old")
+          )
+          let db = try await freshDatabase(folder)
+          let text = String(repeating: "n", count: 3500)
+          func add(_ keys: ClosedRange<Int>) async throws {
+            try await db.write { tx in
+              for key in keys {
+                try tx.execute("INSERT INTO \"long\" (\"id\", \"note\") VALUES (\(key), \(text))")
+              }
+            }
+          }
+          try await db.write { tx in
+            try tx.execute(
+              "CREATE TABLE \"long\" (\"id\" INTEGER PRIMARY KEY, \"note\" TEXT NOT NULL) STRICT")
+            try tx.execute("CREATE TABLE \"ruled\" (\"x\" INTEGER CHECK (\"x\" > 0)) STRICT")
+          }
+          try await add(1...1000)
+          try await db.writeCopy(to: backup.path)
+          if met == .writtenOver { try await add(1001...1400) }
+          try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (7)") }
+          @Sendable func writeTheOldCopyOverTheFile() throws {
+            let file = try FileHandle(forWritingTo: URL(filePath: path))
+            try file.truncate(atOffset: 0)
+            try file.write(contentsOf: Data(contentsOf: backup))
+            try file.close()
+          }
+          var program = Program(told: folder.appending(path: "told"))
+          switch met {
+          case .aLowerKey, .lostBeforeTheClose, .theLookThrows: break
+          case .aWrittenIndex:
+            try await db.write { tx in
+              try tx.execute("CREATE VIRTUAL TABLE \"words\" USING fts5(\"word\")")
+              try tx.execute("INSERT INTO \"words\" (\"word\") VALUES ('one')")
+            }
+            // whichever reader is asked at the end remembers the index as it is now
+            let check: SQL = "SELECT \"quick_check\" FROM pragma_quick_check"
+            try await withReadersHeld(
+              db.readerCount, of: db, eachAfter: { tx in _ = try tx.values(check) as [String] }
+            ) {}
+            try await db.write { tx in
+              try tx.execute("INSERT INTO \"words\" (\"word\") VALUES ('two')")
+            }
+          case .aRowThatBreaksARule:
+            let wrote = try await shell(
+              "sqlite3 test.db 'PRAGMA ignore_check_constraints = 1; INSERT INTO \"ruled\" VALUES (0)'",
+              in: folder)
+            try #require(wrote == "", "sqlite3 printed \(wrote)")
+          case .logLostAsTheWorkStops:
+            try await db.emptyWriteAheadLog()
+            program.underWay = {
+              do {
+                try FileManager.default.removeItem(atPath: path + "-wal")
+                try writeTheOldCopyOverTheFile()
+              } catch { Issue.record("the loss as the work stops failed with \(error)") }
+            }
+          case .writtenOver:
+            try await db.emptyWriteAheadLog()
+            try writeTheOldCopyOverTheFile()
+            try await add(1401...1430)
+            for end in ["", "-wal"] {
+              try FileManager.default.copyItem(
+                atPath: path + end, toPath: folder.appending(path: "then" + end).path)
+            }
+          }
+          try await withHolds { [program] holds in
+            // so that what the program reads before its end is read by the one reader that has the row 7
+            let held = try await holds.reads(
+              met == .logLostAsTheWorkStops ? db.readerCount - 1 : 0, of: db)
+            if met == .logLostAsTheWorkStops {
+              let row = try await db.read { tx in try tx.values("SELECT \"x\" FROM \"t\"") as [Int]
+              }
+              try #require(row == [7])
+            }
+            let end: () async -> Never = {
+              await program.stopTheWorkAndEnd(
+                db, remembering: LossesSeen(), watching: Task {},
+                highestKeys: {
+                  if met == .theLookThrows {
+                    Issue.record("the two questions were asked, though the look threw")
+                  }
+                  if met == .lostBeforeTheClose {
+                    do {
+                      try FileManager.default.moveItem(atPath: path, toPath: path + ".moved")
+                    } catch { Issue.record("the loss before the close failed with \(error)") }
+                  }
+                  let highest = [.aLowerKey: 1001, .writtenOver: 1430][met] ?? 1000
+                  return [("SELECT max(\"id\") FROM \"long\"", highest)]
+                },
+                rows: { _ in
+                  held.release()
+                  if met == .lostBeforeTheClose {
+                    do {
+                      try FileManager.default.moveItem(atPath: path + ".moved", toPath: path)
+                    } catch { Issue.record("the way back to the path failed with \(error)") }
+                  }
+                  return ([Self.rowOfT(7)], "The keys: t 7")
+                },
+                before: .now + .seconds(patienceInSeconds), copyLasts: .zero,
+                into: [folder.appending(path: "saved").path])
+            }
+            if met == .theLookThrows {
+              try await refusingTheLookForLostFiles(on: db) { await end() }
+            } else {
+              await end()
+            }
+          }
+        }
+
+        let note = folder.appending(path: "told").path
+        let told =
+          FileManager.default.fileExists(atPath: note)
+          ? try String(contentsOfFile: note, encoding: .utf8).split(separator: "\n") : []
+        for words in met.told {
+          #expect(told.contains { $0.hasPrefix(words) }, "it told: \(told)")
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: saved.path)
+        if met.status == 0 {
+          #expect(told.count == met.told.count, "it told: \(told)")
+          #expect(names == [])
+          #expect(Self.contents(at: path)[1] == nil, "the close leaves no log")
+          #expect(try await rows(ofDatabaseAt: path) == [7])
+          return
+        }
+        #expect(told.contains("The keys: t 7"), "it told: \(told)")
+        // the one case in which a reader, and nothing else, has the row
+        if met == .logLostAsTheWorkStops {
+          let given = try #require(
+            names.first { $0.hasSuffix("-readers.sql") }, "it wrote \(names)")
+          #expect(
+            try String(contentsOf: saved.appending(path: given), encoding: .utf8)
+              .contains("\nINSERT INTO \"t\" (\"x\") VALUES (7);\n"),
+            "the row that one reader alone has in its memory, which a read before the look would have taken out of there"
+          )
+        }
+        if met == .lostBeforeTheClose {
+          #expect(told.contains { $0.contains("nothing is at") }, "it told: \(told)")
+        }
+        if met == .writtenOver {
+          #expect(
+            Self.contents(at: path) == Self.contents(at: folder.appending(path: "then").path),
+            "a close would have copied the log into the file")
+        }
+      }
+    }
+
+    /// The first call of `stopWork()` is that of the task that watches the files, and returns only once the second was made.
+    @Test func aProgramEndsWhereTheTaskThatWatchesIsInItsOwnCallOfStopWork() async throws {
+      try await withScratch { folder in
+        _ = await #expect(processExitsWith: .exitCode(0)) { [folder = folder as URL] in
+          let db = try await freshDatabase(folder)
+          let (calls, first, second) = (
+            Counter(), DispatchSemaphore(value: 0), DispatchSemaphore(value: 0)
+          )
+          var program = Program()
+          program.underWay = {
+            calls.add()
+            guard calls.now == 1 else {
+              second.signal()
+              return
+            }
+            first.signal()
+            do {
+              try await waitOffPool(for: second, awaiting: "the call of stopWork() at the SIGTERM")
+            } catch {
+              Issue.record(error)
+              exit(1)
+            }
+          }
+          let watching = Task { [program] in await program.stopWork() }
+          try await waitOffPool(
+            for: first, awaiting: "the call of stopWork() by the task that watches")
+          await program.stopTheWorkAndEnd(
+            db, remembering: LossesSeen(), watching: watching, highestKeys: { [] },
+            rows: { _ in ([], "none") }, before: .now + .seconds(patienceInSeconds),
+            copyLasts: .zero, into: [])
+        }
+      }
+    }
+
     /// So README has the old log moved away before the file with the added rows is put at the path, also where the person had laid
     /// that log there beside the very file. The log was moved away first, another program deleted the row 7 in the file, and the
     /// program then wrote the row 8 into its log, on the page of the file that lacked the row 7 by then.
@@ -1643,6 +1976,7 @@ extension LossesSeen {
     "/// Called until it returns true", "/// What the readers of `db` give",
     "/// Asked before each open of the database", "/// Whether a copy can lack rows for good",
     "/// What a program remembers of the losses",
+    "/// The way of a program from a SIGTERM", "/// The `within` of `end`",
     "/// The one way out of a program",
   ])
   func theProgramOfREADMEIsTheOneTestedHere(_ firstWords: String) throws {
