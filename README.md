@@ -1076,8 +1076,9 @@ func timeForTheReads(
 - **Have the program catch SIGTERM from its start on**, with `signal(SIGTERM, SIG_IGN)` and a
   `DispatchSource.makeSignalSource`, whose handler in a `main.swift` is written `{ @Sendable in … }`: without that word it
   belongs to the main actor, and ends the program by a trap. A signal that is not caught ends the program at once, and it
-  gives nothing: catch each other one that can come so too, as SIGINT by Ctrl-C and SIGHUP by a terminal that closes. A task
-  apart from the work calls the function.
+  gives nothing: catch each other one that can come so too, as SIGINT by Ctrl-C and SIGHUP by a terminal that closes. Give
+  `signal(SIGPIPE, SIG_IGN)` there too: else a message that is written to a pipe or a socket whose reader has gone ends the
+  program before it has given a row. A task apart from the work calls the function.
 - A SIGKILL follows the SIGTERM, which no program can catch: systemd sends it after the unit's `TimeoutStopSec=`, by the
   manual systemd.service(5), and `systemctl show -p TimeoutStopUSec <unit>` prints how long that is. Set that time before it
   is needed, by the sum below, and give the program the same number as a setting, as nothing tells it. `theKill` is the
@@ -1140,9 +1141,13 @@ to the person: the one of `end` stands in its place.
   The steps below have the person ask about that.
 - `highestKeys` and `rows` go by what the program notes while it runs: the highest key of each table (the highest `"rowid"`,
   where the key is a text), right before each backup is begun, and again each time it asks `db.lostFiles()`, as the question
-  can fail later. **It keeps the highest number that it ever noted for a table, and never puts a lower one in its place**:
-  once another file was at the path, the question can give the highest key of an older state, with no error. A program that
-  has these numbers in its memory alone makes a backup at each start, as it no longer knows what the last one lacks.
+  can fail later. **Once its work has stopped it notes no more**, also where `seen.look(at: db)` goes on each second: it
+  writes no row after that, and a read can take the place of rows that the memory alone has. The number is one of a write that
+  has committed, as after a rollback a sound database would count as damaged by it at the end. **It keeps the highest number
+  that it ever noted for a table, and never puts a lower one in its place**: once another file was at the path, the question
+  can give the highest key of an older state, with no error. A program that has these numbers in its memory alone no longer
+  knows at its next start what the last backup lacks: it makes one then, or, where that takes too long, counts as one that has
+  no backup, for which the first kind of `rows` below says what to give.
 - `rows` makes the statement of step 3 of "Have a running program give its rows" below for each key of its step 4, each
   written on one line, in this order:
   1. *The keys that the last backup lacks*, which are those above the number that was noted right before it, of all tables,
@@ -1162,8 +1167,9 @@ to the person: the one of `end` stands in its place.
 - The `message` of `rows` says which keys were left out, as no file names them, and the highest key that was noted of each
   table, as a key above that may never have been written. It also says which keys `rows` has, in their order, as "t 900 to
   500, then notes 80 to 1": where the time is over first, `-writer.sql` has only the first statement that was not asked, and
-  the number of all that were not. The keys that are missing in the end are those of `rows` that no file has an `INSERT` for.
-  Those that `-readers.sql` alone has an `INSERT` for are in doubt too: it can be an older row.
+  the number of all that were not. The readers are asked in another order. The keys that are missing in the end are those of
+  `rows` that no file has an `INSERT` for. Those that `-readers.sql` alone has an `INSERT` for are in doubt too: it can be an
+  older row.
 - `copyLasts` is the longest that a copy took, written to the disk of the folder. The program measures each that it makes,
   its backups too, and takes as many times more as the database has more rows since. Before the first it is what a trial
   gave. Where the folder of the first copy fails, as by a full disk, the next one gets its turn from what is left.
@@ -1201,7 +1207,8 @@ to the person: the one of `end` stands in its place.
   disk is not mounted, and a start would then find no mark in it. **Where none can be written nothing is saved**, so the
   program asks `mayOpenTheDatabase` below before it opens the database.
 - `tellAPerson` returns within a second or two here, also where the network is gone, as a machine that shuts down can have
-  ended it: what waits for it is the rows.
+  ended it: what waits for it is the rows. A write that fails there is passed over, as by `try? file.write(contentsOf: data)`:
+  `FileHandle.write(_:)` without that word ends the program where it fails.
 
 ```swift
 import Foundation

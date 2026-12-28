@@ -81,6 +81,8 @@ extension LossesSeen {
     let seen = Seen()
     /// Where given, each message is a line of this file too, for a test of a program that ends.
     var told: URL?
+    /// Where given, each message is written there too, and a write that fails is passed over, as README says.
+    var log: FileHandle?
 
     /// What was under way as the program was told to stop its work, which this waits for.
     var underWay: @Sendable () async -> Void = {}
@@ -91,6 +93,7 @@ extension LossesSeen {
     }
     func tellAPerson(_ message: String) async {
       await seen.add("told: \(message)")
+      try? log?.write(contentsOf: Data("\(message)\n".utf8))
       guard let told else { return }
       let before = (try? Data(contentsOf: told)) ?? Data()
       do { try (before + Data("\(message)\n".utf8)).write(to: told) } catch {
@@ -1135,6 +1138,11 @@ extension LossesSeen {
               }
               try #require(row == [7])
             }
+            let theKill = ContinuousClock.now + .seconds(patienceInSeconds)
+            let mostOfATurn =
+              program.timeForTheReads(
+                from: .now, before: theKill, copyLasts: .zero, busyTimeout: db.busyTimeout) / 4
+              - db.busyTimeout
             let end: () async -> Never = {
               await program.stopTheWorkAndEnd(
                 db, remembering: LossesSeen(), watching: Task {},
@@ -1150,8 +1158,12 @@ extension LossesSeen {
                   let highest = [.aLowerKey: 1001, .writtenOver: 1430][met] ?? 1000
                   return [("SELECT max(\"id\") FROM \"long\"", highest)]
                 },
-                rows: { _ in
+                rows: { eachTurn in
                   held.release()
+                  #expect(eachTurn > .zero, "the time of one turn")
+                  #expect(
+                    eachTurn <= mostOfATurn,
+                    "one turn has a quarter of the time for the reads, less one busyTimeout")
                   if met == .lostBeforeTheClose {
                     do {
                       try FileManager.default.moveItem(atPath: path + ".moved", toPath: path)
@@ -1159,7 +1171,7 @@ extension LossesSeen {
                   }
                   return ([Self.rowOfT(7)], "The keys: t 7")
                 },
-                before: .now + .seconds(patienceInSeconds), copyLasts: .zero,
+                before: theKill, copyLasts: .zero,
                 into: [folder.appending(path: "saved").path])
             }
             if met == .theLookThrows {
@@ -1207,7 +1219,8 @@ extension LossesSeen {
       }
     }
 
-    /// The first call of `stopWork()` is that of the task that watches the files, and returns only once the second was made.
+    /// The first call of `stopWork()` is that of the task that watches the files, and returns only once the second was made. That
+    /// task then goes on, as a program's does by `seen.look(at:)` each second, until it is cancelled.
     @Test func aProgramEndsWhereTheTaskThatWatchesIsInItsOwnCallOfStopWork() async throws {
       try await withScratch { folder in
         _ = await #expect(processExitsWith: .exitCode(0)) { [folder = folder as URL] in
@@ -1230,7 +1243,16 @@ extension LossesSeen {
               exit(1)
             }
           }
-          let watching = Task { [program] in await program.stopWork() }
+          let watching = Task { [program] in
+            await program.stopWork()
+            do {
+              try await until(
+                { Task.isCancelled }, awaiting: "the cancelling of the task that watches")
+            } catch {
+              Issue.record(error)
+              exit(1)
+            }
+          }
           try await waitOffPool(
             for: first, awaiting: "the call of stopWork() by the task that watches")
           await program.stopTheWorkAndEnd(
@@ -1238,6 +1260,34 @@ extension LossesSeen {
             rows: { _ in ([], "none") }, before: .now + .seconds(patienceInSeconds),
             copyLasts: .zero, into: [])
         }
+      }
+    }
+
+    /// By README's `end`, whose first message goes to a pipe that nobody reads any more. So README has a program ignore SIGPIPE.
+    @Test(arguments: [true, false])
+    func aMessageThatNobodyReadsEndsTheProgramBeforeItsRowsWhereSIGPIPEIsNotIgnored(
+      _ isIgnored: Bool
+    ) async throws {
+      try await withScratch { folder in
+        let saved = folder.appending(path: "saved")
+        try FileManager.default.createDirectory(at: saved, withIntermediateDirectories: false)
+        await #expect(processExitsWith: isIgnored ? .exitCode(75) : .signal(SIGPIPE)) {
+          [folder = folder as URL, isIgnored = isIgnored as Bool] in
+          _ = signal(SIGPIPE, isIgnored ? SIG_IGN : SIG_DFL)
+          let db = try await freshDatabase(folder)
+          try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (7)") }
+          let pipe = Pipe()
+          try pipe.fileHandleForReading.close()
+          await Program(log: pipe.fileHandleForWriting).end(
+            db, remembering: LossesSeen(), rows: [Self.rowOfT(7)],
+            within: .seconds(patienceInSeconds), into: [folder.appending(path: "saved").path])
+        }
+        let given = try FileManager.default.contentsOfDirectory(atPath: saved.path)
+          .filter { $0.hasSuffix("-writer.sql") }
+          .map { try String(contentsOf: saved.appending(path: $0), encoding: .utf8) }
+        #expect(
+          given.map { $0.contains("\nINSERT INTO \"t\" (\"x\") VALUES (7);\n") }
+            == (isIgnored ? [true] : []), "the program gave: \(given)")
       }
     }
 
