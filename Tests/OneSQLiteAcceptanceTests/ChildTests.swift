@@ -116,6 +116,40 @@ import Testing
       }
     }
 
+    /// `kill()` is called while the line is awaited, and a program in another group keeps the output open past the patience. The pid
+    /// may be another program's by then, so the wait that gives up neither signals it nor waits for it.
+    @Test func aLineThatDoesNotComeAfterAKillEndsTheWaitAndNoOtherProgram() async throws {
+      try await withScratch { folder in
+        let go = try NamedPipe(in: folder, named: "go")
+        let writing = try NamedPipe(in: folder)
+        let child = try Child(
+          "/usr/bin/perl",
+          arguments: [
+            "-e",
+            // `go` for writing too, so that its open waits for nobody
+            "$| = 1; if (!fork) { setpgrp(0, 0); open(W, '>', $ARGV[1]); open(F, '+<', $ARGV[0]); print qq(started\\n); <F>; exit } select(undef, undef, undef, \(patienceInSeconds))",
+            go.path, writing.path,
+          ])
+        try #require(try await child.nextLine() == "started")
+        let (answers, order) = (Events(), CallOrder())
+        let reading = Task(executorPreference: order) {
+          do {
+            // long enough for the kill below to come before its end, as a kill after it stops the tests
+            answers.add(try await child.nextLine(within: .seconds(2)) ?? "the end")
+          } catch { answers.add("\(type(of: error)): \(error)") }
+        }
+        // the read has begun once that returns
+        await order.allCalled()
+        _ = try child.kill()
+        await reading.value
+        // the program in the other group lives until it has its line
+        try await go.write("go\n")
+        try await writing.untilNoProgramWrites()
+        try #require(answers.list.count == 1, "it gave \(answers.list)")
+        #expect(answers.list[0].hasPrefix("NeverHappened: "), "it gave \(answers.list)")
+      }
+    }
+
     /// In a process of its own, as it changes what a signal does. A signal that the process gets says nothing of the output.
     #if os(Linux)
       @Test func aReadThatASignalCutShortGoesOn() async {
@@ -152,6 +186,43 @@ import Testing
             try await go.write("go\n")
             try await waitOffPool(for: ended, awaiting: "the end of the output of sh")
             #expect(answers.list == ["0 said\n"])
+          }
+        }
+      }
+
+      /// In a process of its own, for the same reason. The wait before that read, for the output to have something, goes on too.
+      @Test func aWaitForALineThatASignalCutShortGoesOn() async {
+        await #expect(processExitsWith: .success) {
+          try await withScratch { folder in
+            let go = try NamedPipe(in: folder, named: "go")
+            var action = sigaction()
+            unsafe action.__sigaction_handler.sa_handler = { _ in }
+            try #require(unsafe sigaction(SIGUSR1, &action, nil) == 0)
+            // `go` for writing too, so that its open waits for nobody
+            let child = try Child(
+              "/bin/sh", arguments: ["-c", "read x <> '\(go.path)'; echo said"])
+            let (answers, order) = (Events(), CallOrder())
+            let reading = Task(executorPreference: order) {
+              // the thread that waits for the line is started by this one, and takes the signals that it takes
+              var set = sigset_t()
+              unsafe sigemptyset(&set)
+              unsafe sigaddset(&set, SIGUSR1)
+              unsafe pthread_sigmask(SIG_UNBLOCK, &set, nil)
+              do { answers.add(try await child.nextLine() ?? "the end") } catch {
+                answers.add("\(error)")
+              }
+            }
+            var poller: pid_t = 0
+            try await until(
+              {
+                poller = threadThatPolls() ?? 0
+                return poller != 0
+              }, awaiting: "a thread of this process to wait in a poll")
+            #expect(Foundation.kill(poller, SIGUSR1) == 0)
+            try await go.write("go\n")
+            await reading.value
+            #expect(answers.list == ["said"])
+            _ = try child.kill()
           }
         }
       }
@@ -374,17 +445,35 @@ import Testing
       #else
         let readCall = "63"
       #endif
+      return threadThatTakesSIGUSR1 { call in
+        guard call.count > 1, call[0] == readCall,
+          let descriptor = Int(call[1].dropFirst(2), radix: 16),
+          let what = try? FileManager.default.destinationOfSymbolicLink(
+            atPath: "/proc/self/fd/\(descriptor)")
+        else { return false }
+        return what.hasPrefix("pipe:")
+      }
+    }
+
+    /// The thread of this process that waits in a `poll` and takes SIGUSR1, or nil where none does.
+    private func threadThatPolls() -> pid_t? {
+      #if arch(x86_64)
+        let pollCall = "7"
+      #else
+        // ppoll, by which the C library polls there
+        let pollCall = "73"
+      #endif
+      return threadThatTakesSIGUSR1 { call in call.first == Substring(pollCall) }
+    }
+
+    /// `isWanted` is given the number of the system call that a thread waits in, and its arguments.
+    private func threadThatTakesSIGUSR1(in isWanted: @escaping ([Substring]) -> Bool) -> pid_t? {
       let threads = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/self/task")) ?? []
       return threads.lazy.compactMap { thread -> pid_t? in
         guard
           let call = try? String(
-            contentsOfFile: "/proc/self/task/\(thread)/syscall", encoding: .utf8)
-        else { return nil }
-        let parts = call.split(separator: " ")
-        guard parts.count > 1, parts[0] == readCall,
-          let descriptor = Int(parts[1].dropFirst(2), radix: 16),
-          let what = try? FileManager.default.destinationOfSymbolicLink(
-            atPath: "/proc/self/fd/\(descriptor)"), what.hasPrefix("pipe:"),
+            contentsOfFile: "/proc/self/task/\(thread)/syscall", encoding: .utf8),
+          isWanted(call.split(separator: " ")),
           let status = try? String(
             contentsOfFile: "/proc/self/task/\(thread)/status", encoding: .utf8),
           let line = status.split(separator: "\n").first(where: { $0.hasPrefix("SigBlk:") }),
