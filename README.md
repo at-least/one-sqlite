@@ -2760,9 +2760,11 @@ without one. Then ask it for its rows as any other.
      Where the log was deleted, take the one that you took out of the program in place of that at `L`. Where the program has
      ended by itself, the case *There are `.sql` files* of "Watch the files of an open database" above has you do all this:
      do it once.
-   - Take "Read the rows out of a damaged file" below with that copy. It asks that no program has the database open, and none
-     has the copy open. Leave out what it does with `F`, and come back here with the file with which it ends. That one does
-     not go to `F`: it is one answer more.
+   - **End no program for this: it runs on, with its work stopped, until the owner has answered and the words "Then end the
+     program" below come.** What its memory alone has is gone with its end. Then take "Read the rows out of a damaged file"
+     below with that copy. Where that section asks that no program has the database open, it asks it here of the copy alone,
+     which none has open. None of its steps with the copy opens or changes `F` or `L`. Leave out what it says of putting a
+     file at `F`, and come back here with the file with which it ends. That one does not go to `F`: it is one answer more.
    - Show the owner each row in it whose key no answer has, and each that has other values than an answer has under the same
      key. Such a row can be an older one, or one that was deleted since. Write those that they want into the database of the
      rows alone.
@@ -2857,7 +2859,10 @@ whose the log is. The rows do, each compared whole.
 
 This is for a file that something emptied, cut, wrote over or damaged, with the log that stood beside it, and for a log whose
 file is lost, **once no program has the database open**. One that has it open gives its rows first, as "Have a running program
-give its rows" above says. The file and the log can hold every row still, also where an open refuses the file.
+give its rows" above says. **But where a step of another section sent you here with a copy, and has not had you end a program
+that runs, end none and stop none for this section**: it runs on, as that step left it, until a step there ends it. It is
+enough then that no program has the copy open. The file and the log can hold every row still, also where an open refuses the
+file.
 
 `L`, `F`, the three rules, and what the owner of the data is told before the database is opened again, are those of "A log
 without its database" above. **Where a step of another section sent you here**, it says with which file and log you begin,
