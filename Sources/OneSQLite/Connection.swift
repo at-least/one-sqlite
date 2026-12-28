@@ -2038,8 +2038,8 @@ struct ReadLimit: Sendable {
   #if canImport(Darwin)
     /// Held from the look at F_GETNOSIGPIPE until the flag is put back. Two databases whose files were lost at once let go at once, each
     /// on its own thread: without it the first would put the flag back while the write of the second waits on a full pipe, and the
-    /// signal would end the process once the reader goes. It is the process's one standard error that is held, which no actor can own,
-    /// as a thread that ends cannot wait for one.
+    /// signal would end the process once the reader goes.
+    // one-owner: outside-the-process: the process has one standard error, whose open file holds the flag, and the thread that writes to it is a connection's own, which stands outside Swift's tasks, ends with the line and can await nothing
     private static let standardError = Mutex(())
   #endif
 
@@ -2054,10 +2054,17 @@ struct ReadLimit: Sendable {
   /// it after its reader went gets EPIPE and no signal: for a moment, or for as long as a full pipe holds up the line. Where the process
   /// is ended just then, the flag stays on for whoever still has that open file. One that was on before stays on.
   ///
-  /// Two things are left, as no lock of the package's reaches the others. Another process, one with this package too, that puts the flag
-  /// back in the moment of the write, while the reader is gone, has the signal end this one. And code of this program that sets the flag
-  /// for good between the look at it here and its putting back finds it off afterwards; code that sets it at each line of its own loses
-  /// nothing by that.
+  /// No lock of the package's reaches other code that changes the flag of the same open file, be it on another thread of this program or
+  /// in another process, one with this package too. The flag is one bit, which does not say how many want it on, and the system looks at
+  /// it only as a write ends for which there is no reader. So these orders are left:
+  ///
+  /// - Other code takes the flag off between the look at it here and the end of the write here, as code does that sets it round a line of
+  ///   its own. Where nobody reads, the signal ends this process.
+  /// - Other code sets the flag after the look here has found it off, or finds it on as it was set here and counts on that. After the
+  ///   line it is off again: a write of that code that has not ended by then raises the signal where nobody reads, which ends the process
+  ///   that wrote: this one, where it is code of this program. Code that set the flag for good finds it off.
+  /// - This program puts another file on descriptor 2 (`dup2`) meanwhile. What is left of the line is written to that one, whatever its
+  ///   flag. Where the flag was set here, it is taken off that one and stays on for the first.
   private static func tellOnStandardError(_ words: String) {
     #if canImport(Darwin)
       standardError.withLock { _ in

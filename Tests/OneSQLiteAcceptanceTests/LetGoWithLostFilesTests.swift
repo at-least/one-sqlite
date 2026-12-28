@@ -3,6 +3,12 @@ import OneSQLite
 import TestSupport
 import Testing
 
+#if os(macOS)
+  private let isMacOS = true
+#else
+  private let isMacOS = false
+#endif
+
 /// A database that is let go without a close closes itself. Where a file of it is lost, the open files of this process can be the last
 /// place where the rows are.
 @Suite(.timeLimit(.minutes(testLimitInMinutes))) struct LetGoWithLostFilesTests {
@@ -114,15 +120,16 @@ import Testing
       #endif
     }
 
-    #if os(macOS)
-      @Test func aStandardErrorThatTheProgramToldToRaiseNoSIGPIPERaisesNoneAfterTheLine()
-        async throws
-      {
-        let ended = try await letGoWhereNobodyReads("pipe-without-sigpipe")
-        #expect(ended.status == 0, "\(SIGPIPE) is SIGPIPE")
-        #expect(ended.printed == "it goes on\nF_GETNOSIGPIPE of its standard error: 1\n")
-      }
-    #endif
+    @Test(
+      .enabled(
+        if: isMacOS,
+        "Linux has no F_SETNOSIGPIPE, so the program has no such case there: macOS's half of the gate runs this test"
+      ))
+    func aStandardErrorThatTheProgramToldToRaiseNoSIGPIPERaisesNoneAfterTheLine() async throws {
+      let ended = try await letGoWhereNobodyReads("pipe-without-sigpipe")
+      #expect(ended.status == 0, "\(SIGPIPE) is SIGPIPE")
+      #expect(ended.printed == "it goes on\nF_GETNOSIGPIPE of its standard error: 1\n")
+    }
 
     private func letGoWhereNobodyReads(_ errors: String) async throws -> Child.Ended {
       try await withScratch { folder in
