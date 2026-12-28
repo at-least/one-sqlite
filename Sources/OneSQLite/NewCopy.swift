@@ -33,6 +33,11 @@ struct NewCopy: ~Copyable {
       Refusal("the file cannot be made", errno: reason)
     }
 
+    /// Between `make(at:)` and SQLite's open of the file.
+    static let writtenIntoBeforeSQLite = Refusal(
+      "something wrote into the file before SQLite did: see that nothing else uses the path, and call again"
+    )
+
     static func taken(_ path: String) -> Refusal {
       Refusal(
         "something is at `\(path)` already, and a copy is never written over a file: give a path where nothing is, nor at it with -journal, -wal or -shm after it"
@@ -85,7 +90,9 @@ struct NewCopy: ~Copyable {
 
   /// For its owner alone, whatever the database's own file has: it holds every row, and may be in a folder that others read.
   private static func makeFile(at path: String) throws(Refusal) -> Int32 {
-    let file = unsafe open(path, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0o600)
+    // For reading alone, as SQLite writes the copy through an open of its own: where the program has closed its standard output or
+    // error, this file can get that number, and what the program prints is refused then and does not go into the copy.
+    let file = unsafe open(path, O_CREAT | O_EXCL | O_RDONLY | O_CLOEXEC, 0o600)
     guard file >= 0 else {
       let reason = errno
       throw reason == EEXIST ? .taken(path) : .fileNotMade(errno: reason)

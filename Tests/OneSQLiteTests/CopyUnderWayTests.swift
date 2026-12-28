@@ -177,6 +177,108 @@ import Testing
     }
   }
 
+  /// SQLite finds then that the copy is no database, with the code that it has for the database's own file too.
+  @Test func aCopyIntoWhichSomethingWroteBeforeSQLiteDidIsRefusedAndTheDatabaseIsSound()
+    async throws
+  {
+    try await withScratch { folder in
+      try requireVFSByFileName()
+      let path = folder.appending(path: VFSByFileName.actedOnAtEachPragma).path
+      let db = try SQLiteDatabase(path: path, file: .mustBeNew)
+      try await db.write { tx in
+        try tx.execute("CREATE TABLE \"t\" (\"x\" INTEGER NOT NULL) STRICT")
+        try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)")
+      }
+      let copy = folder.appending(path: "copy.db").path
+      let writes = Counter()
+      // as the package runs its first PRAGMA after it made the file, which SQLite opens after that
+      VFSByFileName.once(in: folder) {
+        guard writes.now == 0, FileManager.default.fileExists(atPath: copy) else {
+          return SQLITE_OK
+        }
+        writes.add()
+        return Self.write("a line of another program\n", into: copy) ? SQLITE_OK : SQLITE_IOERR
+      }
+      let refused = await #expect(throws: SQLiteError.self) { try await db.writeCopy(to: copy) }
+      #expect(
+        refused?.description
+          == "no copy of the database was written to `\(copy)` (21): something wrote into the file before SQLite did: see that nothing else uses the path, and call again"
+      )
+      #expect(writes.now == 1)
+      #expect(!FileManager.default.fileExists(atPath: copy))
+      #expect(db.damageMet == nil)
+      try await db.writeCopy(to: copy)
+      #expect(try await rows(ofDatabaseAt: copy) == [1])
+      try await db.closeWithEveryFileThere()
+    }
+  }
+
+  /// Whether it was written into the file that is there.
+  private static func write(_ text: String, into path: String, at place: off_t = 0) -> Bool {
+    let file = unsafe open(path, O_WRONLY)
+    guard file >= 0 else { return false }
+    defer { close(file) }
+    return unsafe pwrite(file, text, text.utf8.count, place) == text.utf8.count
+  }
+
+  /// SQLite reads the database's first page again as it begins to read the rows, since another connection wrote it meanwhile, and its page
+  /// size is written over in the log then: SQLite's error log alone tells of that, without the file's name. A text that comes into the
+  /// copy at the same moment takes nothing from it.
+  @Test(arguments: [false, true])
+  func aFirstPageThatIsNoDatabasesOnceTheCopyIsOpenIsKnownAsDamage(_ withATextInTheCopy: Bool)
+    async throws
+  {
+    try await withScratch { folder in
+      try requireVFSByFileName()
+      let path = folder.appending(path: VFSByFileName.actedOnOnceATransactionHasTheLog).path
+      let db = try SQLiteDatabase(path: path, file: .mustBeNew)
+      try await db.write { tx in try tx.execute("CREATE TABLE \"t\" (\"x\" INTEGER) STRICT") }
+      try await db.emptyWriteAheadLog()
+      // of its own, as an act is given to the name of a folder: the copy's gives the database's
+      let copies = folder.appending(path: "copies-of-" + folder.lastPathComponent)
+      try FileManager.default.createDirectory(at: copies, withIntermediateDirectories: false)
+      let copy = copies.appending(path: VFSByFileName.actedOnBeforeItsFirstLock).path
+      let acts = Counter()
+      VFSByFileName.once(in: copies) {
+        // a new table changes the first page, which is the first in the log then
+        guard
+          let other = try? unsafe otherConnection(
+            path, flags: SQLITE_OPEN_READWRITE, running: "CREATE TABLE \"u\" (\"x\" INTEGER) STRICT"
+          )
+        else { return SQLITE_IOERR }
+        unsafe sqlite3_close_v2(other)
+        VFSByFileName.once(in: folder) {
+          acts.add()
+          if withATextInTheCopy, !Self.write("a line of another program\n", into: copy) {
+            return SQLITE_IOERR
+          }
+          // 3 bytes to a page, behind the header of the log and that of its first page
+          return Self.write("\0\u{3}", into: path + "-wal", at: 32 + 24 + 16)
+            ? SQLITE_OK : SQLITE_IOERR
+        }
+        return SQLITE_OK
+      }
+      let refused = await #expect(throws: SQLiteError.self) { try await db.writeCopy(to: copy) }
+      #expect(acts.now == 1)
+      guard case .cannotWriteCopy(copy, let failure) = refused else {
+        Issue.record(
+          "writeCopy(to:) threw \(refused.map { "\($0)" } ?? "no SQLiteError"), wanted .cannotWriteCopy of the path \(copy)"
+        )
+        return
+      }
+      #expect(failure.extendedCode == 26)
+      #expect(failure.isOfDamagedFiles)
+      guard case .failed(let met) = db.damageMet else {
+        Issue.record(
+          "db.damageMet is \(db.damageMet.map { "\($0)" } ?? "nil"), wanted .failed")
+        return
+      }
+      #expect(met.extendedCode == 26)
+      try await db.closeThatAFileFoundDamagedHoldsUp()
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
   /// The copy would be reported whole at a path where it is not, and what is there is another's.
   @Test func aCopyWhoseFileIsReplacedMeanwhileIsRefusedAndTheOtherFileStays() async throws {
     try await withScratch { folder in

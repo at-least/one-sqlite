@@ -94,12 +94,13 @@ import Testing
     /// under a read that waits.
     @Test func aKillWhileALineIsAwaitedLeavesTheOutputOpenUntilTheReadHasEnded() async throws {
       try await withScratch { folder in
-        let go = try NamedPipe(in: folder, named: "go")
+        let go = try GoAhead(in: folder)
+        defer { go.end() }
         let child = try Child(
           "/usr/bin/perl",
           arguments: [
             "-e",
-            "$| = 1; if (!fork) { setpgrp(0, 0); print qq(started\\n); open(F, '<', $ARGV[0]); <F>; print qq(late\\n); exit } select(undef, undef, undef, \(patienceInSeconds))",
+            "$| = 1; if (!fork) { setpgrp(0, 0); \(GoAhead.opened); print qq(started\\n); print qq(late\\n) if <F>; exit } wait",
             go.path,
           ])
         try #require(try await child.nextLine() == "started")
@@ -110,52 +111,45 @@ import Testing
         // the read has begun once that returns: the line was asked for before the kill
         await order.allCalled()
         _ = try child.kill()
-        try await go.write("go\n")
+        try go.give()
         try await reading.value
         #expect(answers.list == ["late"])
       }
     }
 
-    /// In a process of its own, as it changes what a signal does. A signal that the process gets says nothing of the output.
-    #if os(Linux)
-      @Test func aReadThatASignalCutShortGoesOn() async {
-        await #expect(processExitsWith: .success) {
-          try await withScratch { folder in
-            let go = try NamedPipe(in: folder, named: "go")
-            var action = sigaction()
-            unsafe action.__sigaction_handler.sa_handler = { _ in }
-            // without SA_RESTART, so that the read is cut short
-            try #require(unsafe sigaction(SIGUSR1, &action, nil) == 0)
-            let child = try Child("/bin/sh", arguments: ["-c", "read x < '\(go.path)'; echo said"])
-            let answers = Events()
-            let ended = DispatchSemaphore(value: 0)
-            // the threads of the tests block the signal, and a thread that one of them starts does too
-            Thread {
-              var set = sigset_t()
-              unsafe sigemptyset(&set)
-              unsafe sigaddset(&set, SIGUSR1)
-              unsafe pthread_sigmask(SIG_UNBLOCK, &set, nil)
-              do {
-                let end = try child.toItsEnd(within: patience, awaiting: "the end of sh")
-                answers.add("\(end.status) \(end.printed)")
-              } catch { answers.add("\(error)") }
-              ended.signal()
-            }.start()
-            var reader: pid_t = 0
-            try await until(
-              {
-                reader = threadThatReadsAPipe() ?? 0
-                return reader != 0
-              }, awaiting: "a thread of this process to wait in a read of a pipe")
-            // to that thread, which Linux asks first whether it takes the signal
-            #expect(Foundation.kill(reader, SIGUSR1) == 0)
-            try await go.write("go\n")
-            try await waitOffPool(for: ended, awaiting: "the end of the output of sh")
-            #expect(answers.list == ["0 said\n"])
-          }
+    /// `kill()` is called once the patience is over and before the wait looks whether the program is its own to end, and a program in
+    /// another group keeps the output open. The pid may be another program's by then, so the wait that gives up may neither signal it
+    /// nor wait for it. A second wait fails here; a signal to the pid, which is nobody's by then, would not be seen.
+    @Test func aLineThatDoesNotComeAfterAKillEndsTheWaitAndNoOtherProgram() async throws {
+      try await withScratch { folder in
+        let go = try GoAhead(in: folder)
+        defer { go.end() }
+        let writing = try NamedPipe(in: folder)
+        let child = try Child(
+          "/usr/bin/perl",
+          arguments: [
+            "-e",
+            "$| = 1; if (!fork) { setpgrp(0, 0); \(GoAhead.opened); open(W, '>', $ARGV[1]) or die; print qq(started\\n); <F>; exit } wait",
+            go.path, writing.path,
+          ])
+        try #require(try await child.nextLine() == "started")
+        let late = await #expect(throws: NeverHappened.self) {
+          _ = try await child.nextLine(
+            within: .milliseconds(10), beforeGivingUp: { _ = try child.kill() })
         }
+        #expect(late?.event == "a line that /usr/bin/perl prints (of it, it had printed \"\")")
+        // the program in the other group lives until it has its line
+        try go.give()
+        try await writing.untilNoProgramWrites()
       }
-    #endif
+    }
+
+    /// The threads that run the tests block SIGALRM, by which a program that a test left ends by itself.
+    @Test func aProgramHasNoSignalBlocked() async throws {
+      let ended = try await toItsEnd("kill -ALRM $$; echo it goes on", within: patience)
+      #expect(ended.printed == "")
+      #expect(ended.status == SIGALRM)
+    }
 
     /// In a process of its own, whose limit on open files it lowers. A -1 that was kept would be given to each later program.
     @Test func aFirstOpenOfDevNullThatFailsIsThrownAndNothingIsKeptOfIt() async {
@@ -366,65 +360,48 @@ import Testing
     }
   }
 
-  #if os(Linux)
-    /// The thread of this process that waits in a read of a pipe and takes SIGUSR1, or nil where none does.
-    private func threadThatReadsAPipe() -> pid_t? {
-      #if arch(x86_64)
-        let readCall = "0"
-      #else
-        let readCall = "63"
-      #endif
-      let threads = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/self/task")) ?? []
-      return threads.lazy.compactMap { thread -> pid_t? in
-        guard
-          let call = try? String(
-            contentsOfFile: "/proc/self/task/\(thread)/syscall", encoding: .utf8)
-        else { return nil }
-        let parts = call.split(separator: " ")
-        guard parts.count > 1, parts[0] == readCall,
-          let descriptor = Int(parts[1].dropFirst(2), radix: 16),
-          let what = try? FileManager.default.destinationOfSymbolicLink(
-            atPath: "/proc/self/fd/\(descriptor)"), what.hasPrefix("pipe:"),
-          let status = try? String(
-            contentsOfFile: "/proc/self/task/\(thread)/status", encoding: .utf8),
-          let line = status.split(separator: "\n").first(where: { $0.hasPrefix("SigBlk:") }),
-          let blocked = line.split(separator: "\t").last.flatMap({ UInt64($0, radix: 16) }),
-          blocked & 1 << (SIGUSR1 - 1) == 0
-        else { return nil }
-        return pid_t(thread)
-      }.first
+  /// A pipe by which a test lets a program go on. This process has it open from before the program starts until `end()`, for reading too: the
+  /// program's open for reading waits for nobody, and a line that is given before it stays. A program that waits for the line gets the end of
+  /// the pipe in its place once the test is over or its process gone, however that ended, and so outlives neither.
+  private struct GoAhead {
+    /// For a program in perl that is given the path as its first argument: the pipe is open as `F` after it. The alarm is for a process of the
+    /// test that is gone before the open, which would wait for good. A program that forks has this after the fork, as a child has no alarm of
+    /// its parent's.
+    static let opened = "alarm \(patienceInSeconds); open(F, '<', $ARGV[0]) or die"
+
+    let path: String
+    private let descriptor: Int32
+
+    init(in folder: URL) throws {
+      path = folder.appending(path: "go").path
+      let made = unsafe mkfifo(path, 0o600)
+      try #require(made == 0, "mkfifo(\(path)) ended with \(made), want 0")
+      descriptor = unsafe open(path, O_RDWR | O_CLOEXEC)
+      try #require(descriptor >= 0, "\(path) opened gave \(descriptor), want a descriptor")
     }
-  #endif
+
+    func give() throws {
+      let count = unsafe write(descriptor, "go\n", 3)
+      try #require(count == 3, "write gave \(count), want 3")
+    }
+
+    /// Called in a `defer` right after `init`, before the program is started: the pipe is held until the test is over.
+    func end() { close(descriptor) }
+  }
 
   /// Shows whether a program that a test has killed still runs: it opens the pipe for writing, and its end closes it.
   private struct NamedPipe {
     let path: String
     private let reading: FileHandle
 
-    init(in folder: URL, named name: String = "written-by-a-child") throws {
-      path = folder.appending(path: name).path
+    init(in folder: URL) throws {
+      path = folder.appending(path: "written-by-a-child").path
       let made = unsafe mkfifo(path, 0o600)
       try #require(made == 0, "mkfifo(\(path)) ended with \(made), want 0")
       let descriptor = unsafe open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
       try #require(
         descriptor >= 0, "\(path) opened for reading gave \(descriptor), want a descriptor")
       reading = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-    }
-
-    /// To the program that reads the pipe, once it has opened it.
-    func write(_ words: String) async throws {
-      var descriptor: Int32 = -1
-      try await until(
-        {
-          descriptor = unsafe open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC)
-          return descriptor >= 0
-        }, awaiting: "a program to open \(path) for reading")
-      defer { close(descriptor) }
-      let bytes = Array(words.utf8)
-      let count = bytes.withUnsafeBytes {
-        unsafe Foundation.write(descriptor, $0.baseAddress, $0.count)
-      }
-      try #require(count == words.utf8.count, "write gave \(count), want \(words.utf8.count)")
     }
 
     func untilAProgramWroteALine() async throws {

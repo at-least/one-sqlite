@@ -2395,11 +2395,6 @@ struct ReadLimit: Sendable {
   /// By VACUUM INTO, which reads the database in one transaction and writes to `path` alone. It attaches `path` by its text:
   /// URI filenames are off in the SQLite carried, so a path that begins with `file:` is a path.
   func writeCopy(to path: String) throws(SQLiteError) {
-    func refused(_ refusal: NewCopy.Refusal) -> SQLiteFailure {
-      SQLiteFailure(
-        code: refusal.code & 0xff, extendedCode: refusal.code, message: refusal.words, sql: "",
-        step: .writeCopy, busyTimeout: busyWait.timeout, log: ownLog)
-    }
     if let words = FileLayer.wordsOfNoFile(path) {
       throw .cannotWriteCopy(path: path, refused(NewCopy.Refusal(words)))
     }
@@ -2417,6 +2412,12 @@ struct ReadLimit: Sendable {
       throw .cannotWriteCopy(
         path: path, isThere ? refused(error).ofACopyThatIsThere() : refused(error))
     }
+  }
+
+  private func refused(_ refusal: NewCopy.Refusal) -> SQLiteFailure {
+    SQLiteFailure(
+      code: refusal.code & 0xff, extendedCode: refusal.code, message: refusal.words, sql: "",
+      step: .writeCopy, busyTimeout: busyWait.timeout, log: ownLog)
   }
 
   static let pagesAreGone =
@@ -2447,17 +2448,27 @@ struct ReadLimit: Sendable {
     // a page of zeros that a read before this one met in place of one that is gone would be taken from memory, uncounted
     _ = unsafe sqlite3_db_release_memory(handle)
     unsafe watch.pointee.reads_past_the_end = 0
+    unsafe watch.pointee.the_copy_is_no_database = 0
     var failure: SQLiteFailure?
     var lacksPages = false
     do throws(SQLiteError) {
       try runOwn("PRAGMA query_only = OFF")
+      // Parsed and not run, for the schema that SQLite reads for it. VACUUM INTO would read it as it parses the ATTACH inside it, before it
+      // opens the copy: the lock of that read sets `reads_the_copy_alone` to 0, and a copy that is no database would be told as this
+      // database. Never a kept statement, for which SQLite reads nothing
+      unsafe try prepare("SELECT 1 FROM \"sqlite_schema\"", as: .own).statement.finalize()
       // Where the file has fewer pages than the database, and the log none to say how many that are, SQLite goes by the file's
       // size here, writes a copy of what is left, of no table at all where the file is empty, and answers SQLITE_OK. Asked
       // before too, above, as a write that is committed meanwhile says it in the log, and here for a file that is cut meanwhile
+      unsafe watch.pointee.reads_the_copy_alone = 1
+      defer { unsafe watch.pointee.reads_the_copy_alone = 0 }
       _ = try rowsOfOwn("VACUUM INTO ?1", binding: .text(path))
       lacksPages = try pagesOfTheDatabase() == nil
     } catch {
-      failure = Self.failure(of: error).told(as: .writeCopy, sql: "")
+      failure =
+        unsafe watch.pointee.the_copy_is_no_database != 0
+        ? refused(.writtenIntoBeforeSQLite)
+        : Self.failure(of: error).told(as: .writeCopy, sql: "")
     }
     let isTooShort = unsafe watch.pointee.reads_past_the_end > 0
     // whether or not there is a copy. No crash where SQLite does not: this program may be the last to have the rows, and the

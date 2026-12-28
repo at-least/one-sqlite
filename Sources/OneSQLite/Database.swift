@@ -285,6 +285,14 @@ public final class SQLiteDatabase: Sendable {
   ///
   /// `body` runs on the writer's thread, outside the caller's task: a `@TaskLocal` has its default value there and
   /// `Task.isCancelled` is false. Read either before the call, into a constant `body` captures.
+  ///
+  /// Whether a `body` that catches the error of a damaged file and returns is refused at the commit hangs on where SQLite met the damage,
+  /// and the code 11 does not tell it. After the code 522, and after an 11 of a page that SQLite could not make out, one of the schema too,
+  /// the call throws, the value that `body` returned does not reach the caller, and nothing of the write is kept. After an 11 of an entry of
+  /// the schema whose page it could make out, as one whose text is malformed, and after 523, 779 and 267, the write is committed and the
+  /// call returns the value. So let the error leave `body` and catch it round the call, or throw an error of your own that carries what
+  /// `body` found. After a call that returned, `damageMet` tells of the damage, but for the code 267, of a full-text index that does not
+  /// fit its table, which it does not count.
   @discardableResult
   public func write<T: Sendable>(
     turn: SQLiteWriteTurn = .ordinary, _ body: @Sendable (SQLiteWriteTx) throws -> T
@@ -466,7 +474,7 @@ public final class SQLiteDatabase: Sendable {
   /// It waits for nothing, asks neither SQLite nor the system, and changes nothing, so it can be asked each second, from any thread and inside a
   /// body. It has the damage already as the call that met it throws, or as the body of that call catches the error. A program that asks it needs
   /// no mark of its own out of the errors that its calls throw, and does what README's "Watch the files of an open database" says of one
-  /// that met damage.
+  /// that met damage. What becomes of a body that catches the error and returns is said at `write` and at `read`.
   ///
   /// The error is thrown by no call. It is a `SQLiteError.failed` with the step `damageMet`, whose failure has `isOfDamagedFiles` and the code
   /// that was met. What an `emptyWriteAheadLog()`, a `vacuum()` or a `close()` refuses by it has words and a step of its own.
@@ -525,10 +533,12 @@ public final class SQLiteDatabase: Sendable {
   /// whole, and a write mends the index. Where a page of the file is damaged under it, SQLite comes upon that by itself. A line of `PRAGMA
   /// integrity_check` that says the file is damaged is an answer and no error, and may not count either.
   ///
-  /// Two others count, though the database's own file is whole, as SQLite does not say which file it found malformed: a temporary file, into
-  /// which it writes what a large sort or `vacuum()` has no room for in memory, and the copy that `writeCopy(to:)` writes. Each needs a disk
-  /// that gives back other bytes than were written, with no error. No row is lost by it, as the log and the file keep all that was committed:
-  /// `closeGivingUpLostFiles()` closes the database, and the next open reads both.
+  /// Two others count, though the database's own file is whole, as SQLite does not say which file it found damaged: a temporary file, into
+  /// which it writes what a large sort or `vacuum()` has no room for in memory, and the copy that `writeCopy(to:)` writes. The first needs a
+  /// disk that gives back other bytes than were written, with no error, and the copy such a disk too, or something else that writes into its
+  /// file while SQLite does. No row is lost by it, as the log and the file keep all that was committed: `closeGivingUpLostFiles()` closes the
+  /// database, and the next open reads both. Where something wrote into the copy's file before SQLite did, so that SQLite finds no database
+  /// there as it opens it, it is known to be the copy, and does not count: `writeCopy(to:)` throws the code 21.
   public func emptyWriteAheadLog() async throws {
     try await writer.perform { [readers] connection in
       try connection.emptyWriteAheadLog(after: readers)
@@ -593,6 +603,9 @@ public final class SQLiteDatabase: Sendable {
   ///
   /// A read that ends so, or is cancelled, while it waits for another program's lock gives its reader to the next one within about a
   /// tenth of a second, but where SQLite makes its own tries for the log's index, which last some ten seconds: these go on to their end.
+  ///
+  /// A `body` that catches the error of a damaged file and returns is refused at the end of the snapshot, or its value reaches the caller,
+  /// by the same rule as a `write`'s at its commit: do as said at `write`.
   public func read<T: Sendable>(
     within limit: Duration? = nil, _ body: @Sendable (SQLiteReadTx) throws -> T
   ) async throws -> T {
