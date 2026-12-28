@@ -1753,11 +1753,13 @@ struct ReadLimit: Sendable {
     } catch .busy {
       return
     } catch .failed(let cause) where cause.code == SQLITE_READONLY {
+      let hindrance = FileLayer.whatHindersEachWrite(beside: pathOfItsFile)
       throw Self.refusedToOpen(
         path, log: ownLog,
         saying:
-          "this process may read the database and can write nothing to it. No row was changed, in the database's own file or in its log. Do not delete the -wal for this, as it can have rows that are in no other file: \(FileLayer.whyNoneIsWritten(beside: pathOfItsFile))",
-        openAgain: .notBeforeSomethingIsMended, busyTimeout: busyTimeout)
+          "this process may read the database and can write nothing to it. No row was changed, in the database's own file or in its log. Do not delete the -wal for this, as it can have rows that are in no other file: \(hindrance ?? FileLayer.wayWhereNothingHindersAWrite(beside: pathOfItsFile))",
+        openAgain: hindrance == nil ? .canGoThroughByItself : .notBeforeSomethingIsMended,
+        busyTimeout: busyTimeout)
     }
     rollbackIfOpen()
   }

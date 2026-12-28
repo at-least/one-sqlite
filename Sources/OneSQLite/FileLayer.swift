@@ -202,16 +202,27 @@ package enum FileLayer {
     return "`\(unsafe String(cString: name))` (\(id))"
   }
 
-  /// Why SQLite can write nothing to a database whose own file at `resolved` it may write, and what to do about it: it keeps each
-  /// write in the log, and says by the `-shm` file what is there.
-  static func whyNoneIsWritten(beside resolved: [CChar]) -> String {
-    let files = ["-wal", "-shm"].map { path($0, beside: resolved) }
-    let hindered = files.compactMap { file -> String? in
+  /// The files beside a database's own at `resolved` that SQLite needs for each write: it keeps the write in the log, and says by the `-shm`
+  /// file what is there.
+  private static func filesOfEachWrite(beside resolved: [CChar]) -> [[CChar]] {
+    ["-wal", "-shm"].map { path($0, beside: resolved) }
+  }
+
+  /// What keeps SQLite from writing to a database whose own file at `resolved` it may write, and what to do about it. Nil where nothing does by
+  /// now, though SQLite has said that it could write nothing: a log or a `-shm` file of this user that has no byte is given the permissions of
+  /// the database's file as SQLite opens it, and is open for reading alone by then, so the next open can write it.
+  static func whatHindersEachWrite(beside resolved: [CChar]) -> String? {
+    let hindered = filesOfEachWrite(beside: resolved).compactMap { file -> String? in
       var found = stat()
       return unsafe lstat(file, &found) == 0 ? hindrance(at: file, found: found) : nil
     }
-    if !hindered.isEmpty { return hindered.joined(separator: "; ") }
-    let names = files.map { "`\(text(of: $0))`" }.joined(separator: " and ")
+    return hindered.isEmpty ? nil : hindered.joined(separator: "; ")
+  }
+
+  /// What to do where SQLite could write nothing and `whatHindersEachWrite(beside:)` is nil.
+  static func wayWhereNothingHindersAWrite(beside resolved: [CChar]) -> String {
+    let names = filesOfEachWrite(beside: resolved).map { "`\(text(of: $0))`" }.joined(
+      separator: " and ")
     return
       "SQLite does not tell which file it was, and nothing is seen to hinder it by now, so open the database again. Where that is refused so too, \(names) have each to be a file that this process may write, and each connection that this process has to the database since before it was given that right has to be closed, as SQLite keeps the -shm file as it was opened first"
   }

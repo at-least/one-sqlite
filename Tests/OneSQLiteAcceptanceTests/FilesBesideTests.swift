@@ -95,17 +95,40 @@ import Testing
     }
   }
 
-  @Test func anEmptySharedMemoryThatSQLiteItselfHasMendedByThenIsToldToBeOpenedAgain() async throws
-  {
+  /// SQLite gives a file of this user that has no byte the permissions of the database's file, and has opened it for reading alone by
+  /// then: this open is refused, and the next one goes through. One that has bytes it leaves as it is. `openAgain` and the words say
+  /// the same of each, and the path is opened again as they say.
+  @Test(arguments: ["-wal", "-shm"], [false, true])
+  func aFileBesideTheDatabaseThatMayOnlyBeReadIsToldAsWhatTheNextOpenMeets(
+    _ end: String, _ hasBytes: Bool
+  ) async throws {
     try await withScratch { folder in
-      let made = try await made(isRowInTheLog: true, in: folder)
-      try Data().write(to: URL(filePath: made.path + "-shm"))
-      try mayOnlyRead(made.path + "-shm")
-      if permissionsBind(orSayNotHeld: "the refusal for an empty -shm that may only be read") {
-        let words = try refusal(ofTheOpenOf: made.path).error.description
+      let made = try await made(isRowInTheLog: end == "-shm" || hasBytes, in: folder)
+      let file = made.path + end
+      if end == "-shm" || !hasBytes {
+        try (hasBytes ? Self.sharedMemory : Data()).write(to: URL(filePath: file))
+      }
+      try #require(unsafe chmod(file, 0o400) == 0)
+      guard
+        permissionsBind(
+          orSayNotHeld: "the answer for a \(end) that may only be read, with bytes: \(hasBytes)")
+      else { return }
+      let refused = try refusal(ofTheOpenOf: made.path).error
+      let words = refused.description
+      let isTheFileNamed = words.contains(
+        "this process may read `\(file)` and not write it (Permission denied): it belongs to the user \(ownUser()) and has the permissions 0400"
+      )
+      let isToldToOpenAgain = words.contains(
+        "nothing is seen to hinder it by now, so open the database again")
+      #expect(isTheFileNamed == hasBytes, "it says: \(words)")
+      #expect(isToldToOpenAgain == !hasBytes, "it says: \(words)")
+      #expect(
+        refused.openAgain == (hasBytes ? .notBeforeSomethingIsMended : .canGoThroughByItself),
+        "it says: \(words)")
+      if hasBytes {
         #expect(
-          words.contains("nothing is seen to hinder it by now, so open the database again"),
-          "it says: \(words)")
+          try refusal(ofTheOpenOf: made.path).error == refused, "the next open meets the same")
+        try #require(unsafe chmod(file, 0o600) == 0)
       }
       #expect(try await rows(ofDatabaseAt: made.path) == [7])
     }
