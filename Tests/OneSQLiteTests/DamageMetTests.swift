@@ -170,7 +170,8 @@ import Testing
       let there = Self.atThePath(path)
       await #expect(
         throws: SQLiteError.filesAreLost(
-          [SQLiteLostFile(.database, path: path, loss: .emptied)], log: path + "-wal")
+          SQLiteLossMet(answers: [[SQLiteLostFile(.database, path: path, loss: .emptied)]]),
+          log: path + "-wal")
       ) { try await emptying.value }
       #expect(Self.atThePath(path) == there)
       await db.closeGivingUpLostFiles()
@@ -206,7 +207,8 @@ import Testing
         try FileManager.default.removeItem(atPath: path + "-wal")
         found = SQLiteLostFile(.log, path: path + "-wal", loss: .missing)
       }
-      await #expect(throws: SQLiteError.filesAreLost([found], log: path + "-wal")) {
+      let met = SQLiteLossMet(answers: [[found]])
+      await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
         try await emptying.value
       }
       #expect(try itsLog() == log)
@@ -221,9 +223,10 @@ import Testing
 
   enum Unseen: CaseIterable { case theirFolderIsShut, theSystemDoesNotAnswer }
 
-  /// Nothing is lost here, and the database cannot know it. Its writes go through all the while.
+  /// Nothing is lost here, and the database cannot know it. Its writes go through all the while. What was told as lost is remembered once the
+  /// files are found, until a person's word takes it back, and a look that failed is not.
   @Test(arguments: Unseen.allCases)
-  func theLogGrowsWhileItsFilesCannotBeSeenAndBeginsAnewOnceTheyAreFound(_ unseen: Unseen)
+  func theLogGrowsWhileItsFilesCannotBeSeenAndBeginsAnewOnceNoLossIsRemembered(_ unseen: Unseen)
     async throws
   {
     try await withScratch { folder in
@@ -266,13 +269,20 @@ import Testing
       switch unseen {
       case .theirFolderIsShut:
         try #require(unsafe chmod(home.path, 0) == 0)
-        // withScratch cannot delete it shut
-        defer { #expect(unsafe chmod(home.path, 0o700) == 0) }
+        do {
+          // withScratch cannot delete it shut
+          defer { #expect(unsafe chmod(home.path, 0o700) == 0) }
+          try await theLogGrowsTwice()
+        }
+        #expect(try await db.lostFiles() == [])
         try await theLogGrowsTwice()
+        try await refusingTheLookForLostFiles(on: db) { try await theLogGrowsTwice() }
+        #expect(try await db.forgetLossMetOnAPersonsWord() == .forgotten)
       case .theSystemDoesNotAnswer:
         try await refusingTheLookForLostFiles(on: db) { try await theLogGrowsTwice() }
       }
       #expect(try await db.lostFiles() == [])
+      #expect(db.lossMet == nil)
       let before = try logOnceItIsCopied()
       try await writes("third")
       let after = try logNow()
@@ -281,7 +291,7 @@ import Testing
       let words: [String] = try await db.read { tx in
         try tx.values("SELECT \"body\" FROM \"n\" ORDER BY \"id\" DESC LIMIT 4")
       }
-      #expect(words == ["third", "second", "first", "last"])
+      #expect(words.prefix(3) == ["third", "second", "first"])
       try await db.closeWithEveryFileThere()
     }
   }
@@ -360,6 +370,44 @@ import Testing
       #expect(Self.atThePath(path)[0] == there[0])
       await anew.closeGivingUpLostFiles()
       #expect(Self.atThePath(path)[0] == there[0])
+    }
+  }
+
+  enum Refused: CaseIterable { case close, emptying }
+
+  /// The answer of the call names the damage alone, so the loss is in `db.lossMet`, which a person's word takes back, and not the damage.
+  @Test(arguments: Refused.allCases)
+  func aCallThatDamageRefusesNotesALostFileTooAndItsForgettingLeavesTheDamage(_ call: Refused)
+    async throws
+  {
+    try await withScratch { folder in
+      let (db, path) = try await Self.database(folder)
+      try Self.cut(path)
+      try await Self.readMeetsTheDamage(of: db)
+      let damage = db.damageMet
+      try #require(damage != nil)
+      try FileManager.default.moveItem(atPath: path + "-wal", toPath: path + ".away")
+      #expect(db.lossMet == nil)
+      switch call {
+      case .close: try await db.closeThatAFileFoundDamagedHoldsUp()
+      case .emptying:
+        let refusal = await #expect(throws: SQLiteError.self) { try await db.emptyWriteAheadLog() }
+        guard case .failed(let failure) = refusal, failure.isOfDamagedFiles else {
+          Issue.record(
+            "wanted the damage from emptyWriteAheadLog(), got \(String(describing: refusal))")
+          break
+        }
+      }
+      let lost = [SQLiteLostFile(.log, path: path + "-wal", loss: .missing)]
+      #expect(db.lossMet == SQLiteLossMet(answers: [lost]))
+      try FileManager.default.moveItem(atPath: path + ".away", toPath: path + "-wal")
+      let there = Self.atThePath(path)
+      #expect(try await db.forgetLossMetOnAPersonsWord() == .forgotten)
+      #expect(db.lossMet == nil)
+      #expect(db.damageMet == damage)
+      try await db.closeThatAFileFoundDamagedHoldsUp()
+      #expect(Self.atThePath(path) == there)
+      await db.closeGivingUpLostFiles()
     }
   }
 

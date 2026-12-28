@@ -164,10 +164,38 @@ import Testing
       let line = try standardError(ended.standardErrorContent, endedBy: ended.exitStatus)
       #expect(
         line.contains(
-          "OneSQLite: a SQLiteDatabase was let go, or closed, while a file of it is lost."),
+          "OneSQLite: a SQLiteDatabase was let go, or closed, after a file of it was lost."),
         "ended by \(ended.exitStatus), it says: \(line)")
       #expect(
         line.contains("test.db-wal` any more"), "ended by \(ended.exitStatus), it says: \(line)")
+    }
+
+    /// Of a `SQLiteDatabase` that nobody closed, whose log is at its path again. In a process of its own, as the one above.
+    @Test func aWriterWhoseLostFileWasFoundAgainStaysOpenAndSaysSo() async throws {
+      let ended = try await #require(
+        processExitsWith: .success, observing: [\.standardErrorContent]
+      ) {
+        try await withScratch { folder in
+          let (db, log) = try await Self.database(folder)
+          let paths = [String(log.dropLast(4)), log]
+          try FileManager.default.moveItem(atPath: log, toPath: log + ".away")
+          try #require(try await db.lostFiles().map(\.kind) == [.log])
+          try FileManager.default.moveItem(atPath: log + ".away", toPath: log)
+          let there = paths.map { FileManager.default.contents(atPath: $0) }
+          // as the end of a SQLiteDatabase closes the two, and waited for
+          await db.readers.closeAndWait()
+          await db.writer.closeAndWait()
+          try #require(paths.map { FileManager.default.contents(atPath: $0) } == there)
+          try #require(try Self.openFiles(in: folder, of: "-wal") == 1, "the writer has it open")
+        }
+      }
+      let line = try standardError(ended.standardErrorContent, endedBy: ended.exitStatus)
+      #expect(
+        line.contains("was let go, or closed, after a file of it was lost."),
+        "ended by \(ended.exitStatus), it says: \(line)")
+      #expect(
+        line.contains("test.db-wal` any more, then no file was lost any more"),
+        "ended by \(ended.exitStatus), it says: \(line)")
     }
 
     /// Of a `SQLiteDatabase` that nobody closed, where the system does not answer. In a process of its own, as the one above.

@@ -556,12 +556,11 @@ public enum SQLiteError: Error, Hashable, Sendable, CustomStringConvertible, Loc
   /// delete, or say that another file was put there meanwhile, which is left as it is.
   case cannotWriteCopy(path: String, SQLiteFailure)
 
-  /// `db.emptyWriteAheadLog()` did not cut the log, and copied nothing but where a file was lost once SQLite had begun to copy, as these files of
-  /// the open database are lost, which is what
-  /// `db.lostFiles()` says. The database's own file can be another program's by now, or have been changed by one that did not know
-  /// of this program. This program may be the last to have the rows, so it does not end: README's "Watch the files of an open
-  /// database" says what it does. `log` is what the steps there call `L`.
-  case filesAreLost([SQLiteLostFile], log: String)
+  /// `db.emptyWriteAheadLog()` did not cut the log, and copied nothing but where a file was lost once SQLite had begun to copy, as files of the open
+  /// database are lost, or were and are at their paths again, which is what `db.lossMet` says. The database's own file can be another program's by
+  /// now, or have been changed by one that did not know of this program. This program may be the last to have the rows, so it does not end: README's
+  /// "Watch the files of an open database" says what it does. `log` is what the steps there call `L`.
+  case filesAreLost(SQLiteLossMet, log: String)
 
   /// - Complexity: O(n) in the columns, the foreign keys or the violations the error holds.
   public var description: String { words.text }
@@ -743,9 +742,9 @@ public enum SQLiteError: Error, Hashable, Sendable, CustomStringConvertible, Loc
       "SQLite wrote the copy at \(quoted(path)) to its end, and it stays there, though this call throws, as a power cut may still take it away (\(failure.extendedCode)): \(failure.message); look at the disk of that folder, and write another copy to another disk before you count on this one. What a copy can lack, and does not say, the documentation of db.writeCopy(to:) lists"
     case .cannotWriteCopy(let path, let failure):
       "no copy of the database was written to \(quoted(path)) (\(failure.extendedCode)): \(failure.message)\(failure.adviceOnCopying)"
-    case .filesAreLost(let lost, let log):
+    case .filesAreLost(let met, let log):
       // what is safe comes before the paths, whose length nothing bounds: a log can cut the words
-      "the write-ahead log was not emptied, as a file of this open database is lost. This program may be the last to have the rows, as long as it runs: while it does, do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase) in their order\(pathsOfTheSteps(log: log)). What is lost: \(lost.whatWasFound)"
+      "the write-ahead log was not emptied, as a file of this open database was lost. This program may be the last to have the rows, as long as it runs: while it does, do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase) in their order\(pathsOfTheSteps(log: log)). What was lost: \(met.whatWasFound)"
     }
   }
 }

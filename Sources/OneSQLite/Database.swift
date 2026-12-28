@@ -45,6 +45,7 @@ public final class SQLiteDatabase: Sendable {
   let readers: Lane
   private let closing: Closing
   private let damage: DamageMet
+  private let losses: LossMet
   /// The path of its log, for the words of `damageMet`.
   private let log: String
   /// The longest that the open and each later call wait for a lock that another connection holds: the `busyTimeout` given
@@ -136,9 +137,14 @@ public final class SQLiteDatabase: Sendable {
       throw Self.refusal(path, for: error, closing: writing, and: reading)
     }
     damage = DamageMet()
+    losses = LossMet()
     log = writing.ownLog
     writing.tellOfDamage(to: damage)
-    for reader in reading { reader.tellOfDamage(to: damage) }
+    writing.noteLosses(in: losses)
+    for reader in reading {
+      reader.tellOfDamage(to: damage)
+      reader.noteLosses(in: losses)
+    }
     let lanes = (writer: Lane([writing]), readers: Lane(reading))
     do throws(ThreadRefused) {
       try lanes.writer.start(named: "sqlite writer")
@@ -216,19 +222,25 @@ public final class SQLiteDatabase: Sendable {
     readers.close()
   }
 
-  /// Closes the database where none of its files is lost, and returns `SQLiteClose.closed`: the calls already made run first,
+  /// Closes the database where none of its files is or was lost, and returns `SQLiteClose.closed`: the calls already made run first,
   /// later ones throw `SQLiteError.closed`, and the file is no longer open here once this returns.
   ///
   /// **Where a file is lost it closes nothing.** SQLite would copy the log that it has open into the database's file and delete by
   /// its path what is there, a log of another program too, and this program may be the last to have the rows. So once the calls
   /// made before have run it looks, on the writer's thread, as `db.lostFiles()` does, and returns
-  /// `SQLiteClose.stillOpen(lostFiles:)`, with the database open as before and nothing copied or deleted. What `db.lostFiles()`
+  /// `SQLiteClose.stillOpen(lossMet:)`, with the database open as before and nothing copied or deleted. **It does so also where every
+  /// file is at its path again**, once any look has found one lost, its own or that of another call: see `lossMet`. What `db.lostFiles()`
   /// does not tell, as a file that was written over in its place by `cp`, this does not tell either: see there. A call that is
   /// made while it waits and looks throws `SQLiteError.closed`, also where the database then stays open.
   ///
+  /// **A later call on a database that is closed returns `closed` again.** One after a close that left it open looks anew, and answers by what
+  /// is known then: the losses that were met until then, whatever it finds, and a failed look only for as long as it fails. So a test that
+  /// wants to know whether a database is closed asks by this call, which closes it where nothing is against that.
+  ///
   /// **Nor does it close anything where a call has met a damaged file**, one that it waited for too: it returns
   /// `SQLiteClose.stillOpenAsAFileIsDamaged`, with nothing copied or deleted. `emptyWriteAheadLog()` says what counts as that and how long it
-  /// holds. It returns this also where a file is lost besides, as the program writes no copy at first then.
+  /// holds. It returns this also where a file is lost besides, as the program writes no copy at first then: `lossMet` has the loss, as it looks
+  /// for lost files here too.
   ///
   /// The writer closes last, and SQLite then copies the log (the `-wal` file) into the database file and removes it, so that
   /// the file alone is the whole database. It does so only where nothing else has the file open, neither another program nor
@@ -245,7 +257,7 @@ public final class SQLiteDatabase: Sendable {
   ///   returned, no call is taken any more, and the connection that writes stays open, as of a database that is let go.
   ///
   /// **A database that is let go without a call of this closes itself**, some time after its last reference goes. Where a file is
-  /// lost then, or a call has met a damaged one, nothing is copied or deleted, and the connection that writes stays open until the
+  /// lost then, or a look has found one lost before, or a call has met a damaged one, nothing is copied or deleted, and the connection that writes stays open until the
   /// process ends, so that a file or a log that was deleted is not gone before: on Linux it stands under `/proc/<pid>/fd`. No call
   /// reaches that connection, so what stood in the memory of the database alone is gone. A line on the standard error of the process says so, with the files and
   /// the address of the steps, as no caller is there to be told. Each such database keeps a few files open: a test that deletes
@@ -260,10 +272,10 @@ public final class SQLiteDatabase: Sendable {
   /// **Several closes at once are one**: a call that finds another under way waits for that one, and is given its answer.
   public func close() async -> SQLiteClose { await closing.close() }
 
-  /// Closes the database also where a file of it is lost or a call has met a damaged one, and copies and deletes nothing then: what is at its paths stays as it
+  /// Closes the database also where a file of it is or was lost or a call has met a damaged one, and copies and deletes nothing then: what is at its paths stays as it
   /// is, a log beside its file too, which the next open reads with it. **What only this program had is gone**: the rows in a file
   /// or a log that was deleted, and those in its memory alone. So it is for a database whose rows were saved, by the steps that
-  /// `SQLiteClose.stillOpen` names, or are not wanted, as in a test. Where nothing is lost or damaged it is what `close()` is.
+  /// `SQLiteClose.stillOpen` names, or are not wanted, as in a test. Where nothing was lost or damaged it is what `close()` is.
   ///
   /// The calls already made run first, and later ones throw `SQLiteError.closed`. Where a `close()` is under way the files are given up
   /// all the same, and both return once the database is closed. It comes too late only for a connection that has looked by itself by
@@ -345,7 +357,8 @@ public final class SQLiteDatabase: Sendable {
   /// already: not while a read under way still needs the log, and then a later write brings it. Nor where the file was
   /// emptied, or the system does not say how long it is: SQLite copies nothing into it then, as `emptyWriteAheadLog()` says, and the rebuilt
   /// database stands in the log alone. No later write brings it to an emptied file, which `lostFiles()` names. Needs free disk
-  /// space of about the file's size; the `-wal` file keeps its size until `emptyWriteAheadLog()` cuts it or `close()` removes it.
+  /// space of about the file's size; the `-wal` file keeps its size until `emptyWriteAheadLog()` cuts it or `close()` removes it,
+  /// which neither does once a loss or damage was met.
   ///
   /// The rowids of a table without an INTEGER PRIMARY KEY may change. A full-text index whose `content=` is such a table then
   /// gives other rows than were found: give the table an INTEGER PRIMARY KEY, or rebuild the index.
@@ -464,8 +477,61 @@ public final class SQLiteDatabase: Sendable {
   /// here, or where neither has a byte, and so no page to lose.
   ///
   /// Cancelled before a reader is free for it, it throws `CancellationError`.
+  ///
+  /// The answer is what is so as it is asked. The database remembers each loss that it names, though the file is back a moment later: `lossMet`
+  /// gives them, and says what the database does no more from then on.
   public func lostFiles() async throws -> [SQLiteLostFile] {
     try await readers.perform { connection in try connection.lostFiles() }
+  }
+
+  /// Which files of this database were found lost since its open, and nil where no look has found one. Each look notes what it finds before its
+  /// call returns or throws, also where the caller was cancelled meanwhile: `lostFiles()`, `tx.lostFiles()`, those that `close()` and
+  /// `emptyWriteAheadLog()` make, the one before SQLite begins the log anew, and that of each connection as it closes. A look that fails notes
+  /// nothing.
+  ///
+  /// It waits for nothing, asks neither SQLite nor the system, and changes nothing, so it can be asked from any thread and inside a body. **It
+  /// makes no look**: a program that watches its files calls `lostFiles()`, and asks this after it. It stays the same after a close.
+  ///
+  /// **A file that is at its path again takes nothing away here**, as another program can have written into it while it was elsewhere, or beside
+  /// it while the log was. So once this is not nil, and also where every file is found again:
+  /// - `emptyWriteAheadLog()` copies and cuts nothing, and throws `SQLiteError.filesAreLost`;
+  /// - `close()` closes, copies and deletes nothing, and returns `SQLiteClose.stillOpen(lossMet:)`; `closeGivingUpLostFiles()` closes the
+  ///   database, and copies and deletes nothing either;
+  /// - no write begins the log anew, so it grows with each;
+  /// - a database that is let go stays open, as said at `close()`.
+  ///
+  /// Reads, writes, `writeCopy(to:)` and `vacuum()` go on, as the steps by which a person saves the rows need them. SQLite goes on too with its
+  /// own copying of a long log into the file, at a commit and in `vacuum()`, as said at `emptyWriteAheadLog()`. Whether a copy can lack rows by
+  /// now is `SQLiteLossMet.aCopyCanLackRows`.
+  ///
+  /// Only `forgetLossMetOnAPersonsWord()` takes it back.
+  public var lossMet: SQLiteLossMet? { losses.met }
+
+  /// Forgets what `lossMet` has, for a person who has found that nothing was lost. **It mends nothing and saves nothing, and a program never
+  /// calls it by itself**, as at a start, in a loop or because `lostFiles()` is empty again: only where a person has answered, for this one
+  /// loss, that no other program had the files open or wrote at their paths while they were away. The program cannot find that out.
+  ///
+  /// It is for a folder that was shut for a while, by `chmod` for one: its three files are told as missing then, and are where they were.
+  /// README's "Watch the files of an open database" has the steps by which a person finds out.
+  ///
+  /// **Where the person is wrong it costs rows.** The next `close()`, `emptyWriteAheadLog()` or write goes by the log of this program: it is
+  /// copied over the pages that another program wrote, which can damage the file besides, and is then cut, deleted or written over, though it
+  /// can be the last place that has the rows of this one.
+  ///
+  /// It looks first, as `lostFiles()` does. Where a file is lost at that moment it forgets nothing and returns
+  /// `SQLiteForgetting.notForgotten(lostNow:)`. Where the look fails it forgets nothing and throws what `lostFiles()` throws then. Where another look
+  /// found a loss once this call was made, as while it waited for its turn, it forgets nothing either, though the file is back, and returns
+  /// `SQLiteForgetting.lossFoundMeanwhile`: the person has not judged that one. What was found between the person's look and this call it cannot
+  /// tell from what they judged, so the program compares `lossMet` with what it showed them right before it makes the call. After
+  /// `SQLiteForgetting.forgotten` the database is as one that never lost a file: the log begins anew, and `emptyWriteAheadLog()` and `close()`
+  /// do what they do. A loss that is found later is remembered again. What `damageMet` has stays, and with it all that is refused by it.
+  ///
+  /// It waits among the ordinary writes. Cancelled until its turn comes, it throws `CancellationError` and forgets nothing.
+  public func forgetLossMetOnAPersonsWord() async throws -> SQLiteForgetting {
+    let count = losses.lossesNoted
+    return try await writer.perform { connection in
+      try connection.forgetLossMet(unlessALossWasNotedSince: count)
+    }
   }
 
   /// What a call on this database met first of a damaged file, and nil where none has met one. `emptyWriteAheadLog()` says what counts as that,
@@ -498,22 +564,26 @@ public final class SQLiteDatabase: Sendable {
   /// nothing. After that it goes on to its end, its waits included, and its caller waits for that: SQLite waits and copies in
   /// one call.
   ///
-  /// **Where a file of the database is lost, or a call has met a damaged one, it copies nothing, cuts nothing and throws.** For a lost file
-  /// that is `SQLiteError.filesAreLost`. For a damaged one it is `SQLiteError.failed`, whose failure has `isOfDamagedFiles`, the code that was
-  /// met first and the step `emptyWriteAheadLog`. It looks for both as its turn has come, at each try of its waits, which end by it, right
-  /// before SQLite copies, and right before it cuts the log. So only this is left:
+  /// **Where a file of the database is lost, or a call has met a damaged one, it copies nothing, cuts nothing and throws.** So it does where a file
+  /// was lost once and is at its path again, as `lossMet` says. For a lost file that is `SQLiteError.filesAreLost`. For a damaged one it is
+  /// `SQLiteError.failed`, whose failure has `isOfDamagedFiles`, the code that was met first and the step `emptyWriteAheadLog`. It looks for both as
+  /// its turn has come, at each try of its waits, which end by it, right before SQLite copies, and right before it cuts the log. So only this is
+  /// left:
   /// - a file that is lost, or damage that is met, once SQLite has begun to copy: pages of the log are in the file then, and the log is not
   ///   cut. The words of the damage say so. Those of the lost file say only that the log was not emptied, as the steps go by what is at the
   ///   paths when a person looks, and by no copy into the file;
   /// - the same after the last look, in the microseconds of the cut itself;
   /// - a read that begins once the whole log is copied reads the file alone, and is not waited for: the damage that it meets can come after
   ///   the cut;
+  /// - a loss that a look of another call has found in the same moment and not noted yet, where the file is back by the look made here;
   /// - damage that nothing has read, and damage that another program alone has met, is not known here.
   ///
-  /// **While `lostFiles()` names a file, or throws, no write begins the log anew.** By itself one does, over the first pages of the log, once
-  /// SQLite has copied the whole log into the file, and that file can be the one that is gone or emptied. So the log grows with each write.
-  /// SQLite goes on copying it into the file that it has open: once the log has 1000 pages, at each commit, which then lasts longer by that
-  /// copy and its syncs. Once the files are found again, as after a folder was shut for a while, the log begins anew as before.
+  /// **Once a look has found a file lost, and while a look fails, no write begins the log anew.** By itself one does, over the first pages of the
+  /// log, once SQLite has copied the whole log into the file, and that file can be the one that is gone or emptied. So the log grows with each write.
+  /// SQLite goes on copying it into the file that it has open: once the log has 1000 pages, at each commit, which then lasts longer by that copy and
+  /// its syncs. That a file is found again changes neither: it can have come back with what another program wrote, and that is why the log is kept.
+  /// Only `forgetLossMetOnAPersonsWord()` lets the log begin anew. Where a look failed and none has found a loss, it begins anew once the system
+  /// answers again.
   ///
   /// **Into a file that was emptied SQLite copies nothing**, at a commit or in `vacuum()`, also where that file was moved, and nothing while
   /// the system does not say how long the file is. It would write the pages of its last writes alone, and zeros for all others, and
@@ -897,6 +967,8 @@ public class SQLiteReadTx: ~Sendable {
   /// where a file is lost, which writes nothing. It says what is so as it is asked, so a loss between it and the commit is not
   /// told, and neither is one after the commit: such a program asks `db.lostFiles()` each second beside it, as any that runs
   /// for long. What the body itself has read or written before makes no difference to the answer.
+  ///
+  /// The database remembers what it finds, whatever becomes of the body and of its caller: see `db.lossMet`.
   public func lostFiles() throws(SQLiteError) -> [SQLiteLostFile] {
     guard let connection else { throw .transactionEnded }
     return try connection.lostFiles()

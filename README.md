@@ -190,7 +190,7 @@ let story: (name: String, made: Date)? = try await db.read { tx in
 - `db.emptyWriteAheadLog()` copies the log into the file and cuts the log to no bytes, with the database open: what a program
   calls after a write that removed a text nobody is to read any more ("Remove a text from the file and its log" below). It
   waits for the reads that have begun, those that take their rows from the file alone too, and does neither where a file is
-  lost or a call has met a damaged one.
+  or was found lost, or a call has met a damaged one.
 - What a write cost, for a test that bounds it, is the difference of two counts taken before and after it:
   `db.pagesWritten()`, the pages written to the log since the file was opened, each `page_size` + 24 bytes there (an
   UPDATE that sets the value which is there already writes none but for an index of that column, though `execute` counts
@@ -206,9 +206,9 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   work, a read's too, follows what it changes or gives, and not what is there, a test holds by the steps of
   OneSQLiteTesting's `statementsThatRan(on:_:)`: see "Ask a statement's plan" below.
 - `close()` returns `.closed` once the file is no longer open here: the calls already made run first, a call after it throws
-  `SQLiteError.closed`. **Where a file of the database is lost it closes nothing and returns `.stillOpen(lostFiles:)`**, with
-  the files that `db.lostFiles()` would name: the program may be the last to have the rows, and goes by "Watch the files of
-  an open database" below. Where the system does not say whether a file is lost, it closes nothing either, and returns
+  `SQLiteError.closed`. **Where a file of the database is lost, or was found lost before, it closes nothing and returns
+  `.stillOpen(lossMet:)`**, with what `db.lossMet` gives: the program may be the last to have the rows, and goes by "Watch the
+  files of an open database" below. Where the system does not say whether a file is lost, it closes nothing either, and returns
   `.stillOpenAsTheLookFailed(error)`. A second call right after it meets the same, so the program makes none: a file may be
   lost, and "Watch the files of an open database" says there what it does. That a file was written over in its place, as by
   `cp`, no close sees by itself: it returns `.closed` then, but where a read or a write came upon the damage before. **Once a
@@ -216,7 +216,7 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   of a call that drops the answer. `db.closeGivingUpLostFiles()` closes in every case, for a program that a person has told
   that its rows are saved, and for a test that has lost a file. Neither of the two calls writes into what is at the path of a
   lost file, or deletes it, nor copies the log into a file that is known to be damaged. A database never closed closes some
-  time after its last reference goes, by the same look: where a file is lost, or a call has met a damaged one, it keeps its
+  time after its last reference goes, by the same look: where a file is or was lost, or a call has met a damaged one, it keeps its
   files open to the end of the process, and says so on the standard error. Where one of the two is called while a close is
   under way, it waits for that one, and the calls end together: `closeGivingUpLostFiles()` then gives up the lost files for
   the one under way too, so a program does not call it before a person has said so. `close()` is awaited, so a `deinit`
@@ -702,6 +702,10 @@ actor LossesSeen {
   func note(_ lost: [SQLiteLostFile]) {
     if !lost.isEmpty, !answers.contains(lost) { answers.append(lost) }
   }
+  /// What `db.close()` and `db.emptyWriteAheadLog()` give: each answer that is not there yet, the empty one too.
+  func note(_ met: SQLiteLossMet) {
+    for answer in met.answers where !answers.contains(answer) { answers.append(answer) }
+  }
   func noteDamage(_ words: String) { if damage == nil { damage = words } }
 
   /// Notes which files are lost by now, and gives them, and notes whether a call has met a damaged file, also where the first throws.
@@ -784,8 +788,8 @@ func saveIfAFileIsLost(
   task that was given it, before that task ends:
   - the files of an answer of `tx.lostFiles()` in a write, by `await seen.note(files)`, as the example at the end of this
     section does;
-  - the files that `db.close()` gives by `.stillOpen(lostFiles:)`, and `db.emptyWriteAheadLog()` by
-    `SQLiteError.filesAreLost(let files, _)`, in the same way;
+  - what `db.close()` gives by `.stillOpen(lossMet: let met)`, and `db.emptyWriteAheadLog()` by
+    `SQLiteError.filesAreLost(let met, _)`, by `await seen.note(met)`;
   - a line of a check of its own that says that the file is damaged, by `await seen.noteDamage(line)`: a line of `PRAGMA
     integrity_check` is an answer and no failure, so `db.damageMet` does not know it. **A line of one of the two kinds that
     step 5 of "A file that was replaced during the open" below excuses is not noted**: it does not say that the file is
@@ -815,15 +819,17 @@ func saveIfAFileIsLost(
   person of it, as the code does. The person keeps it, has the program write another copy to another disk, in the way that is
   said below, and does not count on the first alone.
 - The program runs on after that, and does not call `db.vacuum()`, which can write the log into a file that was cut short,
-  nor `db.closeGivingUpLostFiles()`, by which what it alone has is gone. `db.close()` and `db.emptyWriteAheadLog()` look for
-  a lost file first, and do nothing where one is. A program that meets one by either notes the files in `seen`, as said
-  above, and calls the function above at once, or lets its loop do it. It does not end itself: a supervisor would start it
-  again, and it would open what is at the path now. What it does where it is told to end all the same stands below.
-- **The log only grows while `db.lostFiles()` gives a file, or throws**: no write begins it anew over what it has, as that
-  was copied into a file that can be the one that is gone. Once the log has 1000 pages each write lasts longer too, as
-  SQLite then copies it at each commit and waits for the disk. Into a file that was emptied it copies nothing: that one
-  stays empty, and `db.lostFiles()` goes on naming it, for as long as no other program writes into it. So a program that
-  runs on for long with a lost file needs room for its log. Once the files are found again the log begins anew as before.
+  nor `db.closeGivingUpLostFiles()`, by which what it alone has is gone. `db.close()` and `db.emptyWriteAheadLog()` look
+  for a lost file first, and do nothing where one is, or was found lost before, also where every file is at its path
+  again. A program that meets a loss by either notes it in `seen`, as said above, and calls the function above at once, or
+  lets its loop do it. It does not end itself: a supervisor would start it again, and it would open what is at the path
+  now. What it does where it is told to end all the same stands below.
+- **The log only grows once `db.lostFiles()` has given a file, and while it throws**: no write begins it anew over what it
+  has, as that was copied into a file that can be the one that is gone. Once the log has 1000 pages each write lasts
+  longer too, as SQLite then copies it at each commit and waits for the disk. Into a file that was emptied it copies
+  nothing: that one stays empty, and `db.lostFiles()` goes on naming it, for as long as no other program writes into it.
+  So a program that runs on for long with a lost file needs room for its log. That the files are found again changes
+  nothing in this: only the call that the point on three files below names has the log begin anew.
 - `db.lostFiles()` throws where the system does not answer how long the database's file is that the program has open. That
   does not say that no file is lost: the loop catches the error, tells a person once, runs on, and asks again a second later.
   The look after `stopWork()` is caught by the function itself, which then writes no copy and says so to the person.
@@ -834,10 +840,12 @@ func saveIfAFileIsLost(
 - **Three files that are told as `.missing` can stand at their paths unharmed**: the program may not search their folder any
   more, or one above it, as after a `chmod`, and the system then shows it nothing there. It has the files open, so its reads
   and writes go on. It cannot tell this from files that are gone, and so it does what the code above does, and goes by all
-  that is said here of a lost file: `db.close()` returns `.stillOpen(lostFiles:)` with the three, and closes nothing. The
+  that is said here of a lost file: `db.close()` returns `.stillOpen(lossMet:)` with the three, and closes nothing. The
   person looks at the folder first, by step 1 below, before anything is moved or copied. Once they say that nothing was lost,
-  and `db.lostFiles()` gives no file any more, the program counts as one that never lost any: it works again, with a new
-  `LossesSeen` in the place of the old one, calls the code above again each second, and ends by `db.close()`.
+  and `db.lostFiles()` gives no file any more, the person has the program call
+  `db.forgetLossMetOnAPersonsWord()`, which only a person's word allows. Once that has returned `.forgotten` the program
+  counts as one that never lost any: it works again, with a new `LossesSeen` in the place of the old one, calls the code above
+  again each second, and ends by `db.close()`.
 - **`db.lostFiles()` does not see everything.** It stays empty where the file or its log was written over in its place, as by
   `cp`, where the log was cut or emptied, where the file was cut and has bytes left, and where a file that was emptied has
   bytes again, as the ordinary write of another program can copy the log into it within a tenth of a second: of one that uses
@@ -879,8 +887,8 @@ func saveIfAFileIsLost(
 - Give the program a way to be told five things by a person while it runs, before that is needed, as the code above gives
   it none: to stop its work, to write another copy to a new path, to do the reads of "Have a running program give its
   rows" below in a `write` each, but those of its step 7 in one, and in a new one after a disk I/O error, as that step
-  says, to do them by `askEachReader` below, and to begin its work again where nothing was lost, as is said above of three
-  files. The first copy lacks what another program wrote after it, none is written where one could lack rows, one fails
+  says, to do them by `askEachReader` below, and to begin its work again where nothing was lost, by the call that is said above of
+  three files. The first copy lacks what another program wrote after it, none is written where one could lack rows, one fails
   where a disk is full, and one of a file or a log that was emptied, cut or written over can fail or lack rows, which
   reads alone still give. Without a way, what only the program has is gone with its end.
 
@@ -1046,7 +1054,7 @@ func stopTheWorkAndEnd(
           "The database was closed, and its check says: \(toTell.joined(separator: "; "))")
       }
       exit(0)
-    case .stillOpen(let lost): await seen.note(lost)
+    case .stillOpen(let met): await seen.note(met)
     // `end` asks for both itself
     case .stillOpenAsTheLookFailed, .stillOpenAsAFileIsDamaged: break
     }

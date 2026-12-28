@@ -150,6 +150,23 @@ import Testing
     }
   }
 
+  /// A log that was found again can be deleted once more, for good: so SQLite goes on copying it, though the file can have come back with what
+  /// another program wrote.
+  @Test func whatIsWrittenBehindALongLogIsInTheFileAlsoOnceTheLogWasFoundAgain() async throws {
+    try await withScratch { folder in
+      let (db, path) = try await Self.databaseWhoseLongLogWasCopied(folder)
+      let log = path + "-wal"
+      try FileManager.default.moveItem(atPath: log, toPath: log + ".away")
+      #expect(try await db.lostFiles().map(\.kind) == [.log])
+      try FileManager.default.moveItem(atPath: log + ".away", toPath: log)
+      #expect(try await db.lostFiles() == [])
+      try await Self.write("later", into: db)
+      try FileManager.default.removeItem(atPath: log)
+      #expect(try await Self.words(inTheFileAlone: path) == ["from before", "later"])
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
   // iOS starts no other program.
   #if !os(iOS)
     @Test func theLogOfAnEmptiedFileKeepsEveryRowAndTheLossStaysTold() async throws {
@@ -166,7 +183,7 @@ import Testing
           #expect(after.count > before.count, "after the \(word) write")
           #expect(after.prefix(before.count) == before, "after the \(word) write")
         }
-        #expect(await db.close() == .stillOpen(lostFiles: [emptied]))
+        #expect(await db.close() == .stillOpen(lossMet: SQLiteLossMet(answers: [[emptied]])))
         await db.closeGivingUpLostFiles()
 
         for name in ["kept", "copy"] {

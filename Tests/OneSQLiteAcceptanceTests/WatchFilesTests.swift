@@ -48,6 +48,10 @@ actor LossesSeen {
   func note(_ lost: [SQLiteLostFile]) {
     if !lost.isEmpty, !answers.contains(lost) { answers.append(lost) }
   }
+  /// What `db.close()` and `db.emptyWriteAheadLog()` give: each answer that is not there yet, the empty one too.
+  func note(_ met: SQLiteLossMet) {
+    for answer in met.answers where !answers.contains(answer) { answers.append(answer) }
+  }
   func noteDamage(_ words: String) { if damage == nil { damage = words } }
 
   /// Notes which files are lost by now, and gives them, and notes whether a call has met a damaged file, also where the first throws.
@@ -332,7 +336,7 @@ extension LossesSeen {
               "The database was closed, and its check says: \(toTell.joined(separator: "; "))")
           }
           exit(0)
-        case .stillOpen(let lost): await seen.note(lost)
+        case .stillOpen(let met): await seen.note(met)
         // `end` asks for both itself
         case .stillOpenAsTheLookFailed, .stillOpenAsAFileIsDamaged: break
         }
@@ -983,6 +987,7 @@ extension LossesSeen {
       #expect(!words.contains("no file was lost any more"), "it has seen: \(words)")
       #expect(try await seen.look(at: db) == [])
       #expect(await seen.words.contains("no file was lost any more"), "the next look finds it back")
+      #expect(try await db.forgetLossMetOnAPersonsWord() == .forgotten)
       try await db.closeWithEveryFileThere()
     }
   }

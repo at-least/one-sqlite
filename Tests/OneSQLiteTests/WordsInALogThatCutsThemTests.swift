@@ -381,12 +381,15 @@ import Testing
           path: "/copy.db", failure(code, "M", .writeCopy, at: "/app.db")
         ).description)
     }
-    said.append(SQLiteError.filesAreLost([], log: "/app.db-wal").description)
-    said.append(SQLiteLostFile(.database, path: "/app.db", loss: .missing).description)
+    let lost = SQLiteLostFile(.database, path: "/app.db", loss: .missing)
+    let met = SQLiteLossMet(answers: [[lost]])
+    said.append(SQLiteError.filesAreLost(met, log: "/app.db-wal").description)
+    said.append(lost.description)
+    said.append(met.description)
     // on the standard error, and no error: LetGoWithLostFilesTests has these
     said.append(
       Connection.wordsOfADatabaseLetGo(
-        as: .stillOpen(lostFiles: []), log: "/app.db-wal", process: 1))
+        as: .stillOpen(lossMet: met), log: "/app.db-wal", process: 1))
     var found = 0
     let sources = packageRoot.appending(path: "Sources/OneSQLite")
     for file in try FileManager.default.contentsOfDirectory(
@@ -427,6 +430,23 @@ import Testing
     #expect(file.addressOfTheSteps == ReadmeSteps.watchTheFilesOfAnOpenDatabase.address)
     for prohibition in [
       "do not end it", "delete nothing", "put nothing at the path",
+      "let no program start that opens it",
+    ] { #expect(head.contains(prohibition), "\(words)") }
+  }
+
+  /// The words that the value has the most of, as each says besides what the shorter ones say.
+  @Test func aLossThatWasMetSaysWhatIsNotToBeDoneAndHasTheLinkWithinTheFirst900Bytes() throws {
+    let path = String(repeating: "p", count: Self.lengthOfThePath)
+    let met = SQLiteLossMet(answers: [
+      SQLiteLostFile.Kind.allCases.map { SQLiteLostFile($0, path: path, loss: .replaced) }, [],
+    ])
+    let words = met.description
+    let address = try #require(words.firstRange(of: met.addressOfTheSteps))
+    let head = words[..<address.upperBound]
+    #expect(head.utf8.count <= Self.bound)
+    #expect(met.addressOfTheSteps == ReadmeSteps.watchTheFilesOfAnOpenDatabase.address)
+    for prohibition in [
+      "do not end it", "write no copy", "delete nothing", "put nothing at the path",
       "let no program start that opens it",
     ] { #expect(head.contains(prohibition), "\(words)") }
   }

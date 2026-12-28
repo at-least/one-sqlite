@@ -27,7 +27,7 @@ import Testing
       let (db, path) = try await database(folder)
       let lost = try fate.befall(path)
       let there = atThePath(path)
-      #expect(await db.close() == .stillOpen(lostFiles: lost))
+      #expect(await db.close() == .stillOpen(lossMet: SQLiteLossMet(answers: [lost])))
       #expect(atThePath(path) == there)
       #expect(try await db.lostFiles() == lost, "the readers and the writer take calls again")
       try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)") }
@@ -45,13 +45,14 @@ import Testing
       let (db, path) = try await database(folder)
       let lost = try fate.befall(path)
       let there = atThePath(path)
-      let refused = await #expect(throws: SQLiteError.filesAreLost(lost, log: path + "-wal")) {
+      let met = SQLiteLossMet(answers: [lost])
+      let refused = await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
         try await db.emptyWriteAheadLog()
       }
       #expect(atThePath(path) == there)
       #expect(
         refused?.description.hasPrefix(
-          "the write-ahead log was not emptied, as a file of this open database is lost. This program may be the last to have the rows, as long as it runs: while it does, do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database in their order; the path they call F is `\(path)`, and the path they call L is `\(path)-wal`. What is lost: "
+          "the write-ahead log was not emptied, as a file of this open database was lost. This program may be the last to have the rows, as long as it runs: while it does, do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database in their order; the path they call F is `\(path)`, and the path they call L is `\(path)-wal`. What was lost: "
         ) == true, "\(refused.map { "\($0)" } ?? "nothing")")
       await db.closeGivingUpLostFiles()
     }
@@ -103,7 +104,10 @@ import Testing
         try await written.value
         #expect(
           try await met.value
-            == .stillOpen(lostFiles: [SQLiteLostFile(.log, path: path + "-wal", loss: .missing)]))
+            == .stillOpen(
+              lossMet: SQLiteLossMet(answers: [
+                [SQLiteLostFile(.log, path: path + "-wal", loss: .missing)]
+              ])))
         #expect(try await rowCountOfT(in: db) == 3)
         await db.closeGivingUpLostFiles()
       }
@@ -119,17 +123,22 @@ import Testing
       async let firstWithALoss = db.close()
       async let secondWithALoss = db.close()
       async let thirdWithALoss = db.close()
-      let stillOpen = SQLiteClose.stillOpen(lostFiles: [
-        SQLiteLostFile(.log, path: log, loss: .missing)
-      ])
+      let lost = [SQLiteLostFile(.log, path: log, loss: .missing)]
+      let stillOpen = SQLiteClose.stillOpen(lossMet: SQLiteLossMet(answers: [lost]))
       let withALoss = await [firstWithALoss, secondWithALoss, thirdWithALoss]
       #expect(withALoss == [stillOpen, stillOpen, stillOpen])
       try FileManager.default.moveItem(atPath: log + ".away", toPath: log)
+      let there = atThePath(path)
+      let foundAgain = SQLiteClose.stillOpen(lossMet: SQLiteLossMet(answers: [lost, []]))
+      #expect(await db.close() == foundAgain)
+      #expect(atThePath(path) == there)
+      #expect(try await db.forgetLossMetOnAPersonsWord() == .forgotten)
       async let firstWithNone = db.close()
       async let secondWithNone = db.close()
       async let thirdWithNone = db.close()
       let withNone = await [firstWithNone, secondWithNone, thirdWithNone]
       #expect(withNone == [.closed, .closed, .closed])
+      #expect(await db.close() == .closed, "a call on a closed database")
       #expect(atThePath(path)[1] == nil)
       #expect(try await rows(ofDatabaseAt: path) == [1, 2])
     }

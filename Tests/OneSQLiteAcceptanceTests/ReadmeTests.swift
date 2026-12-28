@@ -96,6 +96,7 @@ import Testing
         let words = ""
         func look(at db: SQLiteDatabase) async throws -> [SQLiteLostFile] { try await db.lostFiles() }
         func note(_ lost: [SQLiteLostFile]) {}
+        func note(_ met: SQLiteLossMet) {}
         func noteDamage(_ words: String) {}
       }
       """

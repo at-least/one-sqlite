@@ -360,6 +360,29 @@ private final class Anchor {}
       }
     }
 
+    /// Whoever drops it takes a loss for forgotten that is not.
+    @Test func theCompilerTellsAForgettingWhoseAnswerIsDropped() async throws {
+      try await withScratch { folder in
+        func compiled(_ body: String) async throws -> Compiled {
+          try await compile(
+            files: [
+              "plant.swift":
+                "import OneSQLite\nfunc plant(_ db: SQLiteDatabase) async throws { \(body) }"
+            ], flags: ["-warnings-as-errors"], in: folder)
+        }
+        let planted = try await compiled("try await db.forgetLossMetOnAPersonsWord()")
+        #expect(planted.exit != 0)
+        #expect(
+          planted.diagnostics.contains(
+            "result of call to 'forgetLossMetOnAPersonsWord()' is unused"),
+          "swiftc said: \(planted.diagnostics)")
+        let control = try await compiled(
+          "if case .notForgotten(let lost) = try await db.forgetLossMetOnAPersonsWord() { print(lost) }"
+        )
+        #expect(control.exit == 0, "the control did not build: \(control.diagnostics)")
+      }
+    }
+
     @Test(arguments: plants.map(\.name)) func aPlantedMistakeDoesNotBuild(_ name: String)
       async throws
     {

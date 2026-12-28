@@ -94,13 +94,13 @@ import Testing
         #expect(try program.kill() == SIGKILL)
         #expect(
           line.hasPrefix(
-            "OneSQLite: a SQLiteDatabase was let go, or closed, while a file of it is lost. Nothing was copied or deleted. This program, the process "
+            "OneSQLite: a SQLiteDatabase was let go, or closed, after a file of it was lost. Nothing was copied or deleted. This program, the process "
           ), "\(line)")
         let address = try #require(line.firstRange(of: "#watch-the-files-of-an-open-database"))
         #expect(line[..<address.upperBound].utf8.count <= 900, "a log can cut the rest")
         #expect(
           line.contains(
-            "do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database in their order; the path they call F is `\(path)`, and the path they call L is `\(path)-wal`. What is lost: nothing is at `\(path)-wal` any more"
+            "do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database in their order; the path they call F is `\(path)`, and the path they call L is `\(path)-wal`. What was lost: nothing is at `\(path)-wal` any more"
           ), "\(line)")
       }
     }

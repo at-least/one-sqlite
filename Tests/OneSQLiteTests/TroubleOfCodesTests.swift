@@ -14,7 +14,8 @@ import Testing
   }
 
   @Test func aCallThatFoundTheFilesLostIsOfALostDatabase() {
-    #expect(trouble(of: .filesAreLost([], log: "l")) == .lost)
+    let met = SQLiteLossMet(answers: [[SQLiteLostFile(.log, path: "l", loss: .missing)]])
+    #expect(trouble(of: .filesAreLost(met, log: "l")) == .lost)
   }
 
   @Test(

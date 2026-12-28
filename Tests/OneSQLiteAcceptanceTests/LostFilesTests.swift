@@ -117,6 +117,7 @@ import Testing
       #expect(try await db.lostFiles() == [SQLiteLostFile(.database, path: path, loss: .missing)])
       try FileManager.default.moveItem(atPath: path + ".moved", toPath: path)
       #expect(try await db.lostFiles() == [], "after the file was moved and put back")
+      #expect(try await db.forgetLossMetOnAPersonsWord() == .forgotten)
       try await db.closeWithEveryFileThere()
     }
   }
@@ -234,6 +235,7 @@ import Testing
       try FileManager.default.removeItem(atPath: link)
       try FileManager.default.moveItem(atPath: link + ".elsewhere", toPath: link)
       #expect(try await db.lostFiles() == [])
+      #expect(try await db.forgetLossMetOnAPersonsWord() == .forgotten)
       #expect(await db.close() == .closed)
       #expect(try await rows(ofDatabaseAt: path) == [1])
     }
@@ -335,8 +337,9 @@ import Testing
           #expect(try tx.lostFiles() == lost)
           try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)")
         }
-        #expect(await db.close() == .stillOpen(lostFiles: lost))
-        await #expect(throws: SQLiteError.filesAreLost(lost, log: path + "-wal")) {
+        let met = SQLiteLossMet(answers: [lost])
+        #expect(await db.close() == .stillOpen(lossMet: met))
+        await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
           try await db.emptyWriteAheadLog()
         }
         #expect(try await rowCountOfT(in: db) == 2, "reads and writes go on")
@@ -344,8 +347,15 @@ import Testing
 
         try #require(unsafe chmod(home.path, 0o700) == 0)
         #expect(try await db.lostFiles() == [])
+        let foundAgain = SQLiteLossMet(answers: [lost, []])
+        #expect(await db.close() == .stillOpen(lossMet: foundAgain))
+        #expect(try await db.forgetLossMetOnAPersonsWord() == .forgotten)
+        #expect(db.lossMet == nil)
+        try await db.emptyWriteAheadLog()
+        #expect(FileManager.default.contents(atPath: path + "-wal") == Data())
+        try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)") }
         #expect(await db.close() == .closed)
-        #expect(try await rows(ofDatabaseAt: path) == [1, 2])
+        #expect(try await rows(ofDatabaseAt: path) == [1, 2, 3])
       }
     }
   #endif
