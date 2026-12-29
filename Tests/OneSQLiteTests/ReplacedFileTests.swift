@@ -873,7 +873,7 @@ import Testing
           path: first, file: .mustExist, readers: 1, busyTimeout: .seconds(5))
         let latch = holds.latch()
         let read = holds.task {
-          try await db.read { tx in
+          try await db.readToRescueRows { tx in
             let _: Int64 = try tx.oneValue("SELECT count(*) FROM \"t\"")
             try latch.hold()
           }
@@ -904,7 +904,7 @@ import Testing
             ))
         latch.release()
         try await read.value
-        #expect(try await rowCountOfT(in: db) == 2)
+        #expect(try await rescuedRowCountOfT(in: db) == 2)
         await db.closeGivingUpLostFiles()
       }
     }

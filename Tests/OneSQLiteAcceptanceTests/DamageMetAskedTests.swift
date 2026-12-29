@@ -456,7 +456,7 @@ import Testing
         try await db.read { tx in _ = try tx.oneValue(Self.count) as Int64 }
       }
       try await withHolds { holds in
-        let write = try await holds.write(of: db)
+        let write = try await holds.theWriter(of: db)
         let reads = try await holds.reads(db.readerCount, of: db)
         _ = try Self.damaged(db.damageMet)
         try await reads.end()

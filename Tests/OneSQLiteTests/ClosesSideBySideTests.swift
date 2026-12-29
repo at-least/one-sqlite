@@ -68,7 +68,9 @@ extension Closing {
       try await withHolds { holds in
         let (db, log) = try await Self.database(folder)
         let (writing, reading) = (holds.latch(), holds.latch())
-        let written = holds.task { try await db.write { _ in try writing.hold() } }
+        let written = holds.task {
+          try await db.readToRescueRowsByTheWriter { _ in try writing.hold() }
+        }
         try await writing.waitEntered()
         try FileManager.default.removeItem(atPath: log)
         let met = holds.task { await db.close(waitingAtMost: .seconds(100_000)) }

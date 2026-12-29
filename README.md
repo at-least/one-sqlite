@@ -856,11 +856,11 @@ func saveIfAFileIsLost(
     before. Where the file is damaged as well, the check that those words ask for tells it.
 - Give the program a way to be told five things by a person while it runs, before that is needed, as the code above
   gives it none: to stop its work, to write another copy to a new path, to do the reads of "Have a running program give
-  its rows" below in a `write` each, but those of its step 7 in one, and in a new one after a disk I/O error, as that
-  step says, to do them by `askEachReader` below, and to forget a loss and begin its work again, by `LossesShown` below
-  that. The first copy lacks what another program wrote after it, none is written where one could lack rows, one fails
-  where a disk is full, and one of a file or a log that was emptied, cut or written over can fail or lack rows, which
-  reads alone still give. Without a way, what only the program has is gone with its end.
+  its rows" below by a `db.readToRescueRowsByTheWriter` each, but those of its step 7 in one, and in a new one after a
+  disk I/O error, as that step says, to do them by `askEachReader` below, and to forget a loss and begin its work again,
+  by `LossesShown` below that. The first copy lacks what another program wrote after it, none is written where one could
+  lack rows, one fails where a disk is full, and one of a file or a log that was emptied, cut or written over can fail
+  or lack rows, which reads alone still give. Without a way, what only the program has is gone with its end.
 
   ```swift
   import Dispatch
@@ -891,7 +891,7 @@ func saveIfAFileIsLost(
           for _ in 1...100 {
             let isLast = asked.withLock { $0.begun.count == count - 1 }
             do {
-              let answer = try await db.read { tx in
+              let answer = try await db.readToRescueRows { tx in
                 asked.withLock { _ = $0.begun.insert(task) }
                 unsettled.leave()
                 // a second is for a task whose call still waits, as another read holds a reader
@@ -1499,7 +1499,9 @@ func end(
   /// By the connection that writes. A read that failed is a line that begins with `--`.
   @Sendable func givenByTheWriter(_ statement: String) async -> [String] {
     do {
-      return try await db.write { tx in try tx.values(SQL(trusted: statement)) as [String] }
+      return try await db.readToRescueRowsByTheWriter { tx in
+        try tx.values(SQL(trusted: statement)) as [String]
+      }
     } catch { return ["-- the writer failed: \(inOneLine("\(error)"))"] }
   }
   /// Whether a row of the answer stood in one page, whatever its table. Of a longer one a part stands in pages of its own, which
@@ -1587,34 +1589,32 @@ func end(
             ? 4 : part + (isGivenByAReader.contains($0) ? 1 : 0))
       }
     }[...]
-    /// How many statements were asked in the transaction that ends by it.
-    struct NothingIsCommitted: Error { let asked: Int }
     while let next = last.first {
       // not begun then, as its begin can wait for a lock
       if .now >= start + time {
         return try add(notAsked(last.count), of: rows[next], to: "-last.sql")
       }
       do {
-        try await db.write { [last] tx in
+        // gives how many statements were asked in this transaction, of which nothing is kept
+        let asked = try await db.readToRescueRowsByTheWriter { [last] tx in
           try tx.execute("PRAGMA user_version = 0")
           for (asked, place) in last.enumerated() {
-            if .now >= start + time { throw NothingIsCommitted(asked: asked) }
+            if .now >= start + time { return asked }
             let answer: [String]
             do {
               answer = try tx.values(SQL(trusted: rows[place]))
             } catch SQLiteError.rolledBack where asked > 0 {
               // by the error of the read before this one SQLite ended the transaction. This statement was not asked: a new
               // transaction asks it
-              throw NothingIsCommitted(asked: asked)
+              return asked
             } catch {
               answer = ["-- the writer failed: \(inOneLine("\(error)"))"]
             }
             try add(answer, of: rows[place], to: "-last.sql")
           }
-          throw NothingIsCommitted(asked: last.count)
+          return last.count
         }
-      } catch let end as NothingIsCommitted {
-        last = last.dropFirst(end.asked)
+        last = last.dropFirst(asked)
       } catch {
         // its own error, that no folder is left, would hide this one
         try? add(
@@ -3018,12 +3018,16 @@ rows, as its first statement can delete the log. Where the file was deleted, it 
 Copy the log first, where there is one. Where nothing is at `F`, make an empty file there with `touch 'F'`, as its reads fail
 without one. Then ask it for its rows as any other.
 
-1. **Begin a transaction that writes, before the first read.** A read outside of one may be refused now, or delete the log.
-   With this package it is a `write`. It goes by another connection than a `read`, and each of the two can have in its
-   memory what the other lacks: step 6 asks the readers. A program without this package that takes SQL is given
-   `PRAGMA cache_size = 1000000`, so that a read that fails takes the place of no page that is still there, and then
-   `BEGIN IMMEDIATE`. It holds off what other connections would write, also a program that writes by itself. Change nothing
-   in it before step 7.
+1. **Begin a transaction that writes, before the first read.** A read outside of one may be refused now, or delete the
+   log. With this package it is `db.readToRescueRowsByTheWriter`, of which nothing is kept whatever its body does. It
+   goes by another connection than `db.readToRescueRows`, and each of the two can have in its memory what the other
+   lacks: step 6 asks the readers. **A program with a version of this package before 0.33.0 has neither call: it takes
+   `db.write` for the first and `db.read` for the second, in each step below.** A `write` in which a read failed throws
+   at its end there, so it catches the error outside of the call. And in step 7, where the `write` changes something,
+   its body catches the error of each read, keeps each row outside of itself as it comes, and throws at its end, as the
+   change is committed else. A program without this package that takes SQL is given `PRAGMA cache_size = 1000000`, so
+   that a read that fails takes the place of no page that is still there, and then `BEGIN IMMEDIATE`. It holds off what
+   other connections would write, also a program that writes by itself. Change nothing in it before step 7.
 2. **Copy out the definitions**: the answers of `SELECT "sql" FROM sqlite_schema`, `PRAGMA user_version`, `PRAGMA encoding`
    and `PRAGMA page_size`.
 3. **Read the rows, each as a statement that writes it again.** This reads the row 1000 of a table `"t"` with the key `"id"`
@@ -3054,8 +3058,7 @@ without one. Then ask it for its rows as any other.
      For the `page_size` it is the same.
    - After a disk I/O error SQLite has ended the transaction: give `BEGIN IMMEDIATE` again before the next read. After any
      other error it is still open.
-   - With this package read each key in a `write` of its own, from the highest key down, and catch the error outside of it: a
-     `write` in which a read failed throws at its end.
+   - With this package read each key in a `db.readToRescueRowsByTheWriter` of its own, from the highest key down.
 4. **Of a file or a log that was emptied, cut or written over, of a log that programs with different `-shm` files wrote into,
    and in each other case but that of a file whose tables step 3 has you read whole, read every key that there can be.** To
    learn those of the backup, open a copy of it in a new folder with `sqlite3`. Read the tables with the fewest rows first,
@@ -3081,9 +3084,10 @@ without one. Then ask it for its rows as any other.
    error can name, reads the files and not the memory of this program: it is for the time after its end. Where a read by the
    table's own key gave no row and no error, the row was deleted, or the file was written over and what stands there now lacks
    it: after steps 6 and 7 ask the owner of the data which.
-6. **With this package, ask each of the four readers too, and not before each key was read in a `write`.** A program that
-   mostly reads has its rows in their memory, and not in that of the connection that writes. This is for each program that the
-   second point before these steps sends here: also where the log or the `-shm` file was lost while the file was at its path.
+6. **With this package, ask each of the four readers too, and not before each key was read by the connection that
+   writes.** A program that mostly reads has its rows in their memory, and not in that of the connection that writes.
+   This is for each program that the second point before these steps sends here: also where the log or the `-shm` file
+   was lost while the file was at its path.
    - End the program's own reads first, as a reader that another read holds cannot be asked. Then give the statement of each
      key of step 5 to `askEachReader` of "Watch the files of an open database" above, one call after the other. The last
      point of this step says when every other key is asked for too, after these. Write the key as a line of its own before
@@ -3105,19 +3109,20 @@ without one. Then ask it for its rows as any other.
      reader that was not asked.
    - A line that begins with `--` is no row, and `sqlite3` takes it for a comment. A row counts also beside a line
      `-- a reader failed`, as another reader gave it. A key with such a line and no row is one whose read failed, also
-     where its `write` gave no row and no error.
-   - A program without `askEachReader` is given each of these keys in a `read` of its own, round after round, each round
-     those that are still missing and in another order. Reads that come one after another can all meet the same reader: once
-     ten rounds gave nothing, while other readers had 1299 of the rows. So have it begin many `read`s at once where it can,
-     and go on until none is missing or fifty rounds in a row gave no new answer. Even that does not prove that all four
-     were asked: tell the owner so where a row is missing still.
-   - Where the program also changes rows, or you do not know that it only adds them, or programs with different `-shm` files
-     wrote into one log, read every key of step 4 so, those past the last one too, **but those of step 5 before all
-     others**: what a reader reads takes the place of other rows in its memory. Where ten calls for each of these take more
-     than an hour in all, ask for each once, and tell the owner for which keys that was so. Keep each different answer: a
-     row that the `write` gave can be the older one of the file that was copied over yours, and of programs with different
-     `-shm` files the one can be a row of this program and the other one of the other program under the same key. Keep these
-     answers in a file of their own, as a statement replaces the row that has its key: step 8 says what becomes of them.
+     where the connection that writes gave no row and no error.
+   - A program without `askEachReader` is given each of these keys in a `db.readToRescueRows` of its own, round after
+     round, each round those that are still missing and in another order. Reads that come one after another can all meet
+     the same reader: once ten rounds gave nothing, while other readers had 1299 of the rows. So have it begin many of
+     them at once where it can, and go on until none is missing or fifty rounds in a row gave no new answer. Even that
+     does not prove that all four were asked: tell the owner so where a row is missing still.
+   - Where the program also changes rows, or you do not know that it only adds them, or programs with different `-shm`
+     files wrote into one log, read every key of step 4 so, those past the last one too, **but those of step 5 before
+     all others**: what a reader reads takes the place of other rows in its memory. Where ten calls for each of these
+     take more than an hour in all, ask for each once, and tell the owner for which keys that was so. Keep each
+     different answer: a row that the connection that writes gave can be the older one of the file that was copied over
+     yours, and of programs with different `-shm` files the one can be a row of this program and the other one of the
+     other program under the same key. Keep these answers in a file of their own, as a statement replaces the row that
+     has its key: step 8 says what becomes of them.
 7. **Read each key of step 5 once more, when all else of this program is read, whatever step 6 gave for it.** A long value that
    is in its memory alone is read from there only once the transaction has changed something. So a row of a reader takes no key
    off: it can be the older, shorter one of the file that was copied over yours, while the connection that writes has the newer
@@ -3137,13 +3142,13 @@ without one. Then ask it for its rows as any other.
      one that failed. Ask for none a second time in this step. Where the `BEGIN IMMEDIATE` is refused, though no other
      program holds a lock, none of the keys that are left can be asked: write them down as not asked, and tell the owner
      which they are.
-   - With this package it is one `write` for all these keys. Its body sets that `user_version` first, catches the error of
-     each read, keeps each row outside of itself as it comes, and throws at its end, so that the change is not committed.
-     A read that throws `SQLiteError.rolledBack` was not made, as the one before it had ended the transaction: the body
-     throws there, and a new `write`, which sets `user_version` first as well, goes on with this key and those after it.
-     Where that `write` throws before its first read, it is as with a `BEGIN IMMEDIATE` that is refused. Where the program
-     has no way to do all of this in one `write`, leave this step out and tell the owner so. Never give it the `PRAGMA`
-     alone: that would be committed.
+   - With this package it is one `db.readToRescueRowsByTheWriter` for all these keys. Its body sets that `user_version`
+     first, catches the error of each read, and keeps each row outside of itself as it comes. A read that throws
+     `SQLiteError.rolledBack` was not made, as the one before it had ended the transaction: the body ends there, and a
+     new call, which sets `user_version` first as well, goes on with this key and those after it. Where that call throws
+     before its first read, it is as with a `BEGIN IMMEDIATE` that is refused. Where the program has no way to do all of
+     this in one call, leave this step out and tell the owner so. Never give it the `PRAGMA` alone: that would be
+     committed.
 8. **Put the answers together, those of step 7 last.** First list each key that you asked for and that has no `INSERT` in
    any answer, as an error does not always name its key: these are missing. The last statement for a key is the one whose
    row stays: run before the others, a good answer of step 7 is replaced by the one with zeros, without a word. Take each

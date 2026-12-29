@@ -268,7 +268,7 @@ private let reasonOfAFailure = Atomic<Int32>(0)
         return isDone ? SQLITE_OK : SQLITE_IOERR
       }
       let db = try SQLiteDatabase(path: path, file: .mustExist)
-      let look = { try await db.write { tx in try tx.lostFiles() } }
+      let look = { try await db.readToRescueRowsByTheWriter { tx in try tx.lostFiles() } }
       let lostAtFirst = try await look()
       try #require(lostAtFirst == [])
       guard let layer = unsafe sqlite3_vfs_find("unix") else {

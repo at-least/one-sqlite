@@ -64,7 +64,7 @@ import Testing
     try await withScratch { folder in
       try await withHolds { holds in
         let db = try await Self.database(folder)
-        let write = try await holds.write(of: db)
+        let write = try await holds.theWriter(of: db)
         #expect(await db.close(waitingAtMost: Self.short) == .stillOpenAsCallsRun)
         let copy = folder.appending(path: "copy.db").path
         try await db.writeCopy(to: copy)
@@ -135,7 +135,10 @@ import Testing
         try await read.end()
         let met = lossMet(afterLooksThatNamed: [lost])
         #expect(await db.close(waitingAtMost: Self.long) == .stillOpen(lossMet: met))
-        #expect(try await Self.rowsNow(db) == [1, 2])
+        let rows: [Int] = try await db.readToRescueRows { tx in
+          try tx.values("SELECT \"x\" FROM \"t\" ORDER BY \"x\"")
+        }
+        #expect(rows == [1, 2])
         #expect(await db.closeGivingUpLostFiles() == .aFileWasLost(lossMet: met))
       }
     }

@@ -100,7 +100,7 @@ import Testing
     try await withScratch { folder in
       try await withHolds { holds in
         let (db, path) = try await Self.database(folder)
-        let written = try await holds.write(of: db)
+        let written = try await holds.theWriter(of: db)
         let refused = holds.task { await Self.isEmptied(db) }
         try await until(
           { db.writer.stateNow.callsThatWait == 1 },
@@ -348,7 +348,7 @@ import Testing
           #expect(Self.isOfADamagedFile(error, at: .close), "\(error)")
         }
         #expect(Self.atThePath(path) == there)
-        #expect(try await db.read { tx in try tx.oneValue("SELECT 1") as Int64 } == 1)
+        #expect(try await db.readToRescueRows { tx in try tx.oneValue("SELECT 1") as Int64 } == 1)
         await db.closeGivingUpLostFiles()
         #expect(Self.atThePath(path) == there)
         #expect(try openPaths().count { $0.contains(folder.lastPathComponent) } == 0)

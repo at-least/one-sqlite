@@ -55,13 +55,13 @@ import Testing
       #expect(whole == [[], []])
       #expect(try await db.read { tx in try tx.lostFiles() } == [])
       let lost = try fate.befall(path)
-      let told = try await db.write { tx in
+      let told = try await db.readToRescueRowsByTheWriter { tx in
         let before = try tx.lostFiles()
         try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)")
         return try [before, tx.lostFiles()]
       }
       #expect(told == [lost, lost])
-      #expect(try await db.read { tx in try tx.lostFiles() } == lost)
+      #expect(try await db.readToRescueRows { tx in try tx.lostFiles() } == lost)
       await db.closeGivingUpLostFiles()
     }
   }
@@ -146,7 +146,7 @@ import Testing
     try await withScratch { folder in
       try await withHolds { holds in
         let (db, path) = try await database(folder)
-        let write = try await holds.write(of: db)
+        let write = try await holds.theWriter(of: db)
         try FileManager.default.removeItem(atPath: path)
         #expect(try await db.lostFiles() == [SQLiteLostFile(.database, path: path, loss: .missing)])
         try await write.end()

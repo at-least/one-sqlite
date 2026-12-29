@@ -67,7 +67,7 @@ import Testing
       #expect(isAsForALostLog(refused, path: path), "\(refused.map { "\($0)" } ?? "nothing")")
       #expect(FileManager.default.contents(atPath: path + "-wal") == logBefore, "none is written")
       if program == .thisOne, fate != .cut {
-        #expect(try await rowsOfT(in: db) == [1, 3], "the first program has its rows still")
+        #expect(try await rescuedRowsOfT(in: db) == [1, 3], "the first program has its rows still")
       }
       _ = try child?.kill()
       if program == .thisOne { await db.closeGivingUpLostFiles() }
@@ -109,6 +109,10 @@ import Testing
     }
     try #require(try await child.nextLine() == "it has written")
     return child
+  }
+
+  private func rescuedRowsOfT(in db: SQLiteDatabase) async throws -> [Int64] {
+    try await db.readToRescueRows { tx in try tx.values("SELECT \"x\" FROM \"t\" ORDER BY \"x\"") }
   }
 
   private func rowsOfT(in db: SQLiteDatabase) async throws -> [Int64] {

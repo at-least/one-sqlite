@@ -207,12 +207,14 @@ private enum Cut: String, CaseIterable, CustomTestStringConvertible {
       }
       try await withReadersHeld(db.readerCount - 1, of: db) {
         let row: SQL = "SELECT \"note\" FROM \"last\""
-        #expect(try await db.read { tx in try tx.values(row) } == ["the row"])
+        #expect(try await db.readToRescueRows { tx in try tx.values(row) } == ["the row"])
 
         let left = shortened == .cut ? older.count - 4096 : 0
         try #require(unsafe truncate(path, off_t(left)) == 0)
         if shortened != .emptiedAndWrittenOver {
-          #expect(try await db.read { tx in try tx.values(row) } == ["the row"], "before the copy")
+          #expect(
+            try await db.readToRescueRows { tx in try tx.values(row) } == ["the row"],
+            "before the copy")
         }
         let refused = await #expect(throws: SQLiteError.self) { try await db.writeCopy(to: copy) }
         guard case .cannotWriteCopy(copy, let failure) = refused else {
@@ -223,7 +225,7 @@ private enum Cut: String, CaseIterable, CustomTestStringConvertible {
         }
         #expect(failure.extendedCode == 522)
         if shortened == .emptiedAndWrittenOver { try older.write(to: URL(filePath: path)) }
-        #expect(try await db.read { tx in try tx.values(row) } == ["the row"])
+        #expect(try await db.readToRescueRows { tx in try tx.values(row) } == ["the row"])
       }
       await db.closeGivingUpLostFiles()
     }
@@ -250,14 +252,18 @@ private enum Cut: String, CaseIterable, CustomTestStringConvertible {
       let copy = folder.appending(path: "copy.db").path
       try await withReadersHeld(db.readerCount - 1, of: db) {
         try await writeOver(path, with: whole) {
-          _ = try? await db.read { tx in try tx.oneValue("SELECT count(*) FROM \"t\"") as Int }
+          _ = try? await db.readToRescueRows { tx in
+            try tx.oneValue("SELECT count(*) FROM \"t\"") as Int
+          }
         }
         let met = await #expect(throws: SQLiteError.self) {
-          _ = try await db.read { tx in try tx.oneValue("SELECT count(*) FROM \"t\"") as Int }
+          _ = try await db.readToRescueRows { tx in
+            try tx.oneValue("SELECT count(*) FROM \"t\"") as Int
+          }
         }
         guard case .failed(let failure) = met, failure.isNotADatabase else {
           Issue.record(
-            "db.read of a file that is whole again, by the reader that met it empty, threw \(met.map { "\($0)" } ?? "no SQLiteError"), want SQLiteError.failed with isNotADatabase, by the first page of zeros in that reader's memory"
+            "a read of a file that is whole again, by the reader that met it empty, threw \(met.map { "\($0)" } ?? "no SQLiteError"), want SQLiteError.failed with isNotADatabase, by the first page of zeros in that reader's memory"
           )
           return
         }
@@ -288,7 +294,7 @@ private enum Cut: String, CaseIterable, CustomTestStringConvertible {
       let again = try SQLiteDatabase(path: path, file: .mustExist)
       let row: SQL = "SELECT \"note\" FROM \"last\""
       try await withReadersHeld(again.readerCount - 1, of: again) {
-        #expect(try await again.read { tx in try tx.values(row) } == ["the row"])
+        #expect(try await again.readToRescueRows { tx in try tx.values(row) } == ["the row"])
         try await writeOver(path, with: shorter) {}
         let refused = await #expect(throws: SQLiteError.self) {
           try await again.writeCopy(to: folder.appending(path: "copy.db").path)
@@ -301,7 +307,7 @@ private enum Cut: String, CaseIterable, CustomTestStringConvertible {
         }
         #expect(failure.extendedCode == 522)
         let read = await #expect(throws: SQLiteError.self) {
-          _ = try await again.read { tx in try tx.values(row) as [String] }
+          _ = try await again.readToRescueRows { tx in try tx.values(row) as [String] }
         }
         guard case .failed(let ofTheRead) = read, ofTheRead.isCorrupt else {
           Issue.record(
@@ -325,7 +331,8 @@ private enum Cut: String, CaseIterable, CustomTestStringConvertible {
       try await db.write { tx in try tx.execute("DROP TABLE \"long\"") }
       try await db.emptyWriteAheadLog()
       try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (4)") }
-      let free: Int = try await db.read { tx in try tx.oneValue("PRAGMA freelist_count") }
+      let free: Int = try await db.readToRescueRows { tx in try tx.oneValue("PRAGMA freelist_count")
+      }
       try #require(free > 0)
       try Cut.withoutItsLastPageUnderAWrite.befall(path)
       let copy = folder.appending(path: "copy.db").path
@@ -338,7 +345,7 @@ private enum Cut: String, CaseIterable, CustomTestStringConvertible {
   @Test func aDamagedDatabaseGivesNoCopyAndSQLitesWords() async throws {
     try await withScratch { folder in
       let (db, path) = try await made(folder)
-      let root: Int = try await db.read { tx in
+      let root: Int = try await db.readToRescueRows { tx in
         try tx.oneValue("SELECT \"rootpage\" FROM \"sqlite_schema\" WHERE \"name\" = 't'")
       }
       try await db.closeWithEveryFileThere()
@@ -453,7 +460,9 @@ private enum Cut: String, CaseIterable, CustomTestStringConvertible {
       }
       if lost.isDamage {
         let read = await #expect(throws: SQLiteError.self) {
-          _ = try await db.read { tx in try tx.oneValue("SELECT count(*) FROM \"t\"") as Int }
+          _ = try await db.readToRescueRows { tx in
+            try tx.oneValue("SELECT count(*) FROM \"t\"") as Int
+          }
         }
         guard case .failed(let failure) = read, failure.isCorrupt else {
           Issue.record(
@@ -639,7 +648,7 @@ private enum Cut: String, CaseIterable, CustomTestStringConvertible {
         #expect(ended.status == 0, "sqlite3 printed \(ended.printed)")
         let db = try SQLiteDatabase(path: path, file: .mustExist)
         try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)") }
-        let (pages, free): (Int, Int) = try await db.read { tx in
+        let (pages, free): (Int, Int) = try await db.readToRescueRows { tx in
           (try tx.oneValue("PRAGMA page_count"), try tx.oneValue("PRAGMA freelist_count"))
         }
         // the page of 512 bytes that tells of 102 others is every 103rd, from page 2 on

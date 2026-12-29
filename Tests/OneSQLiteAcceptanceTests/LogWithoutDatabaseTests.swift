@@ -1250,15 +1250,13 @@ private let refusedForTheLog = everyKind.flatMap { file in
         ], joiningErrors: true)
       // by the shell's line, as sqlite3 keeps its own back until it ends
       try #require(try await other.nextLine() == "opened", "it has the database open")
-      let emptied = unsafe truncate(path, 0)
-      try #require(emptied == 0, "errno \(errno)")
-      let open = { try SQLiteDatabase(path: path, file: .mustExist) }
-      #expect(throws: SQLiteError.emptyFile(path: path, log: path + "-wal")) { _ = try open() }
-
       try await program.write { tx in
         try tx.execute("INSERT INTO \"long\" VALUES (2, 'short')")
         for x in 1...2000 { try tx.execute("INSERT INTO \"u\" (\"x\") VALUES (\(x))") }
       }
+      let emptied = unsafe truncate(path, 0)
+      try #require(emptied == 0, "errno \(errno)")
+      let open = { try SQLiteDatabase(path: path, file: .mustExist) }
       #expect(throws: SQLiteError.logWithoutDatabase(path: path, log: path + "-wal")) {
         _ = try open()
       }
@@ -1284,9 +1282,11 @@ private let refusedForTheLog = everyKind.flatMap { file in
       let ofTheLongValue: SQL = "SELECT hex(\"x\") FROM \"long\" WHERE \"id\" = 1"
       let whole = String(repeating: "61", count: 4500)
       let withZeros = String(repeating: "61", count: 485) + String(repeating: "00", count: 4015)
-      let ofTheSecond: String = try await second.read { tx in try tx.oneValue(ofTheLongValue) }
+      let ofTheSecond: String = try await second.readToRescueRows { tx in
+        try tx.oneValue(ofTheLongValue)
+      }
       #expect(ofTheSecond == withZeros)
-      let checked: [String] = try await second.read { tx in
+      let checked: [String] = try await second.readToRescueRows { tx in
         try tx.values("PRAGMA integrity_check(\"long\")")
       }
       #expect(checked == ["ok"])
@@ -1294,9 +1294,11 @@ private let refusedForTheLog = everyKind.flatMap { file in
         "SELECT \"id\" FROM \"t\" WHERE instr(CAST(\"x\" AS BLOB), zeroblob(500));")
       let list = ofREADME.replacing("\"t\"", with: "\"long\"")
       #expect(try await shell("sqlite3 '\(path)' '\(list)'", in: folder) == "1\n")
-      let ofTheProgram: String = try await program.write { tx in try tx.oneValue(ofTheLongValue) }
+      let ofTheProgram: String = try await program.readToRescueRowsByTheWriter { tx in
+        try tx.oneValue(ofTheLongValue)
+      }
       #expect(ofTheProgram == withZeros)
-      let onceItChanged: String = try await program.write { tx in
+      let onceItChanged: String = try await program.readToRescueRowsByTheWriter { tx in
         try tx.execute("PRAGMA user_version = 0")
         return try tx.oneValue(ofTheLongValue)
       }
@@ -2037,7 +2039,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
       let program = try SQLiteDatabase(path: path, file: .mustExist)
       try await program.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)") }
       try FileManager.default.removeItem(atPath: path)
-      let copiedOut: [Int64] = try await program.write { tx in
+      let copiedOut: [Int64] = try await program.readToRescueRowsByTheWriter { tx in
         try tx.values("SELECT \"x\" FROM \"t\" ORDER BY \"x\"")
       }
       #expect(copiedOut == [1, 2, 3])
@@ -2073,7 +2075,9 @@ private let refusedForTheLog = everyKind.flatMap { file in
       try #require(emptied == 0, "errno \(errno)")
 
       let refused = await #expect(throws: SQLiteError.self) {
-        try await program.write { tx in _ = try tx.rows("SELECT \"id\", \"data\" FROM \"n\"") }
+        try await program.readToRescueRowsByTheWriter { tx in
+          _ = try tx.rows("SELECT \"id\", \"data\" FROM \"n\"")
+        }
       }
       guard case .failed(let failure) = refused, failure.isCorrupt else {
         Issue.record(
@@ -2081,7 +2085,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
         )
         return
       }
-      let newest: [Int64] = try await program.write { tx in
+      let newest: [Int64] = try await program.readToRescueRowsByTheWriter { tx in
         try tx.rows("SELECT \"id\", \"data\" FROM \"n\" WHERE \"id\" BETWEEN 401 AND 500").map {
           try $0["id"]
         }
@@ -2124,7 +2128,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
       var read: [Int64] = []
       for key in fromTheHighest ? keys.reversed() : keys {
         // nil: refused, as its page is missing
-        let row = try? await program.write { tx in
+        let row = try? await program.readToRescueRowsByTheWriter { tx in
           try tx.row("SELECT \"id\", \"data\" FROM \"n\" WHERE \"id\" = \(key)")
         }
         if let row { read.append(try row["id"]) }
