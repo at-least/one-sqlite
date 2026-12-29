@@ -1626,18 +1626,24 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       }
     }
 
-    /// Every row that is written breaks the CHECK of the table.
-    private static func breakARule(of table: String, times count: Int, in folder: URL) async throws
-    {
+    /// Every row that is written breaks the CHECK of the table. `row`: its values as SQL, in which `i` is the number of the row, from 1.
+    private static func breakARule(
+      of table: String, byRowsOf row: String, times count: Int, in folder: URL
+    ) async throws {
       let wrote = try await shell(
-        "sqlite3 test.db 'PRAGMA ignore_check_constraints = 1; WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < \(count)) INSERT INTO \"\(table)\" SELECT 0 FROM n'",
-        in: folder)
+        """
+        sqlite3 test.db <<'END'
+        PRAGMA ignore_check_constraints = 1;
+        WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < \(count))
+        INSERT INTO "\(table)" SELECT \(row) FROM n;
+        END
+        """, in: folder)
       try #require(wrote == "", "sqlite3 printed \(wrote)")
     }
 
     /// The last page of a table was freed, and is the last of another one since, with the same keys. The older copy gives it back its rows
     /// of the first, whose tables the log names both anew: every tree is whole, and the highest keys look right. The values are of the
-    /// wrong type alone.
+    /// wrong type alone, and 150 rows with lower keys, each of which breaks the CHECK of that table, stand before them.
     private static func writeAnOlderCopyOverAPageThatChangedItsTable(
       of db: SQLiteDatabase, in folder: URL
     ) async throws {
@@ -1655,24 +1661,24 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       try await db.write { tx in
         try tx.execute(
           "CREATE TABLE \"a\" (\"id\" INTEGER PRIMARY KEY, \"v\" INT, \"w\" TEXT) STRICT")
+        // The excused lines and the damage are in this one table, whose rows a check reads in the order of their keys. Which
+        // of two tables it reads first hangs on a hash table of SQLite's, whose size is what the system's allocator gives.
         try tx.execute(
-          "CREATE TABLE \"b\" (\"id\" INTEGER PRIMARY KEY, \"v\" TEXT, \"w\" TEXT) STRICT")
-        // SQLite looks at the table that was made last first
-        try tx.execute("CREATE TABLE \"broken\" (\"x\" INTEGER CHECK (\"x\" > 0)) STRICT")
-        try add(1...30, toA: false, tx)
-        try add(1...110, toA: true, tx)
+          "CREATE TABLE \"b\" (\"id\" INTEGER PRIMARY KEY CHECK (\"id\" > 150), \"v\" TEXT, \"w\" TEXT) STRICT"
+        )
+        try add(1...160, toA: true, tx)
       }
-      try await breakARule(of: "broken", times: 150, in: folder)
+      try await breakARule(of: "b", byRowsOf: "i, 'b', '\(text)'", times: 150, in: folder)
       try await db.emptyWriteAheadLog()
       try #require(try await shell("cp test.db before", in: folder) == "")
       try await db.write { tx in
-        try tx.execute("DELETE FROM \"a\" WHERE \"id\" > 100")
-        try add(101...110, toA: false, tx)
+        try tx.execute("DELETE FROM \"a\" WHERE \"id\" > 150")
+        try add(151...160, toA: false, tx)
       }
       try await db.emptyWriteAheadLog()
       try #require(try await shell("cat before > test.db", in: folder) == "")
       try await db.write { tx in
-        try add(111...130, toA: false, tx)
+        try add(161...180, toA: false, tx)
         try add(201...220, toA: true, tx)
       }
       let lines = try await shell(
@@ -1683,8 +1689,8 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
         """, in: folder)
       try #require(
         lines == """
-          100 CHECK constraint failed in broken
-          150 CHECK constraint failed in broken
+          100 CHECK constraint failed in b
+          150 CHECK constraint failed in b
           10 non-TEXT value in b.v
 
           """,
@@ -1701,7 +1707,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           try tx.execute(
             "CREATE TABLE \(identifier: name) (\"x\" INTEGER CHECK (\"x\" > 0)) STRICT")
         }
-        try await Self.breakARule(of: name, times: 100_000, in: folder)
+        try await Self.breakARule(of: name, byRowsOf: "0", times: 100_000, in: folder)
         try await db.closeWithEveryFileThere()
         await #expect(processExitsWith: .success) {
           [path = folder.appending(path: "test.db").path as String] in
@@ -1799,7 +1805,8 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
                 try writeTheOldCopyOverTheFile()
               } catch { Issue.record("the loss as the work stops failed with \(error)") }
             }
-          case .aHundredExcusedLines: try await Self.breakARule(of: "ruled", times: 150, in: folder)
+          case .aHundredExcusedLines:
+            try await Self.breakARule(of: "ruled", byRowsOf: "0", times: 150, in: folder)
           case .behindAHundredExcusedLines:
             try await Self.writeAnOlderCopyOverAPageThatChangedItsTable(of: db, in: folder)
           case .hiddenByTheMemory, .hiddenShorterCopy, .hiddenNotInWAL:
