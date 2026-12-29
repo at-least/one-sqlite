@@ -18,10 +18,12 @@ source id above, which sqlite3_sourceid() and sqlite_source_id() give, names the
   05-89c3edfb3a.patch SHA-256 870bc37af0134d85ff1630d68231300c6cb893b87ef52a21bfc496aacc05a7ed
   06-bbbd431a20.patch SHA-256 2ccace5e5026afc45541a16157dc3eab98b236b19dc648ab5bdccf8275aeebd0
   07-72c47a9d75.patch SHA-256 0ce2d84d6136c10d2500562871aac37a5639fbf962877d3ae8bbd20d4266035f
-  sqlite3.c SHA-256 07ed31e0bab0431c0e2880c65ffec171f692063212bb6df1b3f3699f88e9522f
+  08-fbc3da7601.patch SHA-256 bd9aac15e49cc337b3a8e0db232db1b62eee9c4b588f5c838723978a5b212c04
+  09-a8ebd42853.patch SHA-256 350c05c7e988f1b3307370c928c0f53e5d0774999daf475c2e2361d13c7a7b3a
+  sqlite3.c SHA-256 9e6d470a92044ec0e96f76fbe8cf092e80160864eb44116323b67d25c33a11cf
   sqlite3.h SHA-256 40f64c4288bb9ec835d5f8926bfcbb610e715af625d4041a4d82beaaa3945ed6
   shell.c SHA-256 ad3f9030c8064762aa0417a97c3f0851dd01c8f116a1d5d69e42b2c323dda6f9
-  taken 2026-12-26 by scripts/update-sqlite.sh
+  taken 2026-12-29 by scripts/update-sqlite.sh
 
 SQLite is in the public domain (https://sqlite.org/copyright.html): its authors disclaimed copyright, so anyone may
 copy, change, compile, sell or distribute it, as source or compiled, for any purpose, with no license, no attribution
