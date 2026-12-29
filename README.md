@@ -962,7 +962,8 @@ func saveIfAFileIsLost(
     func forgetOnAPersonsWord(_ number: Int, in db: SQLiteDatabase) async -> Bool {
       guard let judged = shown[number] else {
         await tellAPerson(
-          "Nothing was forgotten: no loss \(number) is remembered. Give the number of the last message that begins with Loss.")
+          "Nothing was forgotten: no loss \(number) is remembered. Give the number of the last message that begins with Loss."
+        )
         return false
       }
       do {
@@ -973,7 +974,8 @@ func saveIfAFileIsLost(
           return true
         case .notForgotten(let lost):
           await tellAPerson(
-            "Nothing was forgotten, and the work does not begin: files are lost now, \(lost). Take the steps again from the first.")
+            "Nothing was forgotten, and the work does not begin: files are lost now, \(lost). Take the steps again from the first."
+          )
         case .lossFoundMeanwhile:
           await tellOfMore(in: db)
           await tellAPerson(
@@ -982,7 +984,8 @@ func saveIfAFileIsLost(
         }
       } catch {
         await tellAPerson(
-          "Nothing was forgotten, and the work does not begin: which files are lost now could not be asked. Say it again once that is mended: \(error)")
+          "Nothing was forgotten, and the work does not begin: which files are lost now could not be asked. Say it again once that is mended: \(error)"
+        )
       }
       return false
     }

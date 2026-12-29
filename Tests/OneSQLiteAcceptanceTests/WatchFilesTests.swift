@@ -37,7 +37,8 @@ actor LossesShown {
   func forgetOnAPersonsWord(_ number: Int, in db: SQLiteDatabase) async -> Bool {
     guard let judged = shown[number] else {
       await tellAPerson(
-        "Nothing was forgotten: no loss \(number) is remembered. Give the number of the last message that begins with Loss.")
+        "Nothing was forgotten: no loss \(number) is remembered. Give the number of the last message that begins with Loss."
+      )
       return false
     }
     do {
@@ -48,7 +49,8 @@ actor LossesShown {
         return true
       case .notForgotten(let lost):
         await tellAPerson(
-          "Nothing was forgotten, and the work does not begin: files are lost now, \(lost). Take the steps again from the first.")
+          "Nothing was forgotten, and the work does not begin: files are lost now, \(lost). Take the steps again from the first."
+        )
       case .lossFoundMeanwhile:
         await tellOfMore(in: db)
         await tellAPerson(
@@ -57,7 +59,8 @@ actor LossesShown {
       }
     } catch {
       await tellAPerson(
-        "Nothing was forgotten, and the work does not begin: which files are lost now could not be asked. Say it again once that is mended: \(error)")
+        "Nothing was forgotten, and the work does not begin: which files are lost now could not be asked. Say it again once that is mended: \(error)"
+      )
     }
     return false
   }
@@ -1000,7 +1003,8 @@ actor LossesShown {
       try #require(did.count == 2, "it did: \(did)")
       #expect(did[0] == "stopped the work")
       #expect(did[1].contains("No copy was written"), "it told: \(did[1])")
-      #expect(did[1].hasSuffix("It has seen this: row 1 missing from index i"), "it told: \(did[1])")
+      #expect(
+        did[1].hasSuffix("It has seen this: row 1 missing from index i"), "it told: \(did[1])")
       #expect(try FileManager.default.contentsOfDirectory(atPath: saved.path) == [])
       try await db.closeWithEveryFileThere()
     }

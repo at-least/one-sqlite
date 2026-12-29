@@ -211,7 +211,8 @@ import Testing
             try tx.execute("INSERT INTO \"n\" VALUES (\(Self.names[1]), 0)")
           }
           await WatchFilesTests.Program().end(
-            db, remembering: DamageThatACheckFound(), rows: rows, within: .seconds(patienceInSeconds),
+            db, remembering: DamageThatACheckFound(), rows: rows,
+            within: .seconds(patienceInSeconds),
             into: [folder.path])
         }
         let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
