@@ -497,7 +497,7 @@ import Testing
   }
 
   private func testLines(head: String) -> [TestLine] {
-    head.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("Test:") }.map { line in
+    head.split(separator: "\n").filter { $0.hasPrefix("Test:") }.map { line in
       guard let parts = line.wholeMatch(of: #/Test: (\S+) SHA-256 (\S+)/#)?.output else {
         return .hasAnotherForm(line)
       }
