@@ -213,21 +213,27 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   OneSQLiteTesting's `statementsThatRan(on:_:)`: see "Ask a statement's plan" below.
 - `close()` returns `.closed` once the file is no longer open here: the calls already made run first, a call after it throws
   `SQLiteError.closed`. **Where a file of the database is lost, or was found lost before, it closes nothing and returns
-  `.stillOpen(lossMet:)`**, with what `db.lossMet` gives: the program may be the last to have the rows, and goes by "Watch the
-  files of an open database" below. Where the system does not say whether a file is lost, it closes nothing either, and returns
-  `.stillOpenAsTheLookFailed(error)`. A second call right after it meets the same, so the program makes none: a file may be
-  lost, and "Watch the files of an open database" says there what it does. That a file was written over in its place, as by
-  `cp`, no close sees by itself: it returns `.closed` then, but where a read or a write came upon the damage before. **Once a
-  call has met a damaged file it closes nothing either**, and returns `.stillOpenAsAFileIsDamaged(error)`. The compiler warns
-  of a call that drops the answer. `db.closeGivingUpLostFiles()` closes in every case, for a program that a person has told
-  that its rows are saved, and for a test that has lost a file. Neither of the two calls writes into what is at the path of a
-  lost file, or deletes it, nor copies the log into a file that is known to be damaged. A database never closed closes some
-  time after its last reference goes, by the same look: where a file is or was lost, or a call has met a damaged one, it keeps its
-  files open to the end of the process, and says so on the standard error. Where one of the two is called while a close is
-  under way, it waits for that one, and the calls end together: `closeGivingUpLostFiles()` then gives up the lost files for
-  the one under way too, so a program does not call it before a person has said so. `close()` is awaited, so a `deinit`
-  cannot call it, and there is none that blocks: inside a body it would wait for its own thread for ever. A test opens, runs,
-  closes and deletes the file in one async function that takes the test as a closure.
+  `.stillOpen(lossMet:)`**, with what `db.lossMet` gives: the program may be the last to have the rows, and goes by "Watch
+  the files of an open database" below. Where the system does not say whether a file is lost, it closes nothing either, and
+  returns `.stillOpenAsTheLookFailed(error)`. A second call right after it meets the same, so the program makes none: a file
+  may be lost, and "Watch the files of an open database" says there what it does. That a file was written over in its place,
+  as by `cp`, no close sees by itself: it returns `.closed` then, but where a read or a write came upon the damage before.
+  **Once a call has met a damaged file it closes nothing either**, and returns `.stillOpenAsAFileIsDamaged(error)`. The
+  compiler warns of a call that drops the answer. `db.closeGivingUpLostFiles()` closes in every case, for a program that a
+  person has told that its rows are saved, and for a test that has lost a file. Neither of the two calls writes into what is
+  at the path of a lost file, or deletes it, nor copies the log into a file that is known to be damaged. A database never
+  closed closes some time after its last reference goes, by the same look: where a file is or was lost, or a call has met a
+  damaged one, it keeps its files open to the end of the process, and says so on the standard error, but where its last
+  `close()` had told the program all of it. Where one of the two is called while a close is under way, it waits for that one,
+  and the calls end together: `closeGivingUpLostFiles()` then gives up the lost files for the one under way too, so a program
+  does not call it before a person has said so. It returns what it gave up, and nil where that was nothing. **`close()` waits
+  for the calls under way without a bound**, and every other call is refused meanwhile. `close(waitingAtMost:)` waits so long
+  and no longer, closes nothing where a call still runs then, and returns `.stillOpenAsCallsRun`: the database takes calls
+  again, a copy too, and is closed later. A file that is lost while the connections close, after the close has looked, is
+  told by `.takesNoCallsAndKeepsItsFilesOpen(why)`: no call goes through any more, the files stay open to the end of the
+  process, and `endByTheOpenFiles` of "Watch the files of an open database" below gets out of them what was deleted.
+  `close()` is awaited, so a `deinit` cannot call it, and there is none that blocks: inside a body it would wait for its own
+  thread for ever. A test opens, runs, closes and deletes the file in one async function that takes the test as a closure.
 - Until `close()` a committed write may be in the log file (`-wal`) alone, so the database is the file and its log
   together: a copy of the file without its log lacks those writes, a new table included. `close()` can leave the log
   there too, and tells nobody: its documentation says when it copies the log into the file and removes it, and what to
@@ -1127,8 +1133,12 @@ func stopTheWorkAndEnd(
           "The database was closed, and its check says: \(toTell.joined(separator: "; "))")
       }
       exit(0)
-    // `end` asks for each of these itself
-    case .stillOpen, .stillOpenAsTheLookFailed, .stillOpenAsAFileIsDamaged: break
+    // `end` asks for each of these itself. That calls still run no `close()` says that has no bound
+    case .stillOpen, .stillOpenAsTheLookFailed, .stillOpenAsAFileIsDamaged,
+      .stillOpenAsCallsRun:
+      break
+    // `end` could ask nothing any more
+    case .takesNoCallsAndKeepsItsFilesOpen(let why): await endByTheOpenFiles(why, into: folders)
     }
   }
 
@@ -1140,6 +1150,81 @@ func stopTheWorkAndEnd(
   let (statements, message) = await rows(timeLeft() / 4 - db.busyTimeout)
   await tellAPerson((toTell + [message]).joined(separator: "; "))
   await end(db, remembering: check, rows: statements, within: timeLeft(), into: folders)
+}
+
+/// The way out where `db.close()` met `why` only as the connections closed: no read is answered any more, and what is left is in the
+/// files that the connection that writes has open. What was deleted of them is gone with the program, so it is taken out first.
+/// `folders`: those of `end`.
+func endByTheOpenFiles(_ why: SQLiteReasonToKeepTheLog, into folders: [String]) async -> Never {
+  let name = "ended-\(UUID().uuidString)"
+  // before all else, as in `end`
+  let unmarked = folders.filter {
+    !FileManager.default.createFile(
+      atPath: "\($0)/do-not-open-\(name)", contents: Data("\(name)\n".utf8))
+  }
+  await tellAPerson(
+    "As this program closed its database it met this: \(why). Let nothing open the database: take the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database"
+      + (unmarked.isEmpty
+        ? ""
+        : ". The file do-not-open-\(name) could not be written into \(unmarked): see that nothing starts this program")
+  )
+  for folder in folders {
+    do {
+      let taken = try takeOutTheDeletedFiles(into: "\(folder)/\(name)")
+      await tellAPerson(
+        taken.isEmpty
+          ? "No file that it has open was deleted: what it wrote is in the files that are there."
+          : "The files that it had open and that were deleted are in \(folder)/\(name): \(taken). To see whether the last rows are there, go on in step 5 of https://github.com/at-least/one-sqlite#take-a-deleted-file-out-of-a-program-on-linux"
+      )
+      exit(75)
+    } catch { await tellAPerson("Not all deleted files could be taken out: \(error)") }
+  }
+  // its end would be the end of what was deleted, so a person or a SIGKILL ends it, and not the program itself
+  await tellAPerson(
+    "This program, the process \(getpid()), stays, as it can be the last to have the files. Do not end it before they are taken out: https://github.com/at-least/one-sqlite#take-a-deleted-file-out-of-a-program-on-linux"
+  )
+  // nothing resumes it
+  unsafe await withUnsafeContinuation { (_: UnsafeContinuation<Never, Never>) in }
+}
+
+/// Copies each file that was deleted and that this program has open into the new `folder`, under the name that it had last, and
+/// returns the names. For a program whose database takes no call any more. Linux alone tells which they are: elsewhere it throws.
+func takeOutTheDeletedFiles(into folder: String) throws -> [String] {
+  let (open, deleted) = ("/proc/self/fd", " (deleted)")
+  let numbers = try FileManager.default.contentsOfDirectory(atPath: open).compactMap {
+    Int32($0)
+  }
+  try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
+  var (taken, files): ([String], Set<String>) = ([], [])
+  for number in numbers.sorted() {
+    // SQLite makes the `-shm` file anew from the log
+    guard
+      let path = try? FileManager.default.destinationOfSymbolicLink(
+        atPath: "\(open)/\(number)"),
+      path.hasPrefix("/"), path.hasSuffix(deleted), !path.hasSuffix("-shm" + deleted)
+    else { continue }
+    // SQLite has its files open to read and to write, some of them more than once. What is open to write alone, as a log of
+    // the program's own, gives no byte
+    var its = stat()
+    guard fcntl(number, F_GETFL) & O_ACCMODE == O_RDWR, unsafe fstat(number, &its) == 0,
+      its.st_mode & S_IFMT == S_IFREG,
+      files.insert("\(its.st_dev) \(its.st_ino)").inserted
+    else { continue }
+    var name = URL(filePath: String(path.dropLast(deleted.count))).lastPathComponent
+    if taken.contains(name) { name += "-of-descriptor-\(number)" }
+    // by the open file itself, which is not closed: a file that is opened anew and closed takes this process's locks along
+    let from = FileHandle(fileDescriptor: number, closeOnDealloc: false)
+    try from.seek(toOffset: 0)
+    try Data().write(to: URL(filePath: "\(folder)/\(name)"), options: .withoutOverwriting)
+    let to = try FileHandle(forWritingTo: URL(filePath: "\(folder)/\(name)"))
+    defer { try? to.close() }
+    while let piece = try from.read(upToCount: 1 << 20), !piece.isEmpty {
+      try to.write(contentsOf: piece)
+    }
+    try to.synchronize()
+    taken.append(name)
+  }
+  return taken
 }
 
 /// The `within` of `end`: ten seconds are for its messages, and ten for `askEachReader`. Zero or less where nothing is left,
@@ -1174,6 +1259,14 @@ func timeForTheReads(
 - Where the message after the close names a full-text index, the program writes that one anew at its next start: it learns of
   it there by a person, or by the same check. Step 5 of "A file that was replaced during the open" below says how, and what
   is done about a row that breaks a rule of its table.
+- **Where `db.close()` returns `.takesNoCallsAndKeepsItsFilesOpen`, no call can give a row any more**, and `end` is not
+  called: `endByTheOpenFiles` takes its place. A file was lost, or damage was met, in the moment between the look of the close
+  and the end of its connections. Nothing was copied or deleted by that, so each row that was written is in the file and the
+  log, and what was deleted of them the function copies out of the program, on Linux, before it ends. Whoever takes the steps
+  below counts what it took out as a file or a log that was taken out by "Take a deleted file out of a program on Linux".
+  Where another program has the same deleted files open and writes into them meanwhile, the copies may not fit each other:
+  take them out of that one again, as it is said there, while it is stopped. Where nothing could be taken out, as on macOS or
+  on full disks, the program does not end by itself.
 - `end` writes a copy also where one failed, and another where there is one, as another program can have written since: a
   copy costs at most the rows in the memory of the one reader that writes it, and the end costs those of every connection.
   **It reads the rows first where the copy can lack some**, as no error says so, for a set time, so that the copy has its
@@ -1282,6 +1375,12 @@ to the person: the one of `end` stands in its place.
       `busyTimeout` more: it begins up to five reads one after the other, and each can wait for a lock as the two questions
       can.
   - Ten, for the tries of SQLite's own that a cancelled call can be in.
+  - What `db.close()` takes, but only where that is longer than all the points below together, and then in their place: once
+    it has begun to copy, nothing comes after it. It copies the log into the file, which lasts the longer the more pages
+    the log has. The log grows with a large write, for as long as a read lasts, as it begins anew only once no read uses it,
+    and from the moment in which a file was lost to a person's word that forgets the loss. Look how large the `-wal` file ever
+    gets, write as much in a trial, and take the time of `db.close()` there, on the disk of the database. A program that calls
+    `db.emptyWriteAheadLog()` as the last of `stopWork()` has that time in that call, and counts it there.
   - Two, for the message right before `end`.
   - `within`: four times the `busyTimeout`, and four times what it takes to read the first two kinds of `rows` and as many of
     the third as you want, as a turn can be as short as a quarter of it less one `busyTimeout`.

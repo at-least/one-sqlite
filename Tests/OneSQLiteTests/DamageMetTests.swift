@@ -689,11 +689,11 @@ import Testing
       let line = try standardError(ended.standardErrorContent, endedBy: ended.exitStatus)
       #expect(
         line.contains(
-          "OneSQLite: a SQLiteDatabase was let go, or closed, after a call on it had met a damaged file. Nothing was copied or deleted."
+          "OneSQLite: a SQLiteDatabase was let go after a call on it had met a damaged file. Nothing was copied or deleted."
         ), "ended by \(ended.exitStatus), it says: \(line)")
       #expect(
         line.contains(
-          "What was met: SQLite failed (11): nothing was closed, copied or deleted, as a call on this database has met a damaged file"
+          "What was met: SQLite failed (11): nothing was copied or deleted, as a call on this database has met a damaged file"
         ), "ended by \(ended.exitStatus), it says: \(line)")
     }
   #endif

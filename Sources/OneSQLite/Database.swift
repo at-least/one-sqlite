@@ -43,7 +43,7 @@ public enum SQLiteWriteTurn: Hashable, Sendable {
 public final class SQLiteDatabase: Sendable {
   let writer: Lane
   let readers: Lane
-  private let closing: Closing
+  let closing: Closing
   private let damage: DamageMet
   private let losses: LossMet
   /// The path of its log, for the words of `damageMet`.
@@ -233,6 +233,9 @@ public final class SQLiteDatabase: Sendable {
   /// does not tell, as a file that was written over in its place by `cp`, this does not tell either: see there. A call that is
   /// made while it waits and looks throws `SQLiteError.closed`, also where the database then stays open.
   ///
+  /// **It waits for the calls made before for as long as they take**, and refuses every other one meanwhile, a `writeCopy(to:)` too.
+  /// `close(waitingAtMost:)` waits no longer than it is told.
+  ///
   /// **A later call on a database that is closed returns `closed` again.** One after a close that left it open looks anew, and answers by what
   /// is known then: the losses that were met until then, whatever it finds, and that the system did not answer only for as long as it does not. So a test that
   /// wants to know whether a database is closed asks by this call, which closes it where nothing is against that.
@@ -253,14 +256,18 @@ public final class SQLiteDatabase: Sendable {
   /// file lost. What stays is this:
   /// - a file that is lost in the microseconds between a connection's look and SQLite's own work is not seen: SQLite can then copy
   ///   the log into the file, or delete a log that was put at the path in that moment;
-  /// - one that is lost after the first look and before the last connection closes is met by a connection alone: `closed` is
-  ///   returned, no call is taken any more, and the connection that writes stays open, as of a database that is let go.
+  /// - one that is lost after the first look and before the last connection closes is met by a connection alone:
+  ///   `SQLiteClose.takesNoCallsAndKeepsItsFilesOpen` is returned, no call is taken any more, and the connection that writes stays open
+  ///   with its files until the process ends, as of a database that is let go. Damage that is met then, and a look that the system
+  ///   does not answer, do the same.
   ///
   /// **A database that is let go without a call of this closes itself**, some time after its last reference goes. Where a file is
   /// lost then, or a look has found one lost before, or a call has met a damaged one, nothing is copied or deleted, and the connection that writes stays open until the
   /// process ends, so that a file or a log that was deleted is not gone before: on Linux it stands under `/proc/<pid>/fd`. No call
   /// reaches that connection, so what stood in the memory of the database alone is gone. A line on the standard error of the process says so, with the files and
-  /// the address of the steps, as no caller is there to be told. Each such database keeps a few files open: a test that deletes
+  /// the address of the steps, as no caller is there to be told. **It says nothing where the last close that looked gave its caller all that is
+  /// known by then**, the losses, the damage, or that the system did not answer: the program has its own words for it then, and what stays
+  /// open stays so all the same. A loss that is met after that close, or a file that is found back, is said. Each such database keeps a few files open: a test that deletes
   /// its files closes it first, or calls `closeGivingUpLostFiles()`.
   ///
   /// **A file that was written over in its place, as by `cp` of a backup, no close can tell.** By what the file itself holds it
@@ -269,18 +276,39 @@ public final class SQLiteDatabase: Sendable {
   /// the close writes the log into such a file, and a row that the memory of this database alone still had is gone. A program that copies a backup over a
   /// database ends each program that has it open before.
   ///
-  /// **Several closes at once are one**: a call that finds another under way waits for that one, and is given its answer.
-  public func close() async -> SQLiteClose { await closing.close() }
+  /// **Several closes at once are one**: a call that finds another under way joins it, and is given its answer.
+  public func close() async -> SQLiteClose { await closing.close(within: nil) }
+
+  /// `close()`, that waits for the calls made before no longer than `bound`: where one of them, a read or a write, still runs or waits for its
+  /// turn then, it returns `SQLiteClose.stillOpenAsCallsRun`. Nothing was looked for, closed, copied or deleted then, and the database takes calls
+  /// again: a program whose read hangs can still write a copy, and closes later.
+  ///
+  /// The bound is of that wait alone. Once the calls have ended, the look and the close go to their end, however long the copy of the log
+  /// takes, and the answer is what `close()` gives. A bound of zero or less only asks: it closes where no call is under way.
+  ///
+  /// It stops no call. While it waits every other call throws `SQLiteError.closed`, as with `close()`. Where several closes wait at once each has its
+  /// answer at its own bound, and **the database takes calls again once none waits any more**: a caller that was answered can find it
+  /// refusing for as long as another close waits, which for a `close()` is as long as the calls take.
+  public func close(waitingAtMost bound: Duration) async -> SQLiteClose {
+    await closing.close(within: ReadLimit(bound))
+  }
 
   /// Closes the database also where a file of it is or was lost or a call has met a damaged one, and copies and deletes nothing then: what is at its paths stays as it
   /// is, a log beside its file too, which the next open reads with it. **What only this program had is gone**: the rows in a file
   /// or a log that was deleted, and those in its memory alone. So it is for a database whose rows were saved, by the steps that
   /// `SQLiteClose.stillOpen` names, or are not wanted, as in a test. Where nothing was lost or damaged it is what `close()` is.
   ///
-  /// The calls already made run first, and later ones throw `SQLiteError.closed`. Where a `close()` is under way the files are given up
-  /// all the same, and both return once the database is closed. It comes too late only for a connection that has looked by itself by
-  /// then, after a `close()` whose first look found nothing lost: that one stays open, as said at `close()`.
-  public func closeGivingUpLostFiles() async { await closing.closeGivingUpLostFiles() }
+  /// **It returns what it gave up**: why the log was neither copied nor deleted, as the connection that writes found it last, and nil where
+  /// nothing was against a `close()`. Who calls this has decided before, so the answer can be dropped. A later call returns the same again.
+  ///
+  /// The calls already made run first, without a bound, and later ones throw `SQLiteError.closed`. Where another close is under way the files are
+  /// given up all the same, and both return once the database is closed, a `close(waitingAtMost:)` at its bound where that comes before.
+  /// It comes too late only for a connection that writes and has looked by itself by then, after a `close()` whose first look found nothing
+  /// lost: that one stays open, the `close()` returns `SQLiteClose.takesNoCallsAndKeepsItsFilesOpen`, and this the reason in it.
+  @discardableResult
+  public func closeGivingUpLostFiles() async -> SQLiteReasonToKeepTheLog? {
+    await closing.closeGivingUpLostFiles()
+  }
 
   /// One IMMEDIATE transaction, rolled back when `body` throws. Writes run one at a time: in the order called, but that one
   /// with the turn `.beforeOrdinaryWritesThatWait` goes before those that wait and were called without it. That is for a write

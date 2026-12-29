@@ -94,7 +94,7 @@ import Testing
         #expect(try program.kill() == SIGKILL)
         #expect(
           line.hasPrefix(
-            "OneSQLite: a SQLiteDatabase was let go, or closed, after a file of it was lost. Nothing was copied or deleted. This program, the process "
+            "OneSQLite: a SQLiteDatabase was let go after a file of it was lost. Nothing was copied or deleted. This program, the process "
           ), "\(line)")
         let address = try #require(line.firstRange(of: "#watch-the-files-of-an-open-database"))
         #expect(line[..<address.upperBound].utf8.count <= 900, "a log can cut the rest")
@@ -102,6 +102,37 @@ import Testing
           line.contains(
             "do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database in their order; the path they call F is `\(path)`, and the path they call L is `\(path)-wal`. What was lost: nothing is at `\(path)-wal` any more"
           ), "\(line)")
+      }
+    }
+
+    /// The program has told its user of the loss in its own words by then, and a second text would contradict them.
+    @Test func noLineIsWrittenOfALossThatTheLastCloseTold() async throws {
+      let printed = try await letGoAfterACloseThatToldOfTheLog(losingSince: "nothing")
+      #expect(printed == "it goes on\n")
+    }
+
+    @Test func aLossSinceTheLastCloseIsWrittenWithTheOneThatItTold() async throws {
+      let printed = try await letGoAfterACloseThatToldOfTheLog(losingSince: "file")
+      #expect(printed.hasPrefix("OneSQLite: a SQLiteDatabase was let go after"), "\(printed)")
+      let told = try #require(printed.firstRange(of: "What was lost: "), "\(printed)")
+      #expect(printed[told.upperBound...].contains("test.db` any more"), "\(printed)")
+      #expect(printed[told.upperBound...].contains("test.db-wal` any more"), "\(printed)")
+      #expect(printed.hasSuffix("it goes on\n"), "\(printed)")
+    }
+
+    private func letGoAfterACloseThatToldOfTheLog(losingSince lost: String) async throws -> String {
+      try await withScratch { folder in
+        let program = try Child(
+          try productsFolder().appending(path: "OneSQLiteLetGoChild").path,
+          arguments: [
+            try realPath(folder) + "/test.db", "--its-close-told-the-loss", lost,
+          ], joiningErrors: true)
+        let ended = try await onAThreadOfItsOwn {
+          try program.toItsEnd(
+            within: patience, awaiting: "the end of a program that let a database go")
+        }
+        try #require(ended.status == 0, "\(ended.printed)")
+        return ended.printed
       }
     }
 

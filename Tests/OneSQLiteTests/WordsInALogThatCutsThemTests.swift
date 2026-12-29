@@ -389,7 +389,7 @@ import Testing
     // on the standard error, and no error: LetGoWithLostFilesTests has these
     said.append(
       Connection.wordsOfADatabaseLetGo(
-        as: .stillOpen(lossMet: met), log: "/app.db-wal", process: 1))
+        as: .aFileWasLost(lossMet: met), log: "/app.db-wal", process: 1))
     var found = 0
     let sources = packageRoot.appending(path: "Sources/OneSQLite")
     for file in try FileManager.default.contentsOfDirectory(

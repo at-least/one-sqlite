@@ -431,8 +431,12 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
               "The database was closed, and its check says: \(toTell.joined(separator: "; "))")
           }
           exit(0)
-        // `end` asks for each of these itself
-        case .stillOpen, .stillOpenAsTheLookFailed, .stillOpenAsAFileIsDamaged: break
+        // `end` asks for each of these itself. That calls still run no `close()` says that has no bound
+        case .stillOpen, .stillOpenAsTheLookFailed, .stillOpenAsAFileIsDamaged,
+          .stillOpenAsCallsRun:
+          break
+        // `end` could ask nothing any more
+        case .takesNoCallsAndKeepsItsFilesOpen(let why): await endByTheOpenFiles(why, into: folders)
         }
       }
 
@@ -444,6 +448,81 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       let (statements, message) = await rows(timeLeft() / 4 - db.busyTimeout)
       await tellAPerson((toTell + [message]).joined(separator: "; "))
       await end(db, remembering: check, rows: statements, within: timeLeft(), into: folders)
+    }
+
+    /// The way out where `db.close()` met `why` only as the connections closed: no read is answered any more, and what is left is in the
+    /// files that the connection that writes has open. What was deleted of them is gone with the program, so it is taken out first.
+    /// `folders`: those of `end`.
+    func endByTheOpenFiles(_ why: SQLiteReasonToKeepTheLog, into folders: [String]) async -> Never {
+      let name = "ended-\(UUID().uuidString)"
+      // before all else, as in `end`
+      let unmarked = folders.filter {
+        !FileManager.default.createFile(
+          atPath: "\($0)/do-not-open-\(name)", contents: Data("\(name)\n".utf8))
+      }
+      await tellAPerson(
+        "As this program closed its database it met this: \(why). Let nothing open the database: take the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database"
+          + (unmarked.isEmpty
+            ? ""
+            : ". The file do-not-open-\(name) could not be written into \(unmarked): see that nothing starts this program")
+      )
+      for folder in folders {
+        do {
+          let taken = try takeOutTheDeletedFiles(into: "\(folder)/\(name)")
+          await tellAPerson(
+            taken.isEmpty
+              ? "No file that it has open was deleted: what it wrote is in the files that are there."
+              : "The files that it had open and that were deleted are in \(folder)/\(name): \(taken). To see whether the last rows are there, go on in step 5 of https://github.com/at-least/one-sqlite#take-a-deleted-file-out-of-a-program-on-linux"
+          )
+          exit(75)
+        } catch { await tellAPerson("Not all deleted files could be taken out: \(error)") }
+      }
+      // its end would be the end of what was deleted, so a person or a SIGKILL ends it, and not the program itself
+      await tellAPerson(
+        "This program, the process \(getpid()), stays, as it can be the last to have the files. Do not end it before they are taken out: https://github.com/at-least/one-sqlite#take-a-deleted-file-out-of-a-program-on-linux"
+      )
+      // nothing resumes it
+      unsafe await withUnsafeContinuation { (_: UnsafeContinuation<Never, Never>) in }
+    }
+
+    /// Copies each file that was deleted and that this program has open into the new `folder`, under the name that it had last, and
+    /// returns the names. For a program whose database takes no call any more. Linux alone tells which they are: elsewhere it throws.
+    func takeOutTheDeletedFiles(into folder: String) throws -> [String] {
+      let (open, deleted) = ("/proc/self/fd", " (deleted)")
+      let numbers = try FileManager.default.contentsOfDirectory(atPath: open).compactMap {
+        Int32($0)
+      }
+      try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
+      var (taken, files): ([String], Set<String>) = ([], [])
+      for number in numbers.sorted() {
+        // SQLite makes the `-shm` file anew from the log
+        guard
+          let path = try? FileManager.default.destinationOfSymbolicLink(
+            atPath: "\(open)/\(number)"),
+          path.hasPrefix("/"), path.hasSuffix(deleted), !path.hasSuffix("-shm" + deleted)
+        else { continue }
+        // SQLite has its files open to read and to write, some of them more than once. What is open to write alone, as a log of
+        // the program's own, gives no byte
+        var its = stat()
+        guard fcntl(number, F_GETFL) & O_ACCMODE == O_RDWR, unsafe fstat(number, &its) == 0,
+          its.st_mode & S_IFMT == S_IFREG,
+          files.insert("\(its.st_dev) \(its.st_ino)").inserted
+        else { continue }
+        var name = URL(filePath: String(path.dropLast(deleted.count))).lastPathComponent
+        if taken.contains(name) { name += "-of-descriptor-\(number)" }
+        // by the open file itself, which is not closed: a file that is opened anew and closed takes this process's locks along
+        let from = FileHandle(fileDescriptor: number, closeOnDealloc: false)
+        try from.seek(toOffset: 0)
+        try Data().write(to: URL(filePath: "\(folder)/\(name)"), options: .withoutOverwriting)
+        let to = try FileHandle(forWritingTo: URL(filePath: "\(folder)/\(name)"))
+        defer { try? to.close() }
+        while let piece = try from.read(upToCount: 1 << 20), !piece.isEmpty {
+          try to.write(contentsOf: piece)
+        }
+        try to.synchronize()
+        taken.append(name)
+      }
+      return taken
     }
 
     /// The `within` of `end`: ten seconds are for its messages, and ten for `askEachReader`. Zero or less where nothing is left,
@@ -1864,6 +1943,86 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       }
     }
 
+    /// What `db.close()` has told by `.takesNoCallsAndKeepsItsFilesOpen`: the connection that writes alone is open, with files that were
+    /// deleted, and the row 2 is in the log alone.
+    private static func aLossWithTheWriterLeftOpen(
+      in folder: URL
+    ) async throws -> SQLiteReasonToKeepTheLog {
+      func letGo() async throws -> SQLiteLossMet? {
+        let db = try await freshDatabase(folder)
+        try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)") }
+        try await db.emptyWriteAheadLog()
+        try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)") }
+        for end in ["", "-wal", "-shm"] {
+          try FileManager.default.removeItem(at: folder.appending(path: "test.db" + end))
+        }
+        _ = try await db.lostFiles()
+        return db.lossMet
+      }
+      let met = try #require(try await letGo())
+      try await until(
+        {
+          try openPaths().count { $0.contains(folder.lastPathComponent + "/test.db-wal") } == 1
+        }, awaiting: "the log to be open in the connection that writes alone")
+      return .aFileWasLost(lossMet: met)
+    }
+
+    #if os(Linux)
+      /// By README's `endByTheOpenFiles`.
+      @Test func aProgramWhoseDatabaseTakesNoCallsTakesTheDeletedFilesOutBeforeItEnds()
+        async throws
+      {
+        try await withScratch { folder in
+          let saved = folder.appending(path: "saved")
+          try FileManager.default.createDirectory(at: saved, withIntermediateDirectories: false)
+          await #expect(processExitsWith: .exitCode(75)) { [folder = folder as URL] in
+            // it stays where it cannot take them out
+            alarm(UInt32(patienceInSeconds))
+            let ownLog = folder.appending(path: "program.log")
+            try Data().write(to: ownLog)
+            let writesIt = try FileHandle(forWritingTo: ownLog)
+            try FileManager.default.removeItem(at: ownLog)
+            defer { try? writesIt.close() }
+            let why = try await Self.aLossWithTheWriterLeftOpen(in: folder)
+            await Program(told: folder.appending(path: "told")).endByTheOpenFiles(
+              why, into: ["missing", "saved"].map { folder.appending(path: $0).path })
+          }
+          let names = try FileManager.default.contentsOfDirectory(atPath: saved.path).sorted()
+          try #require(names.count == 2, "it left \(names)")
+          #expect(names[0] == "do-not-open-" + names[1])
+          let taken = saved.appending(path: names[1])
+          let files = try FileManager.default.contentsOfDirectory(atPath: taken.path).sorted()
+          #expect(files == ["test.db", "test.db-wal"])
+          #expect(try await rows(ofDatabaseAt: taken.appending(path: "test.db").path) == [1, 2])
+          let told = try String(contentsOf: folder.appending(path: "told"), encoding: .utf8)
+          #expect(told.contains("As this program closed its database it met this: "), "\(told)")
+          #expect(told.contains("are in \(taken.path): "), "\(told)")
+        }
+      }
+    #endif
+
+    /// By README's `endByTheOpenFiles`, whose end would be the end of the last rows. Where it ends by itself the status is 75.
+    @Test func aProgramThatCannotTakeTheDeletedFilesOutStays() async throws {
+      try await withScratch { folder in
+        _ = await #expect(processExitsWith: .exitCode(0)) { [folder = folder as URL] in
+          let why = try await Self.aLossWithTheWriterLeftOpen(in: folder)
+          let told = folder.appending(path: "told")
+          let missing = folder.appending(path: "missing").path
+          let order = CallOrder()
+          Task(executorPreference: order) {
+            await Program(told: told).endByTheOpenFiles(why, into: [missing])
+          }
+          try await until(
+            {
+              (try? String(contentsOf: told, encoding: .utf8))?
+                .contains("This program, the process \(getpid()), stays") == true
+            }, awaiting: "the message that the program stays")
+          // the piece that wrote it is through by then, so the program waits, and has not ended itself
+          await order.allCalled()
+        }
+      }
+    }
+
     /// By README's `end`, whose first message goes to a pipe that nobody reads any more. So README has a program ignore SIGPIPE.
     @Test(arguments: [true, false])
     func aMessageThatNobodyReadsEndsTheProgramBeforeItsRowsWhereSIGPIPEIsNotIgnored(
@@ -2625,7 +2784,8 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
     "/// Asked before each open of the database", "/// The first line by which a check",
     "/// What a person was shown of the losses",
     "/// What a check says of the whole file", "/// The way of a program from a SIGTERM",
-    "/// The `within` of `end`",
+    "/// The `within` of `end`", "/// The way out where `db.close()` met",
+    "/// Copies each file that was deleted",
     "/// The one way out of a program",
   ])
   func theProgramOfREADMEIsTheOneTestedHere(_ firstWords: String) throws {

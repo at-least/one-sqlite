@@ -7,7 +7,7 @@ import OneSQLite
   import Darwin
 #endif
 
-// Lets a database go whose log it has deleted, with no close, for LetGoWithLostFilesTests. Ends by SIGALRM after 600 seconds, should the
+// Lets a database go whose log it has deleted, with no close or after one that told it, for LetGoWithLostFilesTests. Ends by SIGALRM after 600 seconds, should the
 // test that started it not kill it: BoundTests holds that no test lasts so long
 alarm(600)
 /// The standard error that it was started with, also once nobody reads the one that the database writes to.
@@ -26,15 +26,24 @@ enum LostErrors: String, CaseIterable {
     case pipeWithoutSIGPIPE = "pipe-without-sigpipe"
   #endif
 }
+let itsCloseToldTheLoss = "--its-close-told-the-loss"
+/// What is lost of the database between the close that told of its log and the moment in which it is let go.
+enum LostSince: String, CaseIterable {
+  case nothing
+  case file
+}
 let words = CommandLine.arguments.dropFirst()
 /// Nil where somebody reads its standard error to its end.
 let lostErrors =
   words.count == 3 && words[2] == nobodyReads ? LostErrors(rawValue: words[3]) : nil
-guard words.count == 1 || lostErrors != nil else {
+/// Nil where it calls no close.
+let lostSince =
+  words.count == 3 && words[2] == itsCloseToldTheLoss ? LostSince(rawValue: words[3]) : nil
+guard words.count == 1 || lostErrors != nil || lostSince != nil else {
   end(
     2,
     saying:
-      "got the arguments \(words), wanted the path of a database file to make where none is, and after it nothing, or \(nobodyReads) and one of \(LostErrors.allCases.map(\.rawValue)): run OneSQLiteLetGoChild <path>"
+      "got the arguments \(words), wanted the path of a database file to make where none is, and after it nothing, or \(nobodyReads) and one of \(LostErrors.allCases.map(\.rawValue)), or \(itsCloseToldTheLoss) and one of \(LostSince.allCases.map(\.rawValue)): run OneSQLiteLetGoChild <path>"
   )
 }
 
@@ -134,12 +143,19 @@ func loseTheLogOfADatabase(at path: String, andThen act: () -> Void) async throw
   let db = try SQLiteDatabase(path: path, file: .mustBeNew)
   try await db.write { tx in try tx.execute("CREATE TABLE \"t\" (\"x\" INTEGER NOT NULL) STRICT") }
   try FileManager.default.removeItem(atPath: path + "-wal")
+  if let lostSince {
+    let answer = await db.close()
+    guard case .stillOpen = answer else {
+      end(5, saying: "wanted its close to tell that the log is lost, and got \(answer)")
+    }
+    if lostSince == .file { try FileManager.default.removeItem(atPath: path) }
+  }
   withExtendedLifetime(db, act)
 }
 if lostErrors != nil { dieBySIGPIPE() }
 do {
   try await loseTheLogOfADatabase(at: CommandLine.arguments[1]) {
-    guard let lostErrors else { return }
+    guard lostErrors != nil || lostSince != nil else { return }
     guard threadsOfTheDatabase() > 0 else {
       end(
         5,
@@ -147,12 +163,12 @@ do {
           "found no thread whose name begins with sqlite while the database is open, by which it learns that the line was tried: give threadsOfTheDatabase() the name that OneSQLite gives them now"
       )
     }
-    loseTheReader(of: lostErrors)
+    if let lostErrors { loseTheReader(of: lostErrors) }
   }
 } catch {
   end(3, saying: "could not make a database and delete its log: \(error)")
 }
-if lostErrors != nil {
+if lostErrors != nil || lostSince != nil {
   // the thread that writes the line has written it, or tried to, before it ends
   while threadsOfTheDatabase() > 0 { usleep(1000) }
   print("it goes on")

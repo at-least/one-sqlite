@@ -4,6 +4,14 @@ import Dispatch
 import Foundation
 import Synchronization
 
+/// What became of a connection, once its thread touches it no more.
+enum EndOfAConnection: Sendable {
+  /// `givenUp`: why SQLite was kept from copying the log and deleting it, and nil where nothing was against that.
+  case closed(givenUp: SQLiteReasonToKeepTheLog?)
+  /// Until the process ends, with its files.
+  case staysOpen(SQLiteReasonToKeepTheLog)
+}
+
 final class Lane: Sendable {
   private struct State {
     /// The calls that wait for a thread, but for those in `jobsBeforeOrdinary`, in the order called. No number bounds the two and
@@ -25,10 +33,15 @@ final class Lane: Sendable {
     var hasNoCall: Bool {
       callsUnderWay.isEmpty && ordinaryJobs.isEmpty && jobsBeforeOrdinary.isEmpty
     }
-    var awaitingTheEndOfTheCalls: [CheckedContinuation<Void, Never>] = []
+    /// Called by the thread that ends the last call, each time that none is left. Nil where no close waits.
+    var whenNoCallIsLeft: (@Sendable () -> Void)?
     var openConnections: Int
     /// Those that no thread has taken yet: each thread takes one as it first wakes.
     var withoutAThread: [Connection]
+    /// Of the connections that a thread has ended, one each.
+    var ends: [EndOfAConnection] = []
+    /// Set by a close whose caller is told what became of each connection, so that nothing is said on the standard error.
+    var isTheEndToldToACaller = false
     var awaitingClose: [CheckedContinuation<Void, Never>] = []
   }
 
@@ -100,16 +113,13 @@ final class Lane: Sendable {
     queue.withLock { !$0.callsUnderWay.isDisjoint(with: calls) }
   }
 
-  /// Returns once every call taken has ended. After `stopTakingCalls()` none is taken any more, so none runs then.
-  func waitForTheCallsToEnd() async {
-    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-      let haveEnded = queue.withLock { state in
-        if state.hasNoCall { return true }
-        state.awaitingTheEndOfTheCalls.append(continuation)
-        return false
-      }
-      if haveEnded { continuation.resume() }
-    }
+  /// Whether every call taken has ended. After `stopTakingCalls()` none is taken any more, so it stays true then.
+  var hasNoCall: Bool { queue.withLock { $0.hasNoCall } }
+
+  /// `tell` is called on the thread that ends the last call, and takes the place of the one given before. It is not called for calls that
+  /// have ended by now: whoever gives it looks at `hasNoCall` after that.
+  func whenNoCallIsLeft(_ tell: (@Sendable () -> Void)?) {
+    queue.withLock { $0.whenNoCallIsLeft = tell }
   }
 
   /// What `work` gives on a connection's thread, once every call taken before has had its turn. No cancellation reaches it, and
@@ -128,17 +138,31 @@ final class Lane: Sendable {
     }
   }
 
-  func close() {
+  func close() { close(tellingACaller: false) }
+
+  private func close(tellingACaller isTold: Bool) {
     let isFirstClose = queue.withLock { state in
-      defer { (state.isClosed, state.takesCalls) = (true, false) }
-      return !state.isClosed
+      guard !state.isClosed else { return false }
+      (state.isClosed, state.takesCalls, state.isTheEndToldToACaller) = (true, false, isTold)
+      return true
     }
     if isFirstClose { for _ in 0..<threadCount { ready.signal() } }
   }
 
-  /// Returns once each connection was closed, or left open as `Connection.closeOrStayOpenWithLostFiles()` does.
+  /// What became of each connection, once all have ended. A connection that stays open says nothing on the standard error.
+  func closeAndLearnTheEnds() async -> [EndOfAConnection] {
+    close(tellingACaller: true)
+    await waitForTheEndOfTheConnections()
+    return queue.withLock(\.ends)
+  }
+
+  /// `close()`, waited for: for a test, which has no other way to see the end of a database that was let go.
   func closeAndWait() async {
     close()
+    await waitForTheEndOfTheConnections()
+  }
+
+  private func waitForTheEndOfTheConnections() async {
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
       let alreadyClosed = queue.withLock { state in
         if state.openConnections == 0 { return true }
@@ -222,7 +246,7 @@ final class Lane: Sendable {
   private enum Next {
     case job(@Sendable (Connection) -> Void, number: UInt64)
     case nothing
-    case closed(givesUpLostFiles: Bool)
+    case closed(givesUpLostFiles: Bool, isToldToACaller: Bool)
   }
 
   /// Called by a thread that `ready` has woken once, for the first of what it does here.
@@ -235,34 +259,35 @@ final class Lane: Sendable {
           $0.callsUnderWay.insert($0.callsTaken)
           return .job(job, number: $0.callsTaken)
         }
-        return $0.isClosed ? .closed(givesUpLostFiles: $0.givesUpLostFiles) : .nothing
+        return $0.isClosed
+          ? .closed(
+            givesUpLostFiles: $0.givesUpLostFiles, isToldToACaller: $0.isTheEndToldToACaller)
+          : .nothing
       }
       switch next {
       case .job(let run, let number):
         run(connection)
-        let waiting = queue.withLock { state in
+        let tell = queue.withLock { state in
           state.callsUnderWay.remove(number)
-          guard state.hasNoCall else { return [CheckedContinuation<Void, Never>]() }
-          defer { state.awaitingTheEndOfTheCalls = [] }
-          return state.awaitingTheEndOfTheCalls
+          return state.hasNoCall ? state.whenNoCallIsLeft : nil
         }
-        for continuation in waiting { continuation.resume() }
+        tell?()
       case .nothing: break
-      case .closed(true):
-        connection.close()
-        tellThatAConnectionHasEnded()
+      case .closed(givesUpLostFiles: true, _):
+        tellThatAConnectionHasEnded(.closed(givenUp: connection.close()))
         return
-      case .closed(false):
-        connection.closeOrStayOpenWithLostFiles()
-        tellThatAConnectionHasEnded()
+      case .closed(givesUpLostFiles: false, let isToldToACaller):
+        tellThatAConnectionHasEnded(
+          connection.closeOrStayOpenWithLostFiles(isToldToACaller: isToldToACaller))
         return
       }
       ready.wait()
     }
   }
 
-  private func tellThatAConnectionHasEnded() {
+  private func tellThatAConnectionHasEnded(_ end: EndOfAConnection) {
     let waiting = queue.withLock { state in
+      state.ends.append(end)
       state.openConnections -= 1
       guard state.openConnections == 0 else { return [CheckedContinuation<Void, Never>]() }
       defer { state.awaitingClose = [] }

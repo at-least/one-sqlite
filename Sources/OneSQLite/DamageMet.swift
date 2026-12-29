@@ -52,6 +52,8 @@ package final class DamageMet: Sendable {
   static let copiedAndNotCut =
     "the log may have been copied into the file before that, in whole or in part, and was not cut"
   static let nothingClosed = "nothing was closed, copied or deleted"
+  /// Of a connection's own end, before which others were closed.
+  static let nothingCopiedOrDeleted = "nothing was copied or deleted"
 }
 
 /// The `csqlite_watch` of the connection that this thread alone uses, taken off it while SQLite works there for another connection: an open is no

@@ -243,7 +243,10 @@ import Testing
       }
       for _ in 0..<20 { #expect(try await db.lostFiles() == []) }
       #expect(try await db.write { tx in try tx.lostFiles() } == [])
-      try await refusingTheLookForLostFiles(on: db) { await db.closeGivingUpLostFiles() }
+      let givenUp = try await refusingTheLookForLostFiles(on: db) {
+        await db.closeGivingUpLostFiles()
+      }
+      #expect(givenUp == .theLookFailed(refusal))
       #expect(await db.close() == .closed)
     }
   }

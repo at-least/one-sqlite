@@ -1,9 +1,43 @@
+import CSQLite
 import Foundation
 import OneSQLiteTesting
 import TestSupport
 import Testing
 
 @testable import OneSQLite
+
+/// Each has the turn of the owner of the closes until it returns, so nothing else of a close happens meanwhile.
+extension Closing {
+  private func untilNoCallIsLeft(of lanes: [Lane]) {
+    while !lanes.allSatisfy(\.hasNoCall) { pause(.milliseconds(1)) }
+  }
+
+  fileprivate func letABoundPass(afterTheCallsOf lanes: [Lane], endedBy end: @Sendable () -> Void) {
+    end()
+    untilNoCallIsLeft(of: lanes)
+    for number in callersNow { theBoundPassed(of: number) }
+  }
+
+  fileprivate func letABoundPass(
+    beforeTheCallsOf lanes: [Lane], areEndedBy end: @Sendable () -> Void
+  ) {
+    for number in callersNow { theBoundPassed(of: number) }
+    end()
+    untilNoCallIsLeft(of: lanes)
+  }
+
+  /// The look has begun as this returns and is not made yet, and a connection of `readers` is held by `hold`, which the close waits for after the
+  /// look.
+  fileprivate func beginTheLookWithAConnectionHeld(
+    of readers: Lane, andTheWriter writer: Lane, endingTheCallsBy end: @Sendable () -> Void,
+    holding hold: @escaping @Sendable () throws -> Void
+  ) -> Task<Result<Void, any Error>?, Never> {
+    letABoundPass(afterTheCallsOf: [readers, writer], endedBy: end)
+    let held = Task.detached { await readers.afterTheCalls { _ in Result { try hold() } } }
+    while readers.hasNoCall { pause(.milliseconds(1)) }
+    return held
+  }
+}
 
 /// The order of the calls, and of a loss, is made by what the threads of the connections are held in: the writer's by a write, so that
 /// the look of a close waits behind it, and a reader's by work that comes after the close has seen every read end.
@@ -21,10 +55,12 @@ import Testing
     try openPaths().count { $0.contains(folder.lastPathComponent) && $0.contains(name) }
   }
 
-  private static func untilTheLookOfACloseWaits(for db: SQLiteDatabase) async throws {
+  /// The actor's turn is taken by another call of it once a close waits.
+  private static func untilClosesWait(_ count: Int, for db: SQLiteDatabase) async throws {
+    var waiting = 0
     try await until(
-      { db.writer.stateNow.callsThatWait == 1 },
-      awaiting: "the look of close() to wait behind the write that holds the writer")
+      { waiting == count }, after: { waiting = await db.closing.callersNow.count },
+      awaiting: "\(count) closes to wait for the calls under way")
   }
 
   @Test func filesThatAreGivenUpAreSoForACloseThatHasBegunBefore() async throws {
@@ -35,8 +71,8 @@ import Testing
         let written = holds.task { try await db.write { _ in try writing.hold() } }
         try await writing.waitEntered()
         try FileManager.default.removeItem(atPath: log)
-        let met = holds.task { await db.close() }
-        try await Self.untilTheLookOfACloseWaits(for: db)
+        let met = holds.task { await db.close(waitingAtMost: .seconds(100_000)) }
+        try await Self.untilClosesWait(1, for: db)
         let held = holds.task {
           await db.readers.afterTheCalls { _ in Result { try reading.hold() } }
         }
@@ -45,14 +81,56 @@ import Testing
         try await until(
           { db.writer.stateNow.givesUpLostFiles },
           awaiting: "the writer to be told that the files are given up, with a reader held still")
+        #expect(await db.close(waitingAtMost: .milliseconds(5)) == .stillOpenAsCallsRun)
         writing.release()
         try await written.value
         reading.release()
         try await held.value?.get()
-        try await givenUp.value
+        let lost = SQLiteLostFile(.log, path: log, loss: .missing)
+        #expect(
+          try await givenUp.value
+            == .aFileWasLost(lossMet: SQLiteLossMet(looks: [.init(lost: [lost], notAnswered: [])])))
         #expect(try await met.value == .closed)
         #expect(try Self.openFiles(in: folder) == 0, "no connection stays open")
         await #expect(throws: SQLiteError.closed) { try await db.lostFiles() }
+      }
+    }
+  }
+
+  /// Nobody has told the owner of the closes yet that the last call has ended.
+  @Test func aBoundThatPassesRightAfterTheLastCallEndedIsAnsweredByTheLook() async throws {
+    try await withScratch { folder in
+      try await withHolds { holds in
+        let (db, _) = try await Self.database(folder)
+        let write = holds.latch()
+        let written = holds.task { try await db.write { _ in try write.hold() } }
+        try await write.waitEntered()
+        let met = holds.task { await db.close(waitingAtMost: .seconds(100_000)) }
+        try await Self.untilClosesWait(1, for: db)
+        await db.closing.letABoundPass(
+          afterTheCallsOf: [db.readers, db.writer], endedBy: { write.release() })
+        try await written.value
+        #expect(try await met.value == .closed)
+      }
+    }
+  }
+
+  /// What tells of the end of the last call comes to a database that takes calls again.
+  @Test func aBoundThatPassesRightBeforeTheLastCallEndsLeavesTheDatabaseOpen() async throws {
+    try await withScratch { folder in
+      try await withHolds { holds in
+        let (db, _) = try await Self.database(folder)
+        let write = holds.latch()
+        let written = holds.task { try await db.write { _ in try write.hold() } }
+        try await write.waitEntered()
+        let met = holds.task { await db.close(waitingAtMost: .seconds(100_000)) }
+        try await Self.untilClosesWait(1, for: db)
+        await db.closing.letABoundPass(
+          beforeTheCallsOf: [db.readers, db.writer], areEndedBy: { write.release() })
+        try await written.value
+        #expect(try await met.value == .stillOpenAsCallsRun)
+        #expect(try await db.read { tx in try tx.values("SELECT \"x\" FROM \"t\"") } == [1, 2])
+        #expect(await db.close() == .closed)
       }
     }
   }
@@ -128,46 +206,141 @@ import Testing
 
   // iOS starts no other program.
   #if !os(iOS)
-    /// In a process of its own, for its standard error.
-    @Test func aFileThatIsLostAfterTheLookOfACloseStaysOpen() async throws {
+    /// What comes after the look of a close, whose answer was that nothing is against it.
+    enum MetAsTheConnectionsClose: String, CaseIterable, Codable {
+      case aLoss, damage, aLookThatIsNotAnswered
+
+      func befall(_ db: SQLiteDatabase, log: String) async throws {
+        switch self {
+        case .aLoss: try FileManager.default.removeItem(atPath: log)
+        case .damage: _ = await db.writer.afterTheCalls { $0.damage?.note(SQLITE_CORRUPT) }
+        case .aLookThatIsNotAnswered:
+          _ = await db.writer.afterTheCalls { $0.isTheLookForLostFilesRefused = true }
+        }
+      }
+
+      func isTheReason(_ why: SQLiteReasonToKeepTheLog, log: String) -> Bool {
+        switch (self, why) {
+        case (.aLoss, .aFileWasLost(let met)): met.looks.map { $0.lost.map(\.path) } == [[log]]
+        case (.damage, .aFileIsDamaged(let error)):
+          "\(error)".hasPrefix("SQLite failed (11): nothing was copied or deleted, as ")
+        case (.aLookThatIsNotAnswered, .theLookFailed(let error)):
+          "\(error)".hasPrefix("SQLite failed (1802)")
+        default: false
+        }
+      }
+    }
+
+    /// Written by a program of which nothing else is wanted on the standard error, so that what is read is seen to be all of it.
+    private static let lastWords = "the connections have ended\n"
+
+    /// In a process of its own, for its standard error, on which nothing is said: each caller is told.
+    @Test(arguments: MetAsTheConnectionsClose.allCases)
+    func whatIsMetAfterTheLookOfACloseKeepsTheFilesOpenAndEachCallerIsTold(
+      _ met: MetAsTheConnectionsClose
+    ) async throws {
       let ended = try await #require(
         processExitsWith: .success, observing: [\.standardErrorContent]
-      ) {
+      ) { [met = met as MetAsTheConnectionsClose] in
         try await withScratch { folder in
           try await withHolds { holds in
             let (db, log) = try await Self.database(folder)
             let file = String(log.dropLast(4))
-            let written = try await holds.write(of: db)
-            let first = holds.task { await db.close() }
-            try await Self.untilTheLookOfACloseWaits(for: db)
-            let second = holds.task { await db.close() }
-            let taken = holds.task {
-              await db.writer.afterTheCalls { _ in
-                Result { try FileManager.default.removeItem(atPath: log) }
-              }
-            }
+            let write = holds.latch()
+            let written = holds.task { try await db.write { _ in try write.hold() } }
+            try await write.waitEntered()
+            let closes = [holds.task { await db.close() }, holds.task { await db.close() }]
+            try await Self.untilClosesWait(2, for: db)
+            let reader = holds.latch()
+            let held = await db.closing.beginTheLookWithAConnectionHeld(
+              of: db.readers, andTheWriter: db.writer, endingTheCallsBy: { write.release() },
+              holding: { try reader.hold() })
+            try await written.value
+            var isTheLookOver = false
             try await until(
-              { db.writer.stateNow.callsThatWait == 2 },
-              awaiting: "the loss to wait behind the look")
-            let there = FileManager.default.contents(atPath: file)
-            try await written.end()
-            try await taken.value?.get()
-            let met = try await [first.value, second.value]
-            try #require(met == [.closed, .closed])
+              { isTheLookOver },
+              after: { isTheLookOver = await db.readers.afterTheCalls { _ in } == nil },
+              awaiting: "the readers to be told to close, which comes after the look")
+            try await met.befall(db, log: log)
+            let there = [file, log].map { FileManager.default.contents(atPath: $0) }
+            reader.release()
+            try await held.value?.get()
+            let answers = [try await closes[0].value, try await closes[1].value]
+            guard case .takesNoCallsAndKeepsItsFilesOpen(let why) = answers[0] else {
+              throw TestSupportFailure("the first close gave \(answers[0])")
+            }
+            try #require(met.isTheReason(why, log: log), "\(why)")
+            try #require(answers[1] == answers[0])
+            try #require(await db.close() == answers[0])
+            try #require(await db.closeGivingUpLostFiles() == why)
             await #expect(throws: SQLiteError.closed) { try await db.write { _ in } }
-            try #require(FileManager.default.contents(atPath: file) == there)
-            try #require(!FileManager.default.fileExists(atPath: log))
+            try #require([file, log].map { FileManager.default.contents(atPath: $0) } == there)
             try #require(try Self.openFiles(in: folder, of: "-wal") == 1, "the writer has it open")
           }
+        }
+        FileHandle.standardError.write(Data(Self.lastWords.utf8))
+      }
+      let line = try standardError(ended.standardErrorContent, endedBy: ended.exitStatus)
+      #expect(line.hasSuffix(Self.lastWords), "ended by \(ended.exitStatus), it says: \(line)")
+      #expect(!line.contains("OneSQLite"), "ended by \(ended.exitStatus), it says: \(line)")
+    }
+
+    /// Of a `SQLiteDatabase` that is let go after a close that told its caller all that is known. In a process of its own, as the one above.
+    @Test(arguments: MetAsTheConnectionsClose.allCases)
+    func aWriterThatStaysOpenForWhatTheLastCloseToldSaysNothing(
+      _ met: MetAsTheConnectionsClose
+    ) async throws {
+      let ended = try await #require(
+        processExitsWith: .success, observing: [\.standardErrorContent]
+      ) { [met = met as MetAsTheConnectionsClose] in
+        try await withScratch { folder in
+          let (db, log) = try await Self.database(folder)
+          try await met.befall(db, log: log)
+          let answer = await db.close()
+          let isTold =
+            switch answer {
+            case .stillOpen, .stillOpenAsAFileIsDamaged, .stillOpenAsTheLookFailed: true
+            default: false
+            }
+          try #require(isTold, "\(answer)")
+          // as the end of a SQLiteDatabase closes the two, and waited for
+          await db.readers.closeAndWait()
+          await db.writer.closeAndWait()
+          try #require(try Self.openFiles(in: folder, of: "-wal") == 1, "the writer has it open")
+        }
+        FileHandle.standardError.write(Data(Self.lastWords.utf8))
+      }
+      let line = try standardError(ended.standardErrorContent, endedBy: ended.exitStatus)
+      #expect(line.hasSuffix(Self.lastWords), "ended by \(ended.exitStatus), it says: \(line)")
+      #expect(!line.contains("OneSQLite"), "ended by \(ended.exitStatus), it says: \(line)")
+    }
+
+    /// The close told of a loss that a person's word then forgot. In a process of its own, as the one above.
+    @Test func aWriterWhoseLossIsEqualToOneForgottenSinceTheLastCloseSaysSo() async throws {
+      let ended = try await #require(
+        processExitsWith: .success, observing: [\.standardErrorContent]
+      ) {
+        try await withScratch { folder in
+          let (db, log) = try await Self.database(folder)
+          try FileManager.default.moveItem(atPath: log, toPath: log + ".away")
+          let answer = await db.close()
+          guard case .stillOpen(let told) = answer else {
+            throw TestSupportFailure("the close gave \(answer)")
+          }
+          try FileManager.default.moveItem(atPath: log + ".away", toPath: log)
+          let judged = try #require(db.lossMet)
+          try #require(try await db.forgetLossMetOnAPersonsWord(judged) == .forgotten)
+          try FileManager.default.moveItem(atPath: log, toPath: log + ".away")
+          // as the end of a SQLiteDatabase closes the two, and waited for
+          await db.readers.closeAndWait()
+          await db.writer.closeAndWait()
+          try #require(db.lossMet == told, "it is the loss that the close told, to the letter")
         }
       }
       let line = try standardError(ended.standardErrorContent, endedBy: ended.exitStatus)
       #expect(
-        line.contains(
-          "OneSQLite: a SQLiteDatabase was let go, or closed, after a file of it was lost."),
+        line.contains("was let go after a file of it was lost."),
         "ended by \(ended.exitStatus), it says: \(line)")
-      #expect(
-        line.contains("test.db-wal` any more"), "ended by \(ended.exitStatus), it says: \(line)")
     }
 
     /// Of a `SQLiteDatabase` that nobody closed, whose log is at its path again. In a process of its own, as the one above.
@@ -191,7 +364,7 @@ import Testing
       }
       let line = try standardError(ended.standardErrorContent, endedBy: ended.exitStatus)
       #expect(
-        line.contains("was let go, or closed, after a file of it was lost."),
+        line.contains("was let go after a file of it was lost."),
         "ended by \(ended.exitStatus), it says: \(line)")
       #expect(
         line.contains("test.db-wal` any more, then no file was lost any more"),
@@ -218,7 +391,7 @@ import Testing
       }
       let line = try standardError(ended.standardErrorContent, endedBy: ended.exitStatus)
       #expect(
-        line.contains("OneSQLite: a SQLiteDatabase was let go, or closed, while a file of it"),
+        line.contains("OneSQLite: a SQLiteDatabase was let go while a file of it"),
         "ended by \(ended.exitStatus), it says: \(line)")
       #expect(
         line.contains("Whether a file is lost the system did not say: SQLite failed (1802)"),

@@ -767,6 +767,9 @@ struct ReadLimit: Sendable {
   private(set) var damage: DamageMet?
   /// Where every look for lost files of this connection notes what it found. Nil as `damage` is: the open that has not ended remembers no loss.
   private var losses: LossMet?
+  /// On the connection that writes: what the last close that looked gave its caller, and nil where it found nothing or the loss was
+  /// forgotten since.
+  private var toldByAClose: SQLiteReasonToKeepTheLog?
   /// Given to SQLite's open files by `tellOfDamage(to:)`, until they are closed.
   private var watch: UnsafeMutablePointer<csqlite_watch>?
   /// While `emptyWriteAheadLog(after:)` has SQLite copy and cut the log.
@@ -2046,8 +2049,11 @@ struct ReadLimit: Sendable {
   /// one that is lost, or that any look found lost before, neither is done: what is at the path can be the log of another program,
   /// or a file that one has changed. The log stays then beside its file, where it is, and the next open there reads both. Every
   /// connection looks, as any can be the last. What is lost in the moment between this look and SQLite's own work is not seen.
-  func close() {
-    if whyItStaysOpen() != nil { setCopiesLogOnClose(false) }
+  ///
+  /// Returns what it found, by which the log was left.
+  @discardableResult func close() -> SQLiteReasonToKeepTheLog? {
+    let why = whyItsLogIsKept(at: .close, DamageMet.nothingCopiedOrDeleted)
+    if why != nil { setCopiesLogOnClose(false) }
     for entry in kept.values { unsafe entry.parsed.statement.finalize() }
     kept = [:]
     for statement in ownKept.values { unsafe statement.finalize() }
@@ -2055,34 +2061,34 @@ struct ReadLimit: Sendable {
     unsafe sqlite3_close_v2(handle)
     unsafe watch?.deallocate()
     unsafe watch = nil
-  }
-
-  /// Why the log is neither cut nor deleted, nor begins anew.
-  private enum KeptLog {
-    case damageWasMet(SQLiteError)
-    case aFileWasLost(SQLiteLossMet)
-    case theLookFailed(SQLiteError)
+    return why
   }
 
   /// Nil where nothing is against it. Damage comes before a lost file, as a program that meets both writes no copy at first, and the files are
   /// looked for then too, so that a loss is noted. A loss that was met counts where the files are at their paths again, and where the system
   /// did not answer of each file in this look, which can have found one itself.
-  private func whyItsLogIsKept(at step: SQLiteStep, _ whatOfTheLog: String) -> KeptLog? {
+  private func whyItsLogIsKept(at step: SQLiteStep, _ whatOfTheLog: String)
+    -> SQLiteReasonToKeepTheLog?
+  {
     let made = lookForLostFiles()
-    if let error = refusalByDamage(at: step, whatOfTheLog) { return .damageWasMet(error) }
-    if let met = losses?.met { return .aFileWasLost(met) }
-    if !made.look.lost.isEmpty { return .aFileWasLost(SQLiteLossMet(looks: [made.look])) }
-    return made.refusal.map(KeptLog.theLookFailed)
+    if let error = refusalByDamage(at: step, whatOfTheLog) { return .aFileIsDamaged(error) }
+    if let met = losses?.met { return .aFileWasLost(lossMet: met) }
+    if !made.look.lost.isEmpty { return .aFileWasLost(lossMet: SQLiteLossMet(looks: [made.look])) }
+    return made.refusal.map(SQLiteReasonToKeepTheLog.theLookFailed)
   }
 
-  /// What a close answers where it is not to close the database, and nil where nothing is against it.
-  func whyItStaysOpen() -> SQLiteClose? {
-    switch whyItsLogIsKept(at: .close, DamageMet.nothingClosed) {
-    case nil: nil
-    case .damageWasMet(let error): .stillOpenAsAFileIsDamaged(error)
-    case .aFileWasLost(let met): .stillOpen(lossMet: met)
-    case .theLookFailed(let error): .stillOpenAsTheLookFailed(error)
-    }
+  /// The look of `db.close()`, on the connection that writes: why it closes nothing, which its caller is told, and nil where nothing is
+  /// against it.
+  func whyACloseLeavesItOpen() -> SQLiteReasonToKeepTheLog? {
+    toldByAClose = whyItsLogIsKept(at: .close, DamageMet.nothingClosed)
+    return toldByAClose
+  }
+
+  /// Whether the caller of the last close that looked was given `why`, and nothing is known besides. Damage stays the one that was met first,
+  /// and the answer that has it names no loss.
+  private func wasToldByAClose(_ why: SQLiteReasonToKeepTheLog) -> Bool {
+    if case (.aFileIsDamaged, .aFileIsDamaged) = (why, toldByAClose) { return losses?.met == nil }
+    return why == toldByAClose
   }
 
   /// For `db.forgetLossMetOnAPersonsWord(_:)`, on the connection that writes. `count` is `LossMet.lossesNoted` as the call was made, before it
@@ -2097,7 +2103,10 @@ struct ReadLimit: Sendable {
     }
     let lost = try lostFiles()
     guard lost.isEmpty else { return .notForgotten(lostNow: lost) }
-    return losses.forget(judged, unlessALossWasNotedSince: count)
+    let answer = losses.forget(judged, unlessALossWasNotedSince: count)
+    // a loss that is met from here on is another one, also where it is equal
+    if answer == .forgotten { toldByAClose = nil }
+    return answer
   }
 
   /// For a connection of an open that is through: from here on each look for lost files is noted in `losses`.
@@ -2158,7 +2167,9 @@ struct ReadLimit: Sendable {
       return SQLITE_OK
     // asked for by the first write after the whole log was copied into the file, so the look at the files is not made at each write, but at
     // each that finds the whole log copied where the answer is no, as after a loss
-    case csqlite_lock_to_begin_anew: return whyItStaysOpen() == nil ? SQLITE_OK : SQLITE_BUSY
+    case csqlite_lock_to_begin_anew:
+      return whyItsLogIsKept(at: .close, DamageMet.nothingClosed) == nil
+        ? SQLITE_OK : SQLITE_BUSY
     default: return SQLITE_OK
     }
   }
@@ -2172,7 +2183,7 @@ struct ReadLimit: Sendable {
   private func whyTheLogIsNotEmptied(_ whatOfTheLog: String) -> SQLiteError? {
     switch whyItsLogIsKept(at: .emptyWriteAheadLog, whatOfTheLog) {
     case nil: nil
-    case .damageWasMet(let error), .theLookFailed(let error): error
+    case .aFileIsDamaged(let error), .theLookFailed(let error): error
     case .aFileWasLost(let met): .filesAreLost(met, log: ownLog)
     }
   }
@@ -2180,32 +2191,38 @@ struct ReadLimit: Sendable {
   /// In place of `close()` where nobody gave the lost files up. A reader closes in every case. The connection that writes stays open
   /// where a file is lost, or was once, or where the system did not say whether one is, with nothing left that could close it: the system keeps a
   /// file that was deleted for as long as a process has it open, and this one can be the last that has it.
-  func closeOrStayOpenWithLostFiles() {
-    guard isWriter, let why = whyItStaysOpen() else { return close() }
-    Self.tellOnStandardError(
-      Self.wordsOfADatabaseLetGo(as: why, log: ownLog, process: getpid()))
+  ///
+  /// The standard error is told where nobody else is: not where the caller of a close is given this end, nor where one was given all that is
+  /// known now, as the program has its own words for it then.
+  func closeOrStayOpenWithLostFiles(isToldToACaller: Bool) -> EndOfAConnection {
+    guard isWriter, let why = whyItsLogIsKept(at: .close, DamageMet.nothingCopiedOrDeleted) else {
+      return .closed(givenUp: close())
+    }
+    if !isToldToACaller, !wasToldByAClose(why) {
+      Self.tellOnStandardError(
+        Self.wordsOfADatabaseLetGo(as: why, log: ownLog, process: getpid()))
+    }
+    return .staysOpen(why)
   }
 
   /// What is safe comes before the paths, whose length nothing bounds, as a log can cut the words.
-  static func wordsOfADatabaseLetGo(as why: SQLiteClose, log: String, process: pid_t) -> String {
+  static func wordsOfADatabaseLetGo(
+    as why: SQLiteReasonToKeepTheLog, log: String, process: pid_t
+  ) -> String {
     let (when, files, what) =
       switch why {
-      case .stillOpen(let met):
+      case .aFileWasLost(let met):
         ("after a file of it was lost", "its files", "What was lost: \(met.whatWasFound)")
-      case .stillOpenAsTheLookFailed(let error):
+      case .theLookFailed(let error):
         (
           "while a file of it may be lost", "its files",
           "Whether a file is lost the system did not say: \(error)"
         )
-      case .stillOpenAsAFileIsDamaged(let error):
+      case .aFileIsDamaged(let error):
         ("after a call on it had met a damaged file", "its files", "What was met: \(error)")
-      case .closed:
-        fatalError(
-          "a fault of OneSQLite: the words of a database that stays open were asked for one that is closed; look at Connection.whyItStaysOpen()"
-        )
       }
     let words: Words =
-      "OneSQLite: a SQLiteDatabase was let go, or closed, \(when). Nothing was copied or deleted. This program, the process \(process), may be the last to have the rows, and keeps \(files) open until it ends, though no call reaches them any more: do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase) in their order\(pathsOfTheSteps(log: log)). \(what)"
+      "OneSQLite: a SQLiteDatabase was let go \(when). Nothing was copied or deleted. This program, the process \(process), may be the last to have the rows, and keeps \(files) open until it ends, though no call reaches them any more: do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase) in their order\(pathsOfTheSteps(log: log)). \(what)"
     return words.text
   }
 
