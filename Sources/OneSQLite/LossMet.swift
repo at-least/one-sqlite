@@ -10,6 +10,8 @@ final class LossMet: Sendable {
     var losses: UInt64 = 0
     /// How often what was kept was forgotten.
     var forgettings: UInt64 = 0
+    /// Of the looks in which the system answered of each file, whether they are kept or not.
+    var looksAnswered: UInt64 = 0
   }
 
   // one-owner: synchronous-caller: a look is made in the body of a read or a write and inside SQLite's calls, as before the log begins anew, on the thread of whichever connection it is: none of them can await an owner
@@ -24,6 +26,9 @@ final class LossMet: Sendable {
   /// How often a look found a loss, a known one too: for `forget(_:unlessALossWasNotedSince:)`.
   var lossesNoted: UInt64 { noted.withLock(\.losses) }
 
+  /// How often the system answered a look whole, by any connection: a look that fails after one more of these fails anew.
+  var looksAnswered: UInt64 { noted.withLock(\.looksAnswered) }
+
   /// What `ask` learned, noted here before this returns. `ask` throws nothing, so that no error passes the note: what the system did not say is a
   /// part of the look.
   ///
@@ -33,6 +38,7 @@ final class LossMet: Sendable {
     let forgettingsBefore = noted.withLock { $0.looks.isEmpty ? nil : $0.forgettings }
     let made = ask()
     noted.withLock {
+      if made.refusal == nil { $0.looksAnswered += 1 }
       if !made.look.lost.isEmpty {
         $0.losses += 1
       } else if $0.forgettings != forgettingsBefore {

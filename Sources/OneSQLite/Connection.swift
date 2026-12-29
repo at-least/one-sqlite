@@ -768,8 +768,8 @@ struct ReadLimit: Sendable {
   /// Where every look for lost files of this connection notes what it found. Nil as `damage` is: the open that has not ended remembers no loss.
   private var losses: LossMet?
   /// On the connection that writes: what the last close that looked gave its caller, and nil where it found nothing or the loss was
-  /// forgotten since.
-  private var toldByAClose: SQLiteReasonToKeepTheLog?
+  /// forgotten since. `looksAnswered` is that of `losses` before the look: a look that failed was told of for as long as it stays so.
+  private var toldByAClose: (why: SQLiteReasonToKeepTheLog, looksAnswered: UInt64?)?
   /// Given to SQLite's open files by `tellOfDamage(to:)`, until they are closed.
   private var watch: UnsafeMutablePointer<csqlite_watch>?
   /// While `emptyWriteAheadLog(after:)` has SQLite copy and cut the log.
@@ -2092,15 +2092,22 @@ struct ReadLimit: Sendable {
   /// The look of `db.close()`, on the connection that writes: why it closes nothing, which its caller is told, and nil where nothing is
   /// against it.
   func whyACloseLeavesItOpen() -> SQLiteReasonToKeepTheLog? {
-    toldByAClose = whyItsLogIsKept(at: .close, DamageMet.nothingClosed)
-    return toldByAClose
+    let looksAnswered = losses?.looksAnswered
+    let why = whyItsLogIsKept(at: .close, DamageMet.nothingClosed)
+    toldByAClose = why.map { ($0, looksAnswered) }
+    return why
   }
 
   /// Whether the caller of the last close that looked was given `why`, and nothing is known besides. Damage stays the one that was met first,
-  /// and the answer that has it names no loss.
+  /// and the answer that has it names no loss. A look that fails is another one than the caller was told of, though its error is equal, once
+  /// the system has answered a look of any connection in between.
   private func wasToldByAClose(_ why: SQLiteReasonToKeepTheLog) -> Bool {
-    if case (.aFileIsDamaged, .aFileIsDamaged) = (why, toldByAClose) { return losses?.met == nil }
-    return why == toldByAClose
+    guard let toldByAClose else { return false }
+    switch (why, toldByAClose.why) {
+    case (.aFileIsDamaged, .aFileIsDamaged): return losses?.met == nil
+    case (.theLookFailed, _) where losses?.looksAnswered != toldByAClose.looksAnswered: return false
+    default: return why == toldByAClose.why
+    }
   }
 
   /// For `db.forgetLossMetOnAPersonsWord(_:)`, on the connection that writes. `count` is `LossMet.lossesNoted` as the call was made, before it

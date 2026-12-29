@@ -299,6 +299,43 @@ extension Closing {
       }
     }
 
+    /// The last close told that the system did not answer, and it has answered since, where `answersInBetween`. Every connection is
+    /// refused, as the system refuses them all: the look of a reader that closes is one that is answered too. In a process of its own, as
+    /// the one above.
+    @Test(arguments: [true, false])
+    func aLookThatFailsAnewIsSaidWhereOneWasAnsweredSinceTheLastClose(answersInBetween: Bool)
+      async throws
+    {
+      let ended = try await #require(
+        processExitsWith: .success, observing: [\.standardErrorContent]
+      ) { [answersInBetween = answersInBetween as Bool] in
+        try await withScratch { folder in
+          let (db, _) = try await Self.database(folder)
+          try #require(try await db.beginRefusingTheLookForLostFiles())
+          guard case .stillOpenAsTheLookFailed = await db.close() else {
+            throw TestSupportFailure("the close did not tell that the look failed")
+          }
+          if answersInBetween {
+            await db.endRefusingTheLookForLostFiles()
+            // by a reader, as any connection can be the one that is answered
+            try #require(try await db.read { tx in try tx.lostFiles() } == [])
+            try #require(try await db.beginRefusingTheLookForLostFiles())
+          }
+          try #require(db.lossMet == nil)
+          // as the end of a SQLiteDatabase closes the two, and waited for
+          await db.readers.closeAndWait()
+          await db.writer.closeAndWait()
+          try #require(try Self.openFiles(in: folder, of: "-wal") == 1, "the writer has it open")
+        }
+        FileHandle.standardError.write(Data(Self.lastWords.utf8))
+      }
+      let line = try standardError(ended.standardErrorContent, endedBy: ended.exitStatus)
+      #expect(line.hasSuffix(Self.lastWords), "ended by \(ended.exitStatus), it says: \(line)")
+      #expect(
+        line.contains("Whether a file is lost the system did not say: SQLite failed (1802)")
+          == answersInBetween, "ended by \(ended.exitStatus), it says: \(line)")
+    }
+
     /// Of a `SQLiteDatabase` that is let go after a close that told its caller all that is known. In a process of its own, as the one above.
     @Test(arguments: MetAsTheConnectionsClose.allCases)
     func aWriterThatStaysOpenForWhatTheLastCloseToldSaysNothing(
@@ -309,7 +346,12 @@ extension Closing {
       ) { [met = met as MetAsTheConnectionsClose] in
         try await withScratch { folder in
           let (db, log) = try await Self.database(folder)
-          try await met.befall(db, log: log)
+          if met == .aLookThatIsNotAnswered {
+            // of every connection, as a reader's look that is answered as it closes would be news
+            try #require(try await db.beginRefusingTheLookForLostFiles())
+          } else {
+            try await met.befall(db, log: log)
+          }
           let answer = await db.close()
           let isTold =
             switch answer {

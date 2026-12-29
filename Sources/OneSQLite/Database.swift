@@ -268,9 +268,9 @@ public final class SQLiteDatabase: Sendable {
   /// `/proc/<pid>/fd`. No call reaches that connection, so what stood in the memory of the database alone is gone. A line on the standard
   /// error of the process says so, with the files and the address of the steps, as no caller is there to be told. **It says nothing where
   /// the last close that looked gave its caller all that is known by then**, the losses, the damage, or that the system did not answer: the
-  /// program has its own words for it then, and what stays open stays so all the same. A loss that is met after that close, or a file that
-  /// is found back, is said. Each such database keeps a few files open: a test that deletes its files closes it first, or calls
-  /// `closeGivingUpLostFiles()`.
+  /// program has its own words for it then, and what stays open stays so all the same. A loss that is met after that close, a file that
+  /// is found back, or a look that the system does not answer after it has answered one since, is said. Each such database keeps a few files
+  /// open: a test that deletes its files closes it first, or calls `closeGivingUpLostFiles()`.
   ///
   /// **A file that was written over in its place, as by `cp` of a backup, no close can tell.** By what the file itself holds it cannot be
   /// told: an older copy of a database often has the same first page, with the same counters, and the same length. By its time neither:
