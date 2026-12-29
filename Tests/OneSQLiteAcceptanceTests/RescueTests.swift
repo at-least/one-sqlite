@@ -157,4 +157,30 @@ import Testing
       await db.closeGivingUpLostFiles()
     }
   }
+  /// The change is what README's steps make for a long value. It is of the first page, which the rollback takes out of the memory: so a call
+  /// that makes the change and reads nothing leaves the next one with the zeros of the file.
+  @Test(arguments: [true, false])
+  func theChangeOfTheStepsLeavesTheMemoryWithTheCallThatMadeIt(_ readsInTheSameCall: Bool)
+    async throws
+  {
+    try await withScratch { folder in
+      let (db, path) = try await Self.databaseWithTheRowInItsFile(folder)
+      _ = try await db.readToRescueRowsByTheWriter { tx in try tx.rows(Self.xs) }
+      try Self.writeZerosOver(path)
+      let given: [Int64] = try await db.readToRescueRowsByTheWriter { tx in
+        try tx.execute("PRAGMA user_version = 0")
+        return readsInTheSameCall ? try tx.values(Self.xs) : []
+      }
+      #expect(given == (readsInTheSameCall ? [7] : []))
+      let next = await #expect(throws: SQLiteError.self) {
+        try await db.readToRescueRowsByTheWriter { tx in _ = try tx.rows(Self.xs) }
+      }
+      guard case .failed(let failure) = next else {
+        Issue.record("the next call threw \(String(describing: next)), wanted a .failed")
+        return
+      }
+      #expect(failure.message == "file is not a database")
+      await db.closeGivingUpLostFiles()
+    }
+  }
 }

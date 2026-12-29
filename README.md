@@ -1770,28 +1770,35 @@ func mayOpenTheDatabase(whoseEndWritesInto folders: [String]) async -> Bool {
 ```
 
 Each write looks for lost files as its body ends, before its commit, so a program that confirms its writes to others, as
-a server does, confirms none that a loss before that look concerns, and needs no line for it. **A body asks by itself,
-with `db.damageMet` and `tx.lostFiles()`, before it does something that no rollback takes back**, as where it writes a
-file: what is found later rolls the rows back, and not the file.
+a server does, confirms none that a loss before that look concerns, and needs no line for it. **A body asks by itself, with
+`tx.lostFiles()` and then `db.lossMet` and `db.damageMet`, before it does something that no rollback takes back**, as
+where it writes a file: what is found later rolls the rows back, and not the file. `tx.lostFiles()` alone does not tell
+it: a file that another call found lost can be back at its path by then, and the write is refused all the same.
 
 ```swift
 import Foundation
 import OneSQLite
 
-struct FilesAreLost: Error { let files: [SQLiteLostFile] }
+struct FilesAreLostOrDamaged: Error {}
+
+/// Called in a body right before it does something that no rollback takes back. It throws where a file of the database is lost, was
+/// lost before, though it is back by now, or was found damaged: nothing that the body wrote is kept then.
+func throwIfAFileIsLostOrDamaged(of db: SQLiteDatabase, askedBy tx: SQLiteReadTx) throws {
+  // the look first, as `db.lossMet` has by then what it finds, beside what any other call found
+  _ = try tx.lostFiles()
+  if db.lossMet != nil || db.damageMet != nil { throw FilesAreLostOrDamaged() }
+}
 
 try await db.write { tx in
   try tx.execute("UPDATE \"stories\" SET \"name\" = \(name) WHERE \"id\" = \(id)")
-  if let damage = db.damageMet { throw damage }
-  let lost = try tx.lostFiles()
-  if !lost.isEmpty { throw FilesAreLost(files: lost) }
+  try throwIfAFileIsLostOrDamaged(of: db, askedBy: tx)
   try Data(name.utf8).write(to: page, options: .atomic)
 }
 ```
 
-The caller gets `SQLiteError.filesAreLost` for a loss, and not the error that the body threw. Nothing has to be noted:
-`db.lossMet` has the loss from then on, also where the next look no longer shows it, and `saveIfAFileIsLost` above goes
-by that at its next call.
+The caller gets `SQLiteError.filesAreLost` for a loss, or the error of the damage, and not the one that the body threw.
+Nothing has to be noted: `db.lossMet` has the loss from then on, also where the next look no longer shows it, and
+`saveIfAFileIsLost` above goes by that at its next call.
 
 The program goes on asking `db.lostFiles()` each second beside that: a file can be lost right after the look, and while
 nothing is read or written.
@@ -3184,8 +3191,11 @@ without one. Then ask it for its rows as any other.
      `SQLiteError.rolledBack` was not made, as the one before it had ended the transaction: the body ends there, and a
      new call, which sets `user_version` first as well, goes on with this key and those after it. Where that call throws
      before its first read, it is as with a `BEGIN IMMEDIATE` that is refused. Where the program has no way to do all of
-     this in one call, leave this step out and tell the owner so. Never give it the `PRAGMA` alone: that would be
-     committed.
+     this in one call, leave this step out and tell the owner so. **Never give it the `PRAGMA` in a call of its
+     own, without the reads.** With `db.readToRescueRowsByTheWriter` that change is rolled back as the call ends, and the
+     first page of the file goes out of the memory of the connection with it: the reads of a later call have no change
+     before them, and can all fail with "file is not a database". With the `db.write` of a version before 0.33.0 the
+     change would be committed.
 8. **Put the answers together, those of step 7 last.** First list each key that you asked for and that has no `INSERT` in
    any answer, as an error does not always name its key: these are missing. The last statement for a key is the one whose
    row stays: run before the others, a good answer of step 7 is replaced by the one with zeros, without a word. Take each

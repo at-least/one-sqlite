@@ -183,7 +183,7 @@ public struct SQLiteFailure: Hashable, Sendable {
 
   /// The path of the log of the database, for the words of `SQLiteError.failed` and of `cannotWriteCopy`, which hold no path of
   /// it. Nil where SQLite makes the name of no file of the path that was to be opened.
-  private let log: String?
+  let log: String?
 
   /// The steps that `message` leads to where it is the package's own words, and nil where it is SQLite's or the system's.
   private var stepsOfTheMessage: ReadmeSteps?
@@ -358,7 +358,8 @@ public enum SQLiteInsertTarget: Hashable, Sendable {
   case rowidNamesTaken
 }
 
-/// A body's own errors pass through `read` and `write` as they are.
+/// An error of a body's own passes through `read`, `write` and `writeWithoutForeignKeys` as it is, but not where a file of the database was lost or
+/// a call has met damage, or where the system does not answer the look for that: `write` says what is thrown in its place then.
 ///
 /// It is a `LocalizedError` for a program's log, and not for a screen: without that `localizedDescription` gives a number, by which
 /// nobody who reads the log can tell what happened. `errorDescription` says for whom the words are.

@@ -187,10 +187,13 @@ final class Lane: Sendable {
   /// The wait ends then too, for the calls behind it: nothing but `begin` is under way, so no write that has begun is ended by it.
   struct Frame: Sendable {
     let begin: @Sendable (Connection) throws -> Void
-    /// Run where the body returned. No limit of a read stops it: a statement that ends the transaction and is stopped halfway
+    /// Run where the body returned and no loss or damage was found by then, and nil for a call that checks nothing: what a transaction has to
+    /// hold before its commit, where that reads the file. The files are looked at once more after it, as it can take long.
+    var check: (@Sendable (Connection) throws -> Void)?
+    /// Run where the body, and the check, returned. No limit of a read stops it: a statement that ends the transaction and is stopped halfway
     /// would leave it open.
     let commit: @Sendable (Connection) throws -> Void
-    /// Run where `begin`, the body or `commit` threw, and where the caller went before its body could start.
+    /// Run where `begin`, the body, `check` or `commit` threw, and where the caller went before its body could start.
     let undo: @Sendable (Connection) -> Void
     /// Run last, whatever happened, and before a caller that is still there goes on.
     let end: @Sendable (Connection) -> Void
@@ -383,17 +386,22 @@ final class Job<T: Sendable>: Sendable {
   ) {
     guard isQueued else { return }
     if let refused = refusal?.beforeTheBody() { return refuse(refused) }
+    var endedTheWait: SQLiteError?
     do {
       // here alone: once the body runs, its caller waits for its end, and so does each wait for a lock
       try connection.waitingForLocks(
-        onlyWhile: { self.isQueued && refusal?.beforeTheBody() == nil },
+        onlyWhile: {
+          endedTheWait = refusal?.beforeTheBody()
+          return self.isQueued && endedTheWait == nil
+        },
         { try frame.begin(connection) })
       // met while it began, by a call on another connection
       if let refused = refusal?.beforeTheBody() { throw refused }
     } catch {
       frame.undo(connection)
       frame.end(connection)
-      return refuse(refusal?.inPlaceOfTheErrorOfTheBegin(error) ?? error)
+      return refuse(
+        refusal?.inPlaceOfTheErrorOfTheBegin(error, whoseWaitWasEndedBy: endedTheWait) ?? error)
     }
     var work: Work?
     let continuation: CheckedContinuation<T, any Error>? = state.withLock { state in
@@ -419,10 +427,17 @@ final class Job<T: Sendable>: Sendable {
     // before the frame goes on with the connection, which no interrupt is to meet
     state.withLock { $0 = .finished }
     let result = Result<T, any Error> {
-      if let refusal, let error = refusal.afterTheBody(on: connection, whichThrew: returned.error) {
+      if let error = refusal?.after(.statement, on: connection, whichThrew: returned.error) {
         throw error
       }
       let value = try returned.get()
+      if let check = frame.check {
+        let checked = Result<Void, any Error> { try check(connection) }
+        if let error = refusal?.after(.foreignKeyCheck, on: connection, whichThrew: checked.error) {
+          throw error
+        }
+        try checked.get()
+      }
       try frame.commit(connection)
       return value
     }

@@ -357,7 +357,7 @@ public final class SQLiteDatabase: Sendable {
     turn: SQLiteWriteTurn = .ordinary, _ body: @Sendable (SQLiteWriteTx) throws -> T
   ) async throws -> T {
     try await writer.perform(turn: turn, in: Self.writing, unless: refusalOfAWrite) { connection in
-      try Self.write(on: connection, checkingForeignKeys: false, body)
+      try Self.write(on: connection, body)
     }
   }
 
@@ -395,14 +395,15 @@ public final class SQLiteDatabase: Sendable {
 
   /// For a migration that rebuilds a table others reference: foreign keys are not enforced while `body` runs, so a
   /// DROP deletes no child row; every reference is checked before the commit. Otherwise as a `write` of the turn `.ordinary`, in what it is
-  /// refused by too: one of the other turn goes before it while it waits.
+  /// refused by too: one of the other turn goes before it while it waits. The references are checked where the look at the end of `body` found
+  /// nothing lost and no damage is known, and the call looks once more after that check, which reads every row that has a reference.
   @discardableResult
   public func writeWithoutForeignKeys<T: Sendable>(
     _ body: @Sendable (SQLiteWriteTx) throws -> T
   ) async throws -> T {
     try await writer.perform(in: Self.writingWithoutForeignKeys, unless: refusalOfAWrite) {
       connection in
-      try Self.write(on: connection, checkingForeignKeys: true, body)
+      try Self.write(on: connection, body)
     }
   }
 
@@ -411,7 +412,10 @@ public final class SQLiteDatabase: Sendable {
       try $0.stopEnforcingForeignKeys()
       try writing.begin($0)
     },
-    commit: committing, undo: writing.undo, end: { $0.enforceForeignKeys() })
+    check: {
+      let violations = try $0.foreignKeyViolations()
+      guard violations.isEmpty else { throw SQLiteError.foreignKeyViolations(violations) }
+    }, commit: committing, undo: writing.undo, end: { $0.enforceForeignKeys() })
 
   /// Rebuilds the file to the size its rows need, with SQLite's VACUUM. Returns whether the file has its new size
   /// already: not while a read under way still needs the log, and then a later write brings it. Needs free disk
@@ -728,18 +732,14 @@ public final class SQLiteDatabase: Sendable {
     try await writer.perform { connection in connection.pagesWritten }
   }
 
-  /// In the transaction that `writing` began, up to its commit.
+  /// In the transaction that `writing` began, up to its check and its commit.
   static func write<T>(
-    on connection: Connection, checkingForeignKeys: Bool, _ body: (SQLiteWriteTx) throws -> T
+    on connection: Connection, _ body: (SQLiteWriteTx) throws -> T
   ) throws -> T {
     let tx = SQLiteWriteTx(connection)
     let value = try run(body, with: tx)
     guard connection.isInTransaction else { throw SQLiteError.rolledBack(sql: nil) }
     if let sql = tx.madeTemporary { throw SQLiteError.connectionSetting(sql: sql) }
-    if checkingForeignKeys {
-      let violations = try connection.foreignKeyViolations()
-      guard violations.isEmpty else { throw SQLiteError.foreignKeyViolations(violations) }
-    }
     return value
   }
 
@@ -1139,7 +1139,9 @@ public class SQLiteReadTx: ~Sendable {
   /// else. The documentation of `db.lostFiles()` has what it tells and what it does not.
   ///
   /// **Each `write` and each `read` asks this by itself as its body ends**, and throws where a file is lost: no body has to do it for that. It is
-  /// for a body that is about to do something that no rollback takes back, as to write a file or to send a message, and asks this right before.
+  /// for a body that is about to do something that no rollback takes back, as to write a file or to send a message, and asks this right before,
+  /// and then `db.lossMet` and `db.damageMet` too: a loss that another call found, whose file is back by now, is not in this answer, and the call
+  /// throws by it all the same.
   /// It says what is so as it is asked, so a loss after it is not told. What the body itself has read or written before makes no difference to
   /// the answer.
   ///

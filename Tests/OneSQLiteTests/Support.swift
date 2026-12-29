@@ -107,7 +107,7 @@ extension SQLiteDatabase {
     -> T
   {
     try await writer.perform(in: Self.writing) { connection in
-      try Self.write(on: connection, checkingForeignKeys: false, body)
+      try Self.write(on: connection, body)
     }
   }
 }

@@ -6,7 +6,7 @@ import Testing
 
 @testable import OneSQLite
 
-/// What the refusal of `read` and `write` by lost files costs: one look for a call whose body ran, nothing for one that is refused by memory, and
+/// What the refusal of `read` and `write` by lost files costs: one look for a call whose body ran, a second one where it then checked the foreign keys, nothing for one that is refused by memory, and
 /// no statement in either. And at which moments it refuses a call that has begun.
 @Suite(.timeLimit(.minutes(testLimitInMinutes))) struct CostOfTheRefusalTests {
   /// The statements that SQLite begins to run on `db`, on any connection of it, BEGIN and COMMIT too.
@@ -60,7 +60,8 @@ import Testing
         let _: [Int64] = try tx.values(SQL(trusted: select))
       }
       #expect(whole.refused == .none)
-      #expect(whole.looks == 1)
+      #expect(
+        whole.looks == (call == .writeWithoutForeignKeys ? 2 : 1), "after its check once more")
       let ofTheCall: [String] =
         switch call {
         // the PRAGMA is the read that takes the snapshot
@@ -83,6 +84,9 @@ import Testing
       }
       #expect(losing.refused == .byALoss(call.end))
       #expect(losing.looks == 1)
+      #expect(
+        !losing.statements.contains { $0.contains("foreign_key_check") },
+        "no row is read once the loss is known")
 
       let refused = try await Self.cost(of: call, by: db, noting: ran) { _ in }
       #expect(refused.refused == .byALoss(call.begin))
@@ -149,6 +153,48 @@ import Testing
         #expect(bodies.now == 0)
         await db.closeGivingUpLostFiles()
       }
+    }
+  }
+  /// What the trace of a connection deletes as the check of the foreign keys begins.
+  private final class FileToDelete: Sendable {
+    let path: String
+    init(_ path: String) { self.path = path }
+  }
+
+  /// The check reads each row that has a reference, so it can take long: the look at the end of the body is an old one by its end.
+  @Test(arguments: [true, false])
+  func aLossWhileTheForeignKeysAreCheckedKeepsNothing(_ isAReferenceBroken: Bool) async throws {
+    try await withScratch { folder in
+      let db = try await family(folder)
+      let file = FileToDelete(try realPath(folder) + "/test.db")
+      let context = UInt(bitPattern: unsafe Unmanaged.passUnretained(file).toOpaque())
+      await db.writer.afterTheCalls { connection in
+        unsafe connection.trace(
+          events: UInt32(SQLITE_TRACE_STMT),
+          callback: { _, context, _, sql in
+            guard let context = unsafe context, let sql = unsafe sql,
+              unsafe String(cString: sql.assumingMemoryBound(to: CChar.self))
+                .contains("FROM pragma_foreign_key_check")
+            else { return 0 }
+            _ = unsafe unlink(
+              Unmanaged<FileToDelete>.fromOpaque(context).takeUnretainedValue().path)
+            return 0
+          }, context: UnsafeMutableRawPointer(bitPattern: context))
+      }
+      let refused = try await refusal {
+        try await db.writeWithoutForeignKeys { tx in
+          try tx.execute(
+            "INSERT INTO \"children\" (\"id\", \"parent\") VALUES (11, \(isAReferenceBroken ? 2 : 1))"
+          )
+        }
+      }
+      #expect(refused == .byALoss(.commit))
+      let ids: [Int64] = try await db.readToRescueRowsByTheWriter { tx in
+        try tx.values("SELECT \"id\" FROM \"children\"")
+      }
+      #expect(ids == [10])
+      await db.closeGivingUpLostFiles()
+      withExtendedLifetime(file) {}
     }
   }
 }

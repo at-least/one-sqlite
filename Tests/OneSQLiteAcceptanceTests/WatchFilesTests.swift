@@ -126,6 +126,8 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
   }
 }
 
+private struct FilesAreLostOrDamaged: Error {}
+
 /// README's "Watch the files of an open database": its program, and then its person's steps where the copy has everything.
 @Suite struct WatchFilesTests {
   actor Seen {
@@ -157,6 +159,14 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           "the write of \(told.path) with the message \(message) added failed with \(error), want it in that file, which the test reads"
         )
       }
+    }
+
+    /// Called in a body right before it does something that no rollback takes back. It throws where a file of the database is lost, was
+    /// lost before, though it is back by now, or was found damaged: nothing that the body wrote is kept then.
+    func throwIfAFileIsLostOrDamaged(of db: SQLiteDatabase, askedBy tx: SQLiteReadTx) throws {
+      // the look first, as `db.lossMet` has by then what it finds, beside what any other call found
+      _ = try tx.lostFiles()
+      if db.lossMet != nil || db.damageMet != nil { throw FilesAreLostOrDamaged() }
     }
 
     /// Called until it returns true, each time a second after the last call has returned, or at once where a call has thrown and
@@ -3067,6 +3077,63 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
     }
   #endif
 
+  private enum BeforeAFileIsWritten: String, CaseIterable, CustomTestStringConvertible {
+    case nothing = "nothing"
+    case aFileIsLost = "a file is lost"
+    case aFileWasLostAndIsBack = "a file was lost, as another call saw, and is back"
+    case damage = "another call met damage"
+    var testDescription: String { rawValue }
+  }
+
+  @Test(arguments: BeforeAFileIsWritten.allCases)
+  private func aBodyWritesItsFileOnlyWhereItsWriteCanBeKept(_ met: BeforeAFileIsWritten)
+    async throws
+  {
+    try await withScratch { folder in
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder)
+        try await insertIntoT(1, in: db)
+        if met == .damage { try await letSQLiteFindDamage(extendedCode: 11, in: db) }
+        let path = try realPath(folder) + "/test.db"
+        let page = folder.appending(path: "page.html")
+        let latch = holds.latch()
+        let write = holds.task {
+          try await db.write { tx in
+            if met != .damage { try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)") }
+            try latch.hold()
+            try Program().throwIfAFileIsLostOrDamaged(of: db, askedBy: tx)
+            try Data("2".utf8).write(to: page, options: .atomic)
+          }
+        }
+        try await latch.waitEntered()
+        switch met {
+        case .nothing: break
+        case .aFileIsLost: try FileManager.default.removeItem(atPath: path)
+        case .aFileWasLostAndIsBack:
+          try FileManager.default.moveItem(atPath: path, toPath: path + ".away")
+          try #require(try await db.lostFiles().count == 1)
+          try FileManager.default.moveItem(atPath: path + ".away", toPath: path)
+        case .damage:
+          let reading = try await refusal {
+            try await db.read { tx in _ = try tx.rows("SELECT \"x\" FROM \"t\"") }
+          }
+          try #require(reading == .byDamage(.statement, code: 11))
+        }
+        latch.release()
+        let refused = try await refusal { try await write.value }
+        let wanted: RefusalOfACall =
+          switch met {
+          case .nothing: .none
+          case .aFileIsLost, .aFileWasLostAndIsBack: .byALoss(.commit)
+          case .damage: .byDamage(.commit, code: 11)
+          }
+        #expect(refused == wanted)
+        #expect(FileManager.default.fileExists(atPath: page.path) == (met == .nothing))
+        await db.closeGivingUpLostFiles()
+      }
+    }
+  }
+
   private static func notKnown(_ begun: Int) -> String {
     "-- not all readers are known to be asked: \(begun) of 4 began a read, "
   }
@@ -3078,7 +3145,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
     "/// What a check says of the whole file", "/// The way of a program from a SIGTERM",
     "/// The `within` of `end`", "/// The way out where `db.close()` met",
     "/// Copies each file that was deleted",
-    "/// The one way out of a program",
+    "/// The one way out of a program", "/// Called in a body right before",
   ])
   func theProgramOfREADMEIsTheOneTestedHere(_ firstWords: String) throws {
     let readme = try String(contentsOf: packageRoot.appending(path: "README.md"), encoding: .utf8)

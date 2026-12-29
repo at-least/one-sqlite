@@ -447,6 +447,119 @@ import Testing
     }
   }
 
+  /// The check of the keys reads the file, and one that was emptied has none of its pages: what it would say is no answer to the loss.
+  @Test func aLossInTheBodyOfAWriteWithoutForeignKeysIsToldBeforeTheKeysAreChecked() async throws {
+    try await withScratch { folder in
+      let (made, path) = try await Self.database(folder)
+      try await made.write { tx in
+        try tx.execute("CREATE TABLE \"p\" (\"id\" INTEGER PRIMARY KEY) STRICT")
+        try tx.execute(
+          "CREATE TABLE \"c\" (\"p\" INTEGER NOT NULL REFERENCES \"p\" (\"id\")) STRICT")
+        try tx.execute("INSERT INTO \"p\" (\"id\") VALUES (1)")
+        try tx.execute("INSERT INTO \"c\" (\"p\") VALUES (1)")
+      }
+      try await made.closeWithEveryFileThere()
+      let db = try SQLiteDatabase(path: path, file: .mustExist)
+      let refused = try await refusal {
+        try await db.writeWithoutForeignKeys { tx in
+          try Self.write2(tx)
+          try #require(unsafe truncate(path, 0) == 0)
+        }
+      }
+      #expect(refused == .byALoss(.commit))
+      #expect(db.damageMet == nil)
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  /// The check would read each row of the tables with keys, and so take the place of those that the memory of the connection alone has.
+  @Test func aWriteWithoutForeignKeysThatIsRefusedByALossLeavesTheRowsOfItsConnectionsMemory()
+    async throws
+  {
+    try await withScratch { folder in
+      try await withHolds { holds in
+        let (made, path) = try await Self.database(folder)
+        try await made.write { tx in
+          try tx.execute(
+            "CREATE TABLE \"p\" (\"id\" INTEGER PRIMARY KEY, \"body\" BLOB NOT NULL) STRICT")
+          try tx.execute(
+            "CREATE TABLE \"c\" (\"p\" INTEGER NOT NULL REFERENCES \"p\" (\"id\"), \"body\" BLOB NOT NULL) STRICT"
+          )
+          // more pages than the memory of a connection holds
+          for id in 1...400 {
+            try tx.execute("INSERT INTO \"p\" (\"id\", \"body\") VALUES (\(id), randomblob(4000))")
+            try tx.execute("INSERT INTO \"c\" (\"p\", \"body\") VALUES (\(id), randomblob(4000))")
+          }
+        }
+        try await made.closeWithEveryFileThere()
+        let older = folder.appending(path: "older.db").path
+        try FileManager.default.copyItem(atPath: path, toPath: older)
+        let other = try SQLiteDatabase(path: older, file: .mustExist)
+        try await other.write { tx in try tx.execute("UPDATE \"t\" SET \"x\" = 9") }
+        try await other.closeWithEveryFileThere()
+
+        let db = try SQLiteDatabase(path: path, file: .mustExist)
+        try #require(try await db.readToRescueRowsByTheWriter(Self.rows) == [1])
+        let latch = holds.latch()
+        let held = holds.task { try await db.writeWithoutForeignKeys { _ in try latch.hold() } }
+        try await latch.waitEntered()
+        try FileManager.default.removeItem(atPath: path + "-wal")
+        try #require(try await db.lostFiles().count == 1)
+        // in its place, so that a page which is read anew is the other file's
+        _ = try await shell("cp older.db test.db", in: folder)
+        latch.release()
+        #expect(try await refusal { try await held.value } == .byALoss(.commit))
+        #expect(try await db.readToRescueRowsByTheWriter(Self.rows) == [1], "from the memory")
+        await db.closeGivingUpLostFiles()
+      }
+    }
+  }
+
+  private enum NotOfAStatementHere: String, CaseIterable, CustomTestStringConvertible {
+    case aStatementOfAnotherDatabase = "a statement of another database"
+    case aCloseOfThisOne = "a close of this one"
+    case theCommitOfAnotherCall = "the commit of another call"
+    var testDescription: String { rawValue }
+
+    func error(ofTheDatabaseAt path: String) throws -> SQLiteError {
+      switch self {
+      case .aStatementOfAnotherDatabase:
+        try errorOfACall(
+          .statement("SELECT 1"), extendedCode: 522, onDatabaseAt: path + ".another")
+      case .aCloseOfThisOne: try errorOfACall(.close, extendedCode: 522, onDatabaseAt: path)
+      case .theCommitOfAnotherCall:
+        try errorOfACall(.commit, extendedCode: 522, onDatabaseAt: path)
+      }
+    }
+  }
+
+  /// Such an error names no statement that met the damage in this body.
+  @Test(arguments: NotOfAStatementHere.allCases)
+  private func damageThatIsKnownIsToldInPlaceOfADamageErrorOf(_ thrown: NotOfAStatementHere)
+    async throws
+  {
+    try await withScratch { folder in
+      try await withHolds { holds in
+        let (db, path) = try await Self.database(folder)
+        try await letSQLiteFindDamage(extendedCode: 11, in: db)
+        let error = try thrown.error(ofTheDatabaseAt: path)
+        let latch = holds.latch()
+        let held = holds.task {
+          try await db.write { _ in
+            try latch.hold()
+            throw error
+          }
+        }
+        try await latch.waitEntered()
+        let met = try await refusal { try await db.read { tx in _ = try Self.rows(tx) } }
+        try #require(met == .byDamage(.statement, code: 11))
+        latch.release()
+        #expect(try await refusal { try await held.value } == .byDamage(.commit, code: 11))
+        await db.closeGivingUpLostFiles()
+      }
+    }
+  }
+
   // A look that the system does not answer
 
   @Test(arguments: OrdinaryCall.allCases)

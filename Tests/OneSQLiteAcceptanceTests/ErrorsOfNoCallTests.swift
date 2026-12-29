@@ -39,6 +39,33 @@ import Testing
     }
   }
 
+  /// Of a call that was not begun, and of one whose body ran, as another call had met the damage.
+  @Test(arguments: [Int32(11), 522])
+  func aCallThatIsRefusedByDamageWhichIsKnownThrowsTheErrorMadeForIt(_ code: Int32) async throws {
+    for (call, begin, end) in [
+      (OrdinaryCall.read, SQLiteFailingCall.beginRead, SQLiteFailingCall.endRead),
+      (.write, .beginWrite, .commit),
+    ] {
+      try await withScratch { folder in
+        let path = try realPath(folder) + "/test.db"
+        let db = try await freshDatabase(folder)
+        try await letSQLiteFindDamage(extendedCode: code, in: db)
+        let (ending, beginning) = (
+          await #expect(throws: SQLiteError.self) {
+            try await call(db) { tx in _ = try? tx.rows("SELECT \"x\" FROM \"t\"") }
+          },
+          await #expect(throws: SQLiteError.self) { try await call(db) { _ in } }
+        )
+        for (thrown, step) in [(ending, end), (beginning, begin)] {
+          let made = try errorOfACall(step, extendedCode: code, onDatabaseAt: path)
+          #expect(thrown == made)
+          #expect(thrown?.description == made.description)
+        }
+        await db.closeGivingUpLostFiles()
+      }
+    }
+  }
+
   /// The refusals of `writeCopy(to:)` whose words are the package's own; that of a folder that cannot be synced is in CopyUnderWayTests.
   @Test func aCopyThatIsRefusedThrowsTheErrorMadeForIt() async throws {
     try await withScratch { folder in
