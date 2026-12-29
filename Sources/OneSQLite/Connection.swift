@@ -1189,6 +1189,9 @@ struct ReadLimit: Sendable {
   /// by it wherever the files are, and no loss of that file is noted.
   var isTheLookForLostFilesRefused = false
 
+  /// Of a test alone: how many looks more are answered before `isTheLookForLostFilesRefused` turns true by itself. Nil where it does not.
+  var looksBeforeTheRefusal: Int?
+
   func lostFiles() throws(SQLiteError) -> [SQLiteLostFile] {
     let made = lookForLostFiles()
     if let refusal = made.refusal { throw refusal }
@@ -1205,6 +1208,10 @@ struct ReadLimit: Sendable {
   /// Asks the system alone, and takes no lock. One question for each path: `FileIdentity.Look` says why. Each path is asked, also after one that
   /// was not answered.
   private func filesThatAreLostNow() -> LookMade {
+    if let left = looksBeforeTheRefusal {
+      isTheLookForLostFilesRefused = left == 0
+      looksBeforeTheRefusal = left == 0 ? nil : left - 1
+    }
     var lost: [SQLiteLostFile] = []
     var notAnswered: [(kind: SQLiteLostFile.Kind, words: String)] = []
     func ask(
@@ -2053,6 +2060,12 @@ struct ReadLimit: Sendable {
   /// Returns what it found, by which the log was left.
   @discardableResult func close() -> SQLiteReasonToKeepTheLog? {
     let why = whyItsLogIsKept(at: .close, DamageMet.nothingCopiedOrDeleted)
+    close(keepingItsLogFor: why)
+    return why
+  }
+
+  /// By the look that its caller has made right before, and no other.
+  private func close(keepingItsLogFor why: SQLiteReasonToKeepTheLog?) {
     if why != nil { setCopiesLogOnClose(false) }
     for entry in kept.values { unsafe entry.parsed.statement.finalize() }
     kept = [:]
@@ -2061,7 +2074,6 @@ struct ReadLimit: Sendable {
     unsafe sqlite3_close_v2(handle)
     unsafe watch?.deallocate()
     unsafe watch = nil
-    return why
   }
 
   /// Nil where nothing is against it. Damage comes before a lost file, as a program that meets both writes no copy at first, and the files are
@@ -2192,11 +2204,16 @@ struct ReadLimit: Sendable {
   /// where a file is lost, or was once, or where the system did not say whether one is, with nothing left that could close it: the system keeps a
   /// file that was deleted for as long as a process has it open, and this one can be the last that has it.
   ///
+  /// One look decides for the connection that writes whether it closes and whether its log is copied: what a second one found would keep the
+  /// log from being copied and close the connection all the same, and a log that was deleted would be gone by that.
+  ///
   /// The standard error is told where nobody else is: not where the caller of a close is given this end, nor where one was given all that is
   /// known now, as the program has its own words for it then.
   func closeOrStayOpenWithLostFiles(isToldToACaller: Bool) -> EndOfAConnection {
-    guard isWriter, let why = whyItsLogIsKept(at: .close, DamageMet.nothingCopiedOrDeleted) else {
-      return .closed(givenUp: close())
+    guard isWriter else { return .closed(givenUp: close()) }
+    guard let why = whyItsLogIsKept(at: .close, DamageMet.nothingCopiedOrDeleted) else {
+      close(keepingItsLogFor: nil)
+      return .closed(givenUp: nil)
     }
     if !isToldToACaller, !wasToldByAClose(why) {
       Self.tellOnStandardError(

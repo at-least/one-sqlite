@@ -286,6 +286,19 @@ extension Closing {
       #expect(!line.contains("OneSQLite"), "ended by \(ended.exitStatus), it says: \(line)")
     }
 
+    /// The system answers the look of the close and that of the connection that writes as it closes, and no later one. One look alone
+    /// decides that a connection closes and that its log is copied, so what was closed has kept nothing.
+    @Test func aCloseThatSaysClosedHasCopiedTheLog() async throws {
+      try await withScratch { folder in
+        let (db, log) = try await Self.database(folder)
+        _ = await db.writer.afterTheCalls { $0.looksBeforeTheRefusal = 2 }
+        #expect(await db.close() == .closed)
+        #expect(await db.closeGivingUpLostFiles() == nil, "why the log was kept")
+        #expect(!FileManager.default.fileExists(atPath: log))
+        #expect(try Self.openFiles(in: folder) == 0, "no connection stays open")
+      }
+    }
+
     /// Of a `SQLiteDatabase` that is let go after a close that told its caller all that is known. In a process of its own, as the one above.
     @Test(arguments: MetAsTheConnectionsClose.allCases)
     func aWriterThatStaysOpenForWhatTheLastCloseToldSaysNothing(
