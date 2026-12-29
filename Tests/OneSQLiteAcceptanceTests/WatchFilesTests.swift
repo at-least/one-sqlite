@@ -375,13 +375,14 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       // only now, as that task can be in its own call of stopWork()
       await watching.value
 
-      // Before the path is opened anew: a file can have been lost since the last look, and what is at the path is then another file, or
-      // beside another log. What the look finds is in `db.lossMet`. Where it throws nothing is asked of the file, and `end` looks again
-      // and tells the person.
-      var isSound = false
-      if (try? await db.lostFiles()) != nil {
-        isSound = await check.line == nil && db.damageMet == nil && db.lossMet == nil
-      }
+      // Whatever the program itself takes its time for comes before the look, as a file can be lost meanwhile
+      let keys = await highestKeys()
+      let noCheckFoundDamage = await check.line == nil
+      // What a look finds is in `db.lossMet`. Where it throws nothing is known, and `end` looks again and tells the person
+      func noFileIsLost() async -> Bool { (try? await db.lostFiles()) != nil && db.lossMet == nil }
+      // The path is opened anew right after it, with nothing in between: where another file was moved there, that open would share no
+      // lock with `db`, and its close would copy the log of `db` into the other file and delete it
+      var isSound = await noFileIsLost() && noCheckFoundDamage && db.damageMet == nil
 
       var toTell: [String] = []
       if isSound {
@@ -389,11 +390,18 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
         // check finds pages that do not fit. An older copy with the same keys shows neither. Both are asked by a second database at the
         // same path, whose memory is empty: a reader of `db` can have in its own memory the newer pages, and would answer from there
         // that all is well. So `db` is asked nothing here, and keeps what it has.
-        let keys = await highestKeys()
         var second: SQLiteDatabase?
-        do {
-          // It writes nothing. An older copy that is not in WAL, as `writeCopy(to:)` makes it, is refused as locked, by `db` itself
+        questions: do {
+          // It writes nothing into the file that `db` has open. An older copy that is not in WAL, as `writeCopy(to:)` makes it, is
+          // refused as locked, by `db` itself
           let asked = try SQLiteDatabase(path: path, file: .mustExist, busyTimeout: db.busyTimeout)
+          // Another file can have come to the path between the look and the open. Then `asked` is asked nothing, and is neither closed
+          // nor let go before the process ends, as its close is what deletes the log: this keeps it for good
+          guard await noFileIsLost() else {
+            _ = unsafe Unmanaged.passRetained(asked)
+            isSound = false
+            break questions
+          }
           second = asked
           let (lower, answer) = try await asked.read { tx in
             var lower: [String] = []
@@ -1547,8 +1555,8 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       case theCheckFails =
         "the question for a highest key fails, as its table is not there, and so the check is not asked"
       case lostBeforeTheClose =
-        "the file is moved away after the look, and is back after the open for the questions was refused"
-      case logLostBeforeTheClose = "the log is deleted after the look, and the close finds it lost"
+        "the file is moved away as the program gathers its keys, and is back as it gathers its rows"
+      case logLostBeforeTheClose = "the log is deleted as the program gathers its keys"
       case theLookThrows = "the look for lost files throws"
       var testDescription: String { rawValue }
 
@@ -1812,9 +1820,6 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
               await program.stopTheWorkAndEnd(
                 db, at: path, remembering: DamageThatACheckFound(), watching: Task {},
                 highestKeys: {
-                  if met == .theLookThrows {
-                    Issue.record("the two questions were asked, though the look threw")
-                  }
                   if met == .logLostBeforeTheClose {
                     do { try FileManager.default.removeItem(atPath: path + "-wal") } catch {
                       Issue.record("the loss of the log before the close failed with \(error)")
@@ -1826,7 +1831,9 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
                     } catch { Issue.record("the loss before the close failed with \(error)") }
                   }
                   let highest =
-                    met.isHidden ? 301 : [.aLowerKey: 1001, .writtenOver: 1430][met] ?? 1000
+                    met.isHidden
+                    ? 301
+                    : [.aLowerKey: 1001, .theLookThrows: 1001, .writtenOver: 1430][met] ?? 1000
                   let table = met == .theCheckFails ? "gone" : "long"
                   return [("SELECT max(\"id\") FROM \"\(table)\"", highest)]
                 },
@@ -1884,7 +1891,12 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           #expect(told.contains { $0.contains("nothing is at") }, "it told: \(told)")
         }
         if met == .logLostBeforeTheClose {
-          #expect(told.contains { $0.contains("another file is at") }, "it told: \(told)")
+          #expect(told.contains { $0.contains("test.db-wal") }, "it told: \(told)")
+        }
+        if met == .theLookThrows {
+          #expect(
+            !told.contains { $0.contains("and gave 1001 before") },
+            "the questions were asked, though the look threw: \(told)")
         }
         if met == .theCheckFails {
           #expect(
@@ -1895,6 +1907,130 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
             Self.contents(at: path) == Self.contents(at: folder.appending(path: "then").path),
             "a close would have copied the log into the file")
         }
+      }
+    }
+
+    /// By README's `stopTheWorkAndEnd`. The other database is moved to the path while the program gathers its keys, and the log and the
+    /// `-shm` file stay where they are. An open of that path shares no list of locks with the database: its close would copy the
+    /// log into the other file and delete it.
+    @Test(arguments: [true, false])
+    func
+      aProgramWhoseFileWasReplacedAsItStoppedGivesItsRowsAndLeavesTheOtherFileAndTheLogAsTheyWere(
+        theOtherIsInWAL: Bool
+      ) async throws
+    {
+      try await withScratch { folder in
+        let path = folder.appending(path: "test.db").path
+        for name in ["saved", "then"] {
+          try FileManager.default.createDirectory(
+            at: folder.appending(path: name), withIntermediateDirectories: false)
+        }
+        let mode = theOtherIsInWAL ? "wal" : "delete"
+        let made = try await shell(
+          """
+          sqlite3 other.db 'PRAGMA journal_mode = \(mode)' \
+            'CREATE TABLE "t" ("x" INTEGER) STRICT' 'INSERT INTO "t" VALUES (100)'
+          cp other.db then/test.db
+          """, in: folder)
+        try #require(made == mode + "\n")
+        await #expect(processExitsWith: .exitCode(75)) { [folder = folder as URL] in
+          let path = folder.appending(path: "test.db").path
+          let db = try await freshDatabase(folder)
+          try await db.emptyWriteAheadLog()
+          try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (7)") }
+          await Program(told: folder.appending(path: "told")).stopTheWorkAndEnd(
+            db, at: path, remembering: DamageThatACheckFound(), watching: Task {},
+            highestKeys: {
+              do {
+                for end in ["-wal", "-shm"] {
+                  try FileManager.default.copyItem(
+                    atPath: path + end, toPath: folder.appending(path: "then/test.db" + end).path)
+                }
+                try FileManager.default.moveItem(atPath: path, toPath: path + ".moved")
+                try FileManager.default.moveItem(
+                  atPath: folder.appending(path: "other.db").path, toPath: path)
+              } catch { Issue.record("the other file could not be put at the path: \(error)") }
+              return [("SELECT max(\"x\") FROM \"t\"", 7)]
+            },
+            rows: { _ in ([Self.rowOfT(7)], "The keys: t 7") },
+            before: .now + .seconds(patienceInSeconds), copyLasts: .zero,
+            into: [folder.appending(path: "saved").path])
+        }
+        let saved = folder.appending(path: "saved")
+        let given = try FileManager.default.contentsOfDirectory(atPath: saved.path)
+          .filter { $0.hasSuffix("-writer.sql") }
+          .map { try String(contentsOf: saved.appending(path: $0), encoding: .utf8) }
+        #expect(
+          given.map { $0.contains("\nINSERT INTO \"t\" (\"x\") VALUES (7);\n") } == [true],
+          "the program gave: \(given)")
+        let then = Self.contents(at: folder.appending(path: "then/test.db").path)
+        let now = Self.contents(at: path)
+        #expect(now[0] == then[0], "a close would have copied the log into the other file")
+        #expect(now[1] == then[1], "a close would have deleted the log")
+        // the two copies of the header of its index, which each write changes, and each open that finds nobody at the file
+        let headers = try [path, folder.appending(path: "then/test.db").path].map {
+          try Data(contentsOf: URL(filePath: $0 + "-shm")).prefix(96)
+        }
+        #expect(headers[0] == headers[1], "an open would have made the -shm file anew")
+        let told = try String(contentsOf: folder.appending(path: "told"), encoding: .utf8)
+        #expect(told.contains("another file is at"), "it told: \(told)")
+        #expect(!told.contains("could not be opened and checked before the close"), "\(told)")
+      }
+    }
+
+    /// By README's `stopTheWorkAndEnd`, whose first look finds every file, and whose second one, right after the open for the
+    /// questions, finds the log lost. To have a moment between the two, the path that it is given is that of another database, which a
+    /// program holds locked until the log is deleted: so the open waits. A log is left beside a database that was not closed.
+    @Test func aLossAsThePathIsOpenedForTheQuestionsLeavesThemUnaskedAndTheSecondDatabaseOpen()
+      async throws
+    {
+      try await withScratch { folder in
+        try FileManager.default.createDirectory(
+          at: folder.appending(path: "saved"), withIntermediateDirectories: false)
+        await #expect(processExitsWith: .exitCode(75)) { [folder = folder as URL] in
+          let held = folder.appending(path: "held.db").path
+          let holder = try Child(
+            "/usr/bin/env",
+            arguments: [
+              "sqlite3", held, "PRAGMA locking_mode = EXCLUSIVE", "PRAGMA journal_mode = WAL",
+              "CREATE TABLE \"h\" (\"x\" INTEGER) STRICT",
+              ".shell echo it holds the file; kill -STOP $PPID",
+            ])
+          // what sqlite3 prints of the two pragmas can come before it, or never, as sqlite3 is killed
+          while let line = try await holder.nextLine(), line != "it holds the file" {}
+          let db = try await freshDatabase(folder)
+          try await db.emptyWriteAheadLog()
+          try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (7)") }
+          Task {
+            do {
+              try await until(
+                { try openPaths().contains { $0.hasSuffix("/held.db") } },
+                awaiting: "the open for the questions")
+              try FileManager.default.removeItem(at: folder.appending(path: "test.db-wal"))
+            } catch { Issue.record("the log could not be deleted during the open: \(error)") }
+            do { _ = try holder.kill() } catch { Issue.record(error) }
+          }
+          await Program(told: folder.appending(path: "told")).stopTheWorkAndEnd(
+            db, at: held, remembering: DamageThatACheckFound(), watching: Task {},
+            highestKeys: { [("SELECT max(\"x\") FROM \"h\"", 1001)] },
+            rows: { _ in ([Self.rowOfT(7)], "The keys: t 7") },
+            before: .now + .seconds(patienceInSeconds), copyLasts: .zero,
+            into: [folder.appending(path: "saved").path])
+        }
+        let told = try String(contentsOf: folder.appending(path: "told"), encoding: .utf8)
+        #expect(told.contains("test.db-wal"), "it told: \(told)")
+        #expect(!told.contains("and gave 1001 before"), "a question was asked: \(told)")
+        #expect(!told.contains("could not be opened and checked before the close"), "\(told)")
+        #expect(
+          Self.contents(at: folder.appending(path: "held.db").path)[1]?.isEmpty == false,
+          "the close of the second database would have deleted its log")
+        let saved = folder.appending(path: "saved")
+        let given = try FileManager.default.contentsOfDirectory(atPath: saved.path)
+          .filter { $0.hasSuffix("-writer.sql") }
+          .map { try String(contentsOf: saved.appending(path: $0), encoding: .utf8) }
+        #expect(
+          given.map { $0.contains("\nINSERT INTO \"t\" (\"x\") VALUES (7);\n") } == [true],
+          "the program gave: \(given)")
       }
     }
 

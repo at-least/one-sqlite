@@ -1081,13 +1081,14 @@ func stopTheWorkAndEnd(
   // only now, as that task can be in its own call of stopWork()
   await watching.value
 
-  // Before the path is opened anew: a file can have been lost since the last look, and what is at the path is then another file, or
-  // beside another log. What the look finds is in `db.lossMet`. Where it throws nothing is asked of the file, and `end` looks again
-  // and tells the person.
-  var isSound = false
-  if (try? await db.lostFiles()) != nil {
-    isSound = await check.line == nil && db.damageMet == nil && db.lossMet == nil
-  }
+  // Whatever the program itself takes its time for comes before the look, as a file can be lost meanwhile
+  let keys = await highestKeys()
+  let noCheckFoundDamage = await check.line == nil
+  // What a look finds is in `db.lossMet`. Where it throws nothing is known, and `end` looks again and tells the person
+  func noFileIsLost() async -> Bool { (try? await db.lostFiles()) != nil && db.lossMet == nil }
+  // The path is opened anew right after it, with nothing in between: where another file was moved there, that open would share no
+  // lock with `db`, and its close would copy the log of `db` into the other file and delete it
+  var isSound = await noFileIsLost() && noCheckFoundDamage && db.damageMet == nil
 
   var toTell: [String] = []
   if isSound {
@@ -1095,11 +1096,18 @@ func stopTheWorkAndEnd(
     // check finds pages that do not fit. An older copy with the same keys shows neither. Both are asked by a second database at the
     // same path, whose memory is empty: a reader of `db` can have in its own memory the newer pages, and would answer from there
     // that all is well. So `db` is asked nothing here, and keeps what it has.
-    let keys = await highestKeys()
     var second: SQLiteDatabase?
-    do {
-      // It writes nothing. An older copy that is not in WAL, as `writeCopy(to:)` makes it, is refused as locked, by `db` itself
+    questions: do {
+      // It writes nothing into the file that `db` has open. An older copy that is not in WAL, as `writeCopy(to:)` makes it, is
+      // refused as locked, by `db` itself
       let asked = try SQLiteDatabase(path: path, file: .mustExist, busyTimeout: db.busyTimeout)
+      // Another file can have come to the path between the look and the open. Then `asked` is asked nothing, and is neither closed
+      // nor let go before the process ends, as its close is what deletes the log: this keeps it for good
+      guard await noFileIsLost() else {
+        _ = unsafe Unmanaged.passRetained(asked)
+        isSound = false
+        break questions
+      }
       second = asked
       let (lower, answer) = try await asked.read { tx in
         var lower: [String] = []
@@ -1256,10 +1264,17 @@ func timeForTheReads(
 - **`.closed` does not show that no file was written over by `cp`**, for which the function asks before it: where no read or
   write has failed by that, the close writes the log into that file, and rows that the memory alone had are gone. A read can
   give the older rows of that file with no error, or the newer ones out of the memory of its reader, also as the answer of a
-  check. So the function opens the path a second time for its questions. That open, the questions and the close after them write
-  nothing into the file, the log or the `-shm` file, and take no lock away from the first: SQLite keeps one list of locks for a
-  file and a process, and no program can end the log while the first has it open. Do not read the file by anything else in this
-  process, as by `FileHandle` or `Data(contentsOf:)`: the system takes every lock on a file from a process that closes it once.
+  check. So the function opens the path a second time for its questions. While the file at the path is the one that `db` has
+  open, that open, the questions and the close after them write nothing into the file, the log or the `-shm` file, and take no
+  lock away from the first: SQLite keeps one list of locks for a file and a process, and no program can end the log while the
+  first has it open. Do not read the file by anything else in this process, as by `FileHandle` or `Data(contentsOf:)`: the
+  system takes every lock on a file from a process that closes it once.
+- **Where another file was moved to the path, a second open shares no lock with the first**, and its close copies the log of
+  `db` over the rows of that other file and deletes it. So the function looks for lost files right before that open, after all
+  that it waits for, and opens nothing where one is lost. It looks again right after it: where one is lost by then, it asks
+  nothing, and keeps the second database open until the process ends, which closes nothing of it. What stays is a file that is
+  put there between the first of the two looks and the open: the open can make the `-shm` file anew then, and the log is kept
+  and `end` gives the rows all the same.
 - Where the message after the close names a full-text index, the program writes that one anew at its next start: it learns of
   it there by a person, or by the same check. Step 5 of "A file that was replaced during the open" below says how, and what
   is done about a row that breaks a rule of its table.
