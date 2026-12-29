@@ -50,11 +50,6 @@
           "fix": "a test that asks by itself whether it runs as root leaves out what only a refusal shows with no word of it, and passes: write if permissionsBind(orSayNotHeld: \"<what is then not held>\") { … }, or guard … else { return }, of TestSupport; for the name and number of the user who runs the tests write ownUser()"
         },
         {
-          "check": "exit-words",
-          "refuse-lines": { "pattern": "decoding: .*standardErrorContent", "among": ["Tests"], "endings": [".swift"] },
-          "fix": "an exit test whose program's standard error did not come would fail as if the program had said other words, with neither its status nor the reason: write let said = try standardError(ended.standardErrorContent, endedBy: ended.exitStatus), of TestSupport"
-        },
-        {
           "check": "links",
           "refuse-lines": {
             "pattern": "one-sqlite#[a-z0-9_-]+",
@@ -77,6 +72,11 @@
         {
           "check": "places",
           "swift-test": { "package": ".", "targets": ["RepositoryTests"], "suites": ["PlaceTests"] },
+          "stops-after": 300
+        },
+        {
+          "check": "exit-words",
+          "swift-test": { "package": ".", "targets": ["RepositoryTests"], "suites": ["ExitTestWordsTests"] },
           "stops-after": 300
         },
         {
