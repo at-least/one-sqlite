@@ -186,9 +186,17 @@ private func log(ofDatabaseAt path: String, for name: String) throws(SQLiteTesti
 }
 
 /// For a test of what a program does where it cannot learn whether a file is lost: in `body`, each `db.lostFiles()` and `tx.lostFiles()` on `db`
-/// throws the `SQLiteError.failed` that it throws where the system does not say how large the database's file is, with the extended code
-/// 1802. So `db.emptyWriteAheadLog()` throws it too, and `db.close()` returns `SQLiteClose.stillOpenAsTheLookFailed`. Reads and writes go on,
-/// and the log only grows meanwhile: SQLite copies nothing of it into the file, and no write begins it anew. After the body they look again.
+/// throws the `SQLiteError.failed` that it throws where the system does not say what is at the path of a file or how long the database's own is,
+/// with the extended code 1802. Here it is the database's own file of which nothing is known. The system is asked of the other two, and a loss of
+/// one of them is found and noted in `db.lossMet` as ever, though the look throws.
+///
+/// Where no look has found a file lost, and no call has met a damaged one, `db.emptyWriteAheadLog()` throws that error too, and `db.close()`
+/// returns `SQLiteClose.stillOpenAsTheLookFailed`. Where a look has, before the body or in it, `db.lossMet` is what counts: the one throws
+/// `SQLiteError.filesAreLost`, the other returns `SQLiteClose.stillOpen`, and among the looks of `db.lossMet` is one with the database's own file
+/// in `notAnswered`.
+///
+/// Reads and writes go on, and the log only grows meanwhile: SQLite copies nothing of it into the file, and no write begins it anew. After the
+/// body they look again.
 ///
 /// It has each connection of `db` by itself before the body and after it, so it waits for the calls of `db` under way: a test that holds a read
 /// or a write open meanwhile waits here for good. Throws what `body` does, and `SQLiteTestingError` before the body runs where another call of this

@@ -274,12 +274,13 @@ public func until(
 }
 
 extension SQLiteDatabase {
-  /// `close()` in a test that has lost no file of the database, or has each back. One that has uses `closeGivingUpLostFiles()`.
+  /// `close()` in a test in which no look has found a file of the database lost, or that has each back and has had the loss forgotten by
+  /// `forgetLossMetOnAPersonsWord(_:)`. Any other uses `closeGivingUpLostFiles()`.
   public func closeWithEveryFileThere(file: String = #fileID, line: Int = #line) async throws {
     let met = await close()
     guard met == .closed else {
       throw TestSupportFailure(
-        "db.closeWithEveryFileThere() at \(file):\(line) met \(met), wanted .closed: where the test has lost a file of the database, call db.closeGivingUpLostFiles() there; else look for what took the file"
+        "db.closeWithEveryFileThere() at \(file):\(line) met \(met), wanted .closed: where the test has lost a file of the database, call db.closeGivingUpLostFiles() there, or put the file back and call db.forgetLossMetOnAPersonsWord(_:) with db.lossMet first; else look for what took the file"
       )
     }
   }
