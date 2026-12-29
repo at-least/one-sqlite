@@ -34,6 +34,7 @@ actor LossesShown {
 
   /// Called only as a person gives the number of a loss and says that nothing was lost, and never by the program itself. Once it
   /// has returned true the program calls `saveIfAFileIsLost` again each second, and works again once that has returned false.
+  /// Where it returns false the work does not begin, and the person was told why.
   func forgetOnAPersonsWord(_ number: Int, in db: SQLiteDatabase) async -> Bool {
     guard let judged = shown[number] else {
       await tellAPerson(
@@ -41,15 +42,24 @@ actor LossesShown {
       )
       return false
     }
+    let last = count
     do {
       switch try await db.forgetLossMetOnAPersonsWord(judged) {
       case .forgotten:
-        shown = [:]
-        await tellAPerson("Loss \(number) is forgotten on your word, and the work begins again.")
-        return true
-      case .notForgotten(let lost):
+        // a loss that was found since can have been shown while this waited: that one stays
+        shown = shown.filter { $0.key > last }
+        if db.lossMet == nil {
+          await tellAPerson("Loss \(number) is forgotten on your word, and the work begins again.")
+          return true
+        }
+        await tellOfMore(in: db)
         await tellAPerson(
-          "Nothing was forgotten, and the work does not begin: files are lost now, \(lost). Take the steps again from the first."
+          "Loss \(number) is forgotten on your word, but the work does not begin: a file was lost since. Take the steps again from the first, for loss \(count)."
+        )
+      case .notForgotten:
+        await tellOfMore(in: db)
+        await tellAPerson(
+          "Nothing was forgotten, and the work does not begin: a file is lost now. Take the steps again from the first, for loss \(count)."
         )
       case .lossFoundMeanwhile:
         await tellOfMore(in: db)
@@ -63,6 +73,56 @@ actor LossesShown {
       )
     }
     return false
+  }
+}
+
+/// Runs each piece of a task as it comes, but the first one that comes once `db` has forgotten its losses: that one is held until `release()`. So
+/// what the task awaited has been done, and the task does not know it yet.
+///
+/// The forgetting has to come once the task waits for it: where it is through before that, the task goes on without a new piece, and the first
+/// one that is held is the actor's own, which nobody else can call then. So the test holds up the forgetting until `taskWaits`.
+final class HoldsTheAnswerOfAForgetting: TaskExecutor {
+  private struct Pieces {
+    var held: UnownedJob?
+    var hasHeld = false
+    var haveCome = false
+    /// Those that have come and are not through.
+    var underWay = 0
+  }
+  private let db: SQLiteDatabase
+  private let pieces = Mutex(Pieces())
+  private let queue = DispatchQueue(label: "HoldsTheAnswerOfAForgetting")
+
+  init(of db: SQLiteDatabase) { self.db = db }
+
+  var hasHeld: Bool { pieces.withLock(\.hasHeld) }
+  /// Whether the task has begun and waits for something that is not its own, or has ended.
+  var taskWaits: Bool { pieces.withLock { $0.haveCome && $0.underWay == 0 } }
+
+  func enqueue(_ job: consuming ExecutorJob) {
+    let job = UnownedJob(job)
+    let isKept = pieces.withLock {
+      ($0.haveCome, $0.underWay) = (true, $0.underWay + 1)
+      guard !$0.hasHeld, db.lossMet == nil else { return false }
+      ($0.held, $0.hasHeld) = (job, true)
+      return true
+    }
+    if !isKept { run(job) }
+  }
+
+  func release() {
+    let job = pieces.withLock {
+      defer { $0.held = nil }
+      return $0.held
+    }
+    if let job { run(job) }
+  }
+
+  private func run(_ job: UnownedJob) {
+    queue.async {
+      unsafe job.runSynchronously(on: self.asUnownedTaskExecutor())
+      self.pieces.withLock { $0.underWay -= 1 }
+    }
   }
 }
 
@@ -106,7 +166,10 @@ actor LossesShown {
     ) async throws -> Bool {
       // no look where damage or a loss is known, as a look waits for a reader, and the work goes on meanwhile
       if db.damageMet == nil, db.lossMet == nil, await check.line == nil {
-        _ = try await db.lostFiles()
+        do { _ = try await db.lostFiles() } catch {
+          // it throws too where it found one file lost and was not told of another: `db.lossMet` has the loss then
+          if db.damageMet == nil, db.lossMet == nil { throw error }
+        }
         if db.damageMet == nil, db.lossMet == nil { return false }
       }
       // the program's own: it takes no more work, also no reads, and this returns when none is under way
@@ -1010,12 +1073,13 @@ actor LossesShown {
     }
   }
 
-  /// The four that README's steps for a person go by, with what makes each.
+  /// The five that README's steps for a person go by, with what makes each.
   enum WordsOfTheSteps: String, CaseIterable, CustomTestStringConvertible {
     case missing = "nothing is at"
     case replaced = "another file is at"
     case emptied = "was emptied"
     case back = "then no file was lost any more"
+    case notAnswered = "the system did not say whether"
     var testDescription: String { rawValue }
   }
 
@@ -1036,11 +1100,17 @@ actor LossesShown {
     try await withScratch { folder in
       let (db, path) = (try await freshDatabase(folder), folder.appending(path: "test.db").path)
       switch words {
-      case .missing, .back:
+      case .missing, .back, .notAnswered:
         try FileManager.default.moveItem(atPath: path, toPath: path + ".moved")
         if words == .back {
           _ = try await db.lostFiles()
           try FileManager.default.moveItem(atPath: path + ".moved", toPath: path)
+        }
+        if words == .notAnswered {
+          _ = try await db.lostFiles()
+          try await refusingTheLookForLostFiles(on: db) {
+            _ = await #expect(throws: SQLiteError.self) { try await db.lostFiles() }
+          }
         }
       case .replaced:
         try FileManager.default.moveItem(atPath: path, toPath: path + ".moved")
@@ -1088,7 +1158,7 @@ actor LossesShown {
       #expect(await program.seen.did.count == toldOnce, "the same loss is told once")
 
       #expect(await !shown.forgetOnAPersonsWord(1, in: db))
-      #expect(await last().contains("files are lost now"))
+      #expect(await last().contains("a file is lost now"))
       #expect(await !shown.forgetOnAPersonsWord(2, in: db))
       #expect(await last().contains("no loss 2 is remembered"))
 
@@ -1119,6 +1189,125 @@ actor LossesShown {
       try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (7)") }
       #expect(await db.close() == .closed)
       #expect(try await rows(ofDatabaseAt: path) == [7])
+    }
+  }
+
+  /// A look that found the log gone and was not told of the database's own file throws, and the loss is told by the same call.
+  @Test func aLossIsToldByTheVeryCallWhoseLookFoundItAndThrew() async throws {
+    try await withScratch { folder in
+      let (db, path) = (try await freshDatabase(folder), folder.appending(path: "test.db").path)
+      let (program, check) = (Program(), DamageThatACheckFound())
+      try await refusingTheLookForLostFiles(on: db) {
+        // no file is lost yet, and the loop is told of the failure
+        await #expect(throws: SQLiteError.self) {
+          _ = try await program.saveIfAFileIsLost(from: db, remembering: check, into: folder.path)
+        }
+        #expect(await program.seen.did == [])
+        try FileManager.default.moveItem(atPath: path + "-wal", toPath: path + "-wal.away")
+        #expect(
+          try await program.saveIfAFileIsLost(from: db, remembering: check, into: folder.path))
+      }
+      let did = await program.seen.did
+      try #require(did.count == 2, "it did: \(did)")
+      #expect(did[0] == "stopped the work")
+      #expect(did[1].contains("No copy was written"), "it told: \(did[1])")
+      #expect(did[1].contains("nothing is at `\(path)-wal` any more"), "it told: \(did[1])")
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  /// The person is told by `db.lossMet`, which has the files of now, and in one sentence what to do.
+  @Test func aWordGivenWhileFilesAreLostIsRefusedInOneSentenceWithTheNumberToGoBy() async throws {
+    try await withScratch { folder in
+      let (db, path) = (try await freshDatabase(folder), folder.appending(path: "test.db").path)
+      let program = Program()
+      let shown = LossesShown(tellAPerson: program.tellAPerson)
+      try FileManager.default.moveItem(atPath: path, toPath: path + ".away")
+      _ = try await db.lostFiles()
+      await shown.tellOfMore(in: db)
+      try FileManager.default.moveItem(atPath: path + "-wal", toPath: path + "-wal.away")
+      try FileManager.default.moveItem(atPath: path + "-shm", toPath: path + "-shm.away")
+      #expect(await !shown.forgetOnAPersonsWord(1, in: db))
+      let told = await program.seen.did
+      try #require(told.count == 3, "it told: \(told)")
+      #expect(told[1].hasPrefix("told: Loss 2: "), "it told: \(told[1])")
+      for end in ["", "-wal", "-shm"] {
+        #expect(told[1].contains("nothing is at `\(path)\(end)` any more"), "it told: \(told[1])")
+      }
+      #expect(told[1].components(separatedBy: "https://").count == 2, "it told: \(told[1])")
+      #expect(
+        told[2]
+          == "told: Nothing was forgotten, and the work does not begin: a file is lost now. Take the steps again from the first, for loss 2."
+      )
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  /// The answer to a person's word is on its way back to `LossesShown` while a look finds the next loss, which is shown before it arrives.
+  @Test(arguments: [true, false])
+  func aLossFoundAsTheOneBeforeIsForgottenStaysShownAndHoldsUpTheWork(_ isShownByThen: Bool)
+    async throws
+  {
+    try await withScratch { folder in
+      let (db, path) = (try await freshDatabase(folder), folder.appending(path: "test.db").path)
+      let program = Program()
+      let shown = LossesShown(tellAPerson: program.tellAPerson)
+      func move(_ file: String, away: Bool) throws {
+        let (here, there) = (file, file + ".away")
+        try FileManager.default.moveItem(
+          atPath: away ? here : there, toPath: away ? there : here)
+      }
+      try move(path, away: true)
+      _ = try await db.lostFiles()
+      await shown.tellOfMore(in: db)
+      try move(path, away: false)
+      // the one that is shown by then is another loss, as the same one again is not told anew
+      let lostSince = isShownByThen ? path + "-wal" : path
+
+      let executor = HoldsTheAnswerOfAForgetting(of: db)
+      let returnedTrue = try await withHolds { holds in
+        let latch = holds.latch()
+        let writeBefore = holds.task {
+          try await db.write { _ in try latch.hold() }
+        }
+        try await latch.waitEntered()
+        let word = Task(executorPreference: executor) {
+          await shown.forgetOnAPersonsWord(1, in: db)
+        }
+        do {
+          try await until({ executor.taskWaits }, awaiting: "the word to wait for the write")
+          latch.release()
+          try await writeBefore.value
+          try await until({ executor.hasHeld }, awaiting: "the loss to be forgotten")
+          try #require(db.lossMet == nil)
+          try move(lostSince, away: true)
+          _ = try await db.lostFiles()
+          if isShownByThen { await shown.tellOfMore(in: db) }
+        } catch {
+          latch.release()
+          executor.release()
+          _ = await word.value
+          throw error
+        }
+        executor.release()
+        return await word.value
+      }
+      #expect(!returnedTrue)
+
+      let told = await program.seen.did
+      try #require(told.count == 3, "it told: \(told)")
+      #expect(told[1].hasPrefix("told: Loss 2: "), "it told: \(told)")
+      #expect(
+        told[2].hasPrefix("told: Loss 1 is forgotten on your word, but the work does not begin"),
+        "it told: \(told)")
+      #expect(told[2].hasSuffix("for loss 2."), "it told: \(told)")
+      await shown.tellOfMore(in: db)
+      #expect(await program.seen.did.count == 3, "the same loss is told once")
+      #expect(await !shown.forgetOnAPersonsWord(1, in: db), "the old number counts no more")
+
+      try move(lostSince, away: false)
+      #expect(await shown.forgetOnAPersonsWord(2, in: db))
+      try await db.closeWithEveryFileThere()
     }
   }
 

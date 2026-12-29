@@ -680,7 +680,10 @@ func saveIfAFileIsLost(
 ) async throws -> Bool {
   // no look where damage or a loss is known, as a look waits for a reader, and the work goes on meanwhile
   if db.damageMet == nil, db.lossMet == nil, await check.line == nil {
-    _ = try await db.lostFiles()
+    do { _ = try await db.lostFiles() } catch {
+      // it throws too where it found one file lost and was not told of another: `db.lossMet` has the loss then
+      if db.damageMet == nil, db.lossMet == nil { throw error }
+    }
     if db.damageMet == nil, db.lossMet == nil { return false }
   }
   // the program's own: it takes no more work, also no reads, and this returns when none is under way
@@ -784,9 +787,10 @@ func saveIfAFileIsLost(
   nothing in this: only the call that the point on three files below names has the log begin anew.
 - `db.lostFiles()` throws where the system does not answer what is at the path of one of the three files, or how long
   the database's file is that the program has open, as where the disk or the network fails for a moment. It throws so
-  too where the same look found another file lost, and `db.lossMet` has that loss by then. Where it is nil, the error
-  does not say that no file is lost: the loop catches it, tells a person once, runs on, and asks again a second later. The look after `stopWork()` is caught
-  by the function itself, which then writes no copy and says so to the person. `db.close()` returns
+  too where the same look found another file lost: `db.lossMet` has that loss by then, and the function above goes on
+  with it in the same call. Where the function itself throws, no loss is known, and the error does not say that no file
+  is lost: the loop catches it, tells a person once, runs on, and asks again a second later. The look after `stopWork()`
+  is caught by the function itself, which then writes no copy and says so to the person. `db.close()` returns
   `.stillOpenAsTheLookFailed(error)` then, and has closed nothing. The system does not take that back a moment later, so
   no program calls `db.close()` again at once. One that is told to end does so by `end` below. One that runs on, and
   only wanted to close, tells a person, keeps the database open and its loop on it, and calls `db.close()` again once a
@@ -959,6 +963,7 @@ func saveIfAFileIsLost(
 
     /// Called only as a person gives the number of a loss and says that nothing was lost, and never by the program itself. Once it
     /// has returned true the program calls `saveIfAFileIsLost` again each second, and works again once that has returned false.
+    /// Where it returns false the work does not begin, and the person was told why.
     func forgetOnAPersonsWord(_ number: Int, in db: SQLiteDatabase) async -> Bool {
       guard let judged = shown[number] else {
         await tellAPerson(
@@ -966,15 +971,24 @@ func saveIfAFileIsLost(
         )
         return false
       }
+      let last = count
       do {
         switch try await db.forgetLossMetOnAPersonsWord(judged) {
         case .forgotten:
-          shown = [:]
-          await tellAPerson("Loss \(number) is forgotten on your word, and the work begins again.")
-          return true
-        case .notForgotten(let lost):
+          // a loss that was found since can have been shown while this waited: that one stays
+          shown = shown.filter { $0.key > last }
+          if db.lossMet == nil {
+            await tellAPerson("Loss \(number) is forgotten on your word, and the work begins again.")
+            return true
+          }
+          await tellOfMore(in: db)
           await tellAPerson(
-            "Nothing was forgotten, and the work does not begin: files are lost now, \(lost). Take the steps again from the first."
+            "Loss \(number) is forgotten on your word, but the work does not begin: a file was lost since. Take the steps again from the first, for loss \(count)."
+          )
+        case .notForgotten:
+          await tellOfMore(in: db)
+          await tellAPerson(
+            "Nothing was forgotten, and the work does not begin: a file is lost now. Take the steps again from the first, for loss \(count)."
           )
         case .lossFoundMeanwhile:
           await tellOfMore(in: db)
@@ -1560,10 +1574,27 @@ of "A log without its database" below.
 path again: it does no work, its close leaves the file and the log as they are, and it goes on telling. Say so to it
 only where a step here says that nothing was lost, and has you do it. That every file is there again is no such step,
 nor is a message that says "then no file was lost any more": **a program that is told so wrongly costs rows**, as it
-writes its log into a file, or over another program's log, which can have changed meanwhile. How it is told, whoever
-wrote or runs it knows. Each of its messages that begins with "Loss" has a number then, and you give that of the newest,
-once you have read it. Where that one names a loss of which the step did not judge, take the steps again from step 1 on.
-More words that say "then no file was lost any more", after you put things right, are no other loss.
+writes its log into a file, or over another program's log, which can have changed meanwhile.
+
+**Before a step here has you say that nothing was lost, read what each program has told, up to its end.** After "What was
+lost:" a message has all that the program has seen since it opened the database, the oldest first, with ", then" before
+each thing that came later. A step judges one loss alone, and names the words that are its own. So:
+
+- Go by the newest message that each program told before you put anything right, and by all that it has after "What was
+  lost:". Write it down before you begin.
+- **Where it has any words that are not among the step's own, something else was lost too, and the step is not so**: do not
+  say that nothing was lost, to no program, also where nobody whom you ask knows of anything else, and where every file
+  is there. The program has seen it. Go on where the step sends you in every other case, and do not come back to it
+  because of a later message.
+- "then no file was lost any more" is among no step's own words where a message had it before you put anything right. The
+  files were back for a time then, without your doing, and another program can have written into them.
+- "the system did not say whether" a file is lost is among no step's own words either. It is no answer that the file was
+  unharmed: it can have been gone at that moment, or another one been there.
+- What a program tells after you put things right begins with the same words, and can have more at its end. Each step says
+  what comes there by your own doing. Where there is anything else, the step is not so any more.
+
+How a program is told that nothing was lost, whoever wrote or runs it knows. Where its messages begin with "Loss" and a
+number, give it the number of the newest one, once you have read that one to its end too.
 
 **Where a program has ended by itself in the way above**, its messages and each file whose name begins with `do-not-open`
 name what it gave, in each of its folders. Several programs of the database can have ended so, each with a file of its
@@ -1579,10 +1610,11 @@ another one. Where it is in none, make one by hand in a folder where the program
 the other programs that have the database open and keeps the rest out. Then go by the files of each program that has ended
 so.
 
-But **where its messages say "nothing is at" of all three, `F`, `L`, and `F` with `-shm` after it, none of them says "then no
-file was lost any more", and `sudo ls -l` shows a file with bytes at `F`**, the program may only have been shut out of the
-folder, and its files be the ones that are there: its end left them as they were. No number shows it any more, but the rows
-do. Where step 1 has kept every other program out, and none has the database open:
+But **where each of its messages says "nothing is at" of all three, `F`, `L`, and `F` with `-shm` after it, and
+`sudo ls -l` shows a file with bytes at `F`**, the program may only have been shut out of the folder, and its files be the
+ones that are there: its end left them as they were. The step's own words are these, once, for the three together. Where a
+message has any other after "What was lost:", this case is not so. No number shows it any more, but the rows do. Where step 1
+has kept every other program out, and none has the database open:
 
 - Copy `F`, with `L` where that is there, to a new folder, and make a second copy of that, and one of the copy that the
   program told of. The folder is shut to you too, so each copy is made with `sudo`, and then given to you by `sudo chown`.
@@ -1634,9 +1666,11 @@ In every other case:
      before you copy or move anything.** `sudo ls -l` with each of the three paths shows it, as root may search every folder.
      Where they are, run `sudo lsof 'F'`, `sudo lsof 'L'`, and `sudo lsof` with the path of the `-shm` file. Nothing was lost,
      and the program may only not search a folder any more, where all of this is so:
-     - all three are there, and at least one program has the database open. Where none has, as the one that said so has
-       ended, go back to what is said above these steps of a program that has ended, but where that has sent you here
-       already: go on to the next point of this step, which begins with "Then keep every other program out", then;
+     - every program that told of a loss says "nothing is at" of the three, once, for the three together, **and has no
+       other words after "What was lost:"**, as is said above these steps. These are this step's own words;
+     - all three are there, `F` has bytes, and at least one program has the database open. Where none has, as the one that
+       said so has ended, go back to what is said above these steps of a program that has ended, but where that has sent
+       you here already: go on to the next point of this step, which begins with "Then keep every other program out", then;
      - each of the three commands names each program that has the database open: these are its own files;
      - no program says "malformed", "not a database" or a disk I/O error of the code 522, and whoever runs the programs
        and the machine says, once you have asked, that nothing emptied, cut or wrote over one of the three, as `cp`
@@ -1651,6 +1685,8 @@ In every other case:
      - Have who runs the machine say what the folder had, and what changed it, and see that it does not come again. Give the
        folder that back, with `sudo chown` or `sudo chmod`. Once the line prints `yes` for each folder, give the three
        `sudo lsof` once more, and go on only where they name the same programs still.
+     - Read what each program that told of a loss tells now. By your own doing its words can end in "then no file was lost any
+       more". Where it has anything else that is new, go on to the next point of this step, as above.
      - Let the programs work again: by `sudo kill -CONT <pid>` one that you held, and one that stopped its work without
        a loss by the way in which it is told to begin it. **To each that told of a loss, a held one too, say that
        nothing was lost**, as is said above these steps: it begins its work by that.
@@ -1683,14 +1719,19 @@ In every other case:
      which has the rows. But SQLite looks for the log beside the file itself. So a program that opens `F` or `T` now has its
      log at `T` with `-wal` after it, while the one from before writes into `L`: two logs for one file, by which the two write
      over each other's rows.
-     - **Where nothing is at `T` with `-wal` or with `-shm` after it, and whoever runs the programs says that none was
-       started since the link was made, and that nobody opened the file with `sqlite3`, nothing was lost.** Move the
-       link to a new folder, and put the file back with `sudo mv 'T' 'F'`, with every program running as it was. `ls -l
-       'F'` shows a file then, and `sudo lsof 'F'` names the program still. A program that asks again finds no file
-       lost. Say to each program that told of a loss that nothing was lost, and let the programs work again, both as
-       step 1 says of files that are there unharmed, also of one that cannot be told so, tell the owner of the data that
-       no row was lost, and see that the file is not moved again while a program has it open. You are done, and take no
-       further step here.
+     - **Where nothing is at `T` with `-wal` or with `-shm` after it, whoever runs the programs says that none was started
+       since the file was moved, and that nobody opened the file with `sqlite3`, and no program told of any other loss,
+       nothing was lost.** This step's own words are "another file is at" `F`, and before it "nothing is at" `F`, as
+       between the move and the link. Where a message has any other after "What was lost:", as is said above these steps,
+       take the next point. Move the link to a new folder, and put the file back with `sudo mv 'T' 'F'`, with every
+       program running as it was. `ls -l 'F'` shows a file then, and `sudo lsof 'F'` names the program still. A program
+       that asks again finds no file lost. By your own doing its words can end in "nothing is at" `F`, as there was
+       nothing for a moment, and in "then no file was lost any more". Where it has anything else that is new,
+       do not say that nothing was lost, and go on with the cases that stand after these on links, as no link is at `F`
+       any more. Otherwise say to each program that told of a loss that nothing was lost, and let the programs work
+       again, both as step 1 says of files that are there unharmed, also of one that cannot be told so, tell the owner of
+       the data that no row was lost, and see that the file is not moved again while a program has it open. You are done,
+       and take no further step here.
      - In every other case, also where nobody can say, take the case below of two programs with different `-shm` files, also
        where one program alone runs. In place of its copy of `F` and `L` make two, each in a new folder, under the names of
        `F` and of `L`: `T` with the log at `L`, and `T` with the log that has the name of `T` and `-wal` after it. Where one of
@@ -1701,10 +1742,12 @@ In every other case:
      program's own was moved or deleted. Take the case *Anything else* below. `F` is `T` in all that follows, and `L` is `T`
      with `-wal` after it, but what stands beside the link is of the program that said so: copy it to a new folder first.
    - *A link is at `L`, or at `F` with `-shm` after it*, and `F` itself is a file. SQLite opens the database by no such link,
-     and says "unable to open database file". Where `sudo lsof` with that path names the program that said so, and whoever
-     runs the programs says that none was started and nobody opened the file with `sqlite3` between the move and the link,
-     nothing was lost: move the link to a new folder, put back in its place the file to which it led, with `sudo mv`, and go
-     on as in the first of the two points above. In every other case that file counts as lost: go on with the cases below.
+     and says "unable to open database file". Where `sudo lsof` with that path names the program that said so, whoever runs
+     the programs says that none was started and nobody opened the file with `sqlite3` between the move and the link, and no
+     program told of any other loss, nothing was lost: move the link to a new folder, put back in its place the file to
+     which it led, with `sudo mv`, and go on as in the first of the two points above, from where you have put the file back.
+     This step's own words, and those that come by your own doing, are the same as there, with the path of this link in the
+     place of `F`. In every other case that file counts as lost: go on with the cases below.
 
    An open that was refused with the code 522 can have left two files that hold no row: a log of no bytes at `L`, and at `F`
    a new file of 4096 bytes, in a copy of which, in a new folder, `sqlite3` shows no table by `.tables`.
@@ -1756,15 +1799,17 @@ In every other case:
        it open still has in its memory, and the copy lacks them with no error, for good. Where one went first, this case
        is not so, also where the file is gone by now: go on to the cases below. Ask whoever runs the programs and the
        machine whether they know of one that went first, and look at every message of a program, its first one above
-       all, as a later one names all that is gone by then, in whatever order it went. The messages are read as
-       `aCopyCanLackRows` of `db.lossMet` reads the answers. One of them is enough for this case not to be so, where it
+       all, as a later one names all that is gone by then, in whatever order it went. They are read
+       as `aCopyCanLackRows` of `db.lossMet` reads the looks: each part between one ", then" and the next is a look. One
+       part is enough for this case not to be so, where it
        - names the log or the `-shm` file, and not the file;
        - says "another file is at" of the file, of the log or of the `-shm` file;
        - names the file and the `-shm` file, and not the log;
        - says "then no file was lost any more": the file was back at `F` for a time, with what another program can have
-         changed in it.
+         changed in it;
+       - says "the system did not say whether" one of the three is lost: that one can have been back, or another program's.
 
-       Where each message says "nothing is at" of the file alone, of the file and the log, or of all three, and nobody knows of
+       Where each part says "nothing is at" of the file alone, of the file and the log, or of all three, and nobody knows of
        one that went first, they count as gone all together, and the copy has everything. Of an emptied file, with which the
        case above sent you here, read "was emptied" as "nothing is at";
      - no program opened the file under the name or in the folder that it has now, where it was moved or renamed. One that did
