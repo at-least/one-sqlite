@@ -61,6 +61,11 @@ func otherConnection(
   return unsafe opened
 }
 
+/// What `db.lossMet` has after looks that named these files, one list for each look, and in which the system answered of every file.
+func lossMet(afterLooksThatNamed lost: [SQLiteLostFile]...) -> SQLiteLossMet {
+  SQLiteLossMet(looks: lost.map { SQLiteLookForLostFiles(lost: $0, notAnswered: []) })
+}
+
 /// TestSupport's `freshDatabase(_:)` with a count of readers, which only the package's internal init takes, and a wait.
 func freshDatabase(
   _ folder: URL, readers: Int, busyTimeout: Duration = SQLiteDatabase.busyTimeoutLeftOut

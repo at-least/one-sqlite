@@ -382,7 +382,7 @@ import Testing
         ).description)
     }
     let lost = SQLiteLostFile(.database, path: "/app.db", loss: .missing)
-    let met = SQLiteLossMet(answers: [[lost]])
+    let met = lossMet(afterLooksThatNamed: [lost])
     said.append(SQLiteError.filesAreLost(met, log: "/app.db-wal").description)
     said.append(lost.description)
     said.append(met.description)
@@ -437,9 +437,10 @@ import Testing
   /// The words that the value has the most of, as each says besides what the shorter ones say.
   @Test func aLossThatWasMetSaysWhatIsNotToBeDoneAndHasTheLinkWithinTheFirst900Bytes() throws {
     let path = String(repeating: "p", count: Self.lengthOfThePath)
-    let met = SQLiteLossMet(answers: [
-      SQLiteLostFile.Kind.allCases.map { SQLiteLostFile($0, path: path, loss: .replaced) }, [],
-    ])
+    let met = lossMet(
+      afterLooksThatNamed: SQLiteLostFile.Kind.allCases.map {
+        SQLiteLostFile($0, path: path, loss: .replaced)
+      }, [])
     let words = met.description
     let address = try #require(words.firstRange(of: met.addressOfTheSteps))
     let head = words[..<address.upperBound]

@@ -27,7 +27,7 @@ import Testing
       let (db, path) = try await database(folder)
       let lost = try fate.befall(path)
       let there = atThePath(path)
-      #expect(await db.close() == .stillOpen(lossMet: SQLiteLossMet(answers: [lost])))
+      #expect(await db.close() == .stillOpen(lossMet: lossMet(afterLooksThatNamed: lost)))
       #expect(atThePath(path) == there)
       #expect(try await db.lostFiles() == lost, "the readers and the writer take calls again")
       try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)") }
@@ -45,7 +45,7 @@ import Testing
       let (db, path) = try await database(folder)
       let lost = try fate.befall(path)
       let there = atThePath(path)
-      let met = SQLiteLossMet(answers: [lost])
+      let met = lossMet(afterLooksThatNamed: lost)
       let refused = await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
         try await db.emptyWriteAheadLog()
       }
@@ -105,8 +105,8 @@ import Testing
         #expect(
           try await met.value
             == .stillOpen(
-              lossMet: SQLiteLossMet(answers: [
-                [SQLiteLostFile(.log, path: path + "-wal", loss: .missing)]
+              lossMet: lossMet(afterLooksThatNamed: [
+                SQLiteLostFile(.log, path: path + "-wal", loss: .missing)
               ])))
         #expect(try await rowCountOfT(in: db) == 3)
         await db.closeGivingUpLostFiles()
@@ -124,12 +124,12 @@ import Testing
       async let secondWithALoss = db.close()
       async let thirdWithALoss = db.close()
       let lost = [SQLiteLostFile(.log, path: log, loss: .missing)]
-      let stillOpen = SQLiteClose.stillOpen(lossMet: SQLiteLossMet(answers: [lost]))
+      let stillOpen = SQLiteClose.stillOpen(lossMet: lossMet(afterLooksThatNamed: lost))
       let withALoss = await [firstWithALoss, secondWithALoss, thirdWithALoss]
       #expect(withALoss == [stillOpen, stillOpen, stillOpen])
       try FileManager.default.moveItem(atPath: log + ".away", toPath: log)
       let there = atThePath(path)
-      let foundAgain = SQLiteClose.stillOpen(lossMet: SQLiteLossMet(answers: [lost, []]))
+      let foundAgain = SQLiteClose.stillOpen(lossMet: lossMet(afterLooksThatNamed: lost, []))
       #expect(await db.close() == foundAgain)
       #expect(atThePath(path) == there)
       #expect(try await db.forgetLossMetOnAPersonsWord(#require(db.lossMet)) == .forgotten)

@@ -22,12 +22,13 @@ struct FileIdentity: Hashable, Sendable {
     self = file
   }
 
-  /// The system did not say what is at a path: the file can be there as it was. No loss is told of it, and none remembered.
+  /// The system did not say what is at a path, or how long a file is: the file can be there as it was. No loss is told of that file, and a look
+  /// notes of it that the system did not say.
   struct NotAnswered: Error {
-    /// Its bytes and the 0 that ends them.
-    let path: [CChar]
-    /// An errno.
-    let reason: Int32
+    /// Which path it is and what the system said.
+    let words: String
+
+    init(words: String) { self.words = words }
 
     /// Nil for a reason that is an answer: nothing is at the path, or this process does not get there and so has no file there.
     init?(_ reason: Int32, at path: [CChar]) {
@@ -37,10 +38,19 @@ struct FileIdentity: Hashable, Sendable {
       }
     }
 
-    /// Of a file that is open, for which each reason is a failure.
+    /// Of a file that is open, for which each reason, an errno, is a failure.
     init(ofTheOpenFileAt path: [CChar], _ reason: Int32) {
-      self.path = path
-      self.reason = reason
+      words =
+        "the system did not say what is at `\(FileLayer.text(of: path))`: \(Self.text(of: reason))"
+    }
+
+    init(howLongTheFileIsAt path: [CChar], _ reason: Int32) {
+      words =
+        "the system did not say how long the file at `\(FileLayer.text(of: path))` is: \(Self.text(of: reason))"
+    }
+
+    private static func text(of reason: Int32) -> String {
+      "\(unsafe String(cString: strerror(reason))) (errno \(reason))"
     }
   }
 

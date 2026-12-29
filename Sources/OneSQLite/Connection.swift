@@ -1178,75 +1178,70 @@ struct ReadLimit: Sendable {
   enum LostBeside { case log, sharedMemory }
 
   /// Of a test alone, as `statementNotes` is: whether the system is taken not to answer how long the database's file is. `lostFiles()` throws
-  /// by it wherever the files are.
+  /// by it wherever the files are, and no loss of that file is noted.
   var isTheLookForLostFilesRefused = false
 
-  private func refuseTheLookWhereATestHasIt() throws(SQLiteError) {
-    if isTheLookForLostFilesRefused {
-      throw refusalOfTheFile(Self.fileNotAnswered, during: .lostFiles)
-    }
-  }
-
-  /// Noted before this returns, for every call that goes by what was met.
   func lostFiles() throws(SQLiteError) -> [SQLiteLostFile] {
-    guard let losses else { return try filesThatAreLostNow() }
-    return try losses.look(filesThatAreLostNow)
+    let made = lookForLostFiles()
+    if let refusal = made.refusal { throw refusal }
+    return made.look.lost
   }
 
-  /// Asks the system alone, and takes no lock. One question for each path: `FileIdentity.Look` says why. Whole or none: a list that says
-  /// nothing of a path that the system did not answer about would be read as that file's being there.
-  private func filesThatAreLostNow() throws(SQLiteError) -> [SQLiteLostFile] {
-    try refuseTheLookWhereATestHasIt()
+  /// Every look for lost files. It is noted whole before this returns, for every call that goes by what was met: what it did not learn is a part
+  /// of it, and no error.
+  private func lookForLostFiles() -> LookMade {
+    guard let losses else { return filesThatAreLostNow() }
+    return losses.look(filesThatAreLostNow)
+  }
+
+  /// Asks the system alone, and takes no lock. One question for each path: `FileIdentity.Look` says why. Each path is asked, also after one that
+  /// was not answered.
+  private func filesThatAreLostNow() -> LookMade {
     var lost: [SQLiteLostFile] = []
-    func note(_ kind: SQLiteLostFile.Kind, at path: [CChar], _ loss: SQLiteLostFile.Loss) {
-      lost.append(SQLiteLostFile(kind, path: FileLayer.text(of: path), loss: loss))
+    var notAnswered: [(kind: SQLiteLostFile.Kind, words: String)] = []
+    func ask(
+      _ kind: SQLiteLostFile.Kind, at path: [CChar],
+      _ loss: ([CChar]) throws(FileIdentity.NotAnswered) -> SQLiteLostFile.Loss?
+    ) {
+      do throws(FileIdentity.NotAnswered) {
+        guard let loss = try loss(path) else { return }
+        lost.append(SQLiteLostFile(kind, path: FileLayer.text(of: path), loss: loss))
+      } catch {
+        notAnswered.append((kind, error.words))
+      }
     }
-    let file = pathOfItsFile
-    let lossOfItsFile = try answered { () throws(FileIdentity.NotAnswered) in
-      try lossOfItsFile(at: file)
+    ask(.database, at: pathOfItsFile, lossOfItsFile(at:))
+    ask(.log, at: pathOfItsLog, lossOfItsLog(at:))
+    ask(.sharedMemory, at: pathOfItsSharedMemory, lossOfItsSharedMemory(at:))
+    let look = SQLiteLookForLostFiles(lost: lost, notAnswered: notAnswered.map(\.kind))
+    guard !notAnswered.isEmpty else { return LookMade(look: look, refusal: nil) }
+    var message = notAnswered.map(\.words).joined(separator: "; ")
+    if !lost.isEmpty {
+      message += "; what is known to be lost besides: "
+      message += lost.map(\.whatWasFound).joined(separator: "; ")
     }
-    if let lossOfItsFile {
-      note(.database, at: file, lossOfItsFile)
-    } else if try isItsFileEmptied {
-      note(.database, at: file, .emptied)
-    }
-    let log = pathOfItsLog
-    let lossOfItsLog = try answered { () throws(FileIdentity.NotAnswered) in
-      let found = try FileIdentity.Look(at: log)
-      return try isItsLog(at: log, found: found) ? nil : found.lossOfAnother
-    }
-    if let lossOfItsLog { note(.log, at: log, lossOfItsLog) }
-    let sharedMemory = pathOfItsSharedMemory
-    let atTheSharedMemory = try answered { () throws(FileIdentity.NotAnswered) in
-      try FileIdentity.Look(at: sharedMemory)
-    }
-    if atTheSharedMemory.file == nil || atTheSharedMemory.file != itsSharedMemory {
-      note(.sharedMemory, at: sharedMemory, atTheSharedMemory.lossOfAnother)
-    }
-    return lost
-  }
-
-  /// What `look` found, for `lostFiles()`, with the error that says of which path the system did not answer, and what it said.
-  private func answered<Found>(_ look: () throws(FileIdentity.NotAnswered) -> Found)
-    throws(SQLiteError) -> Found
-  {
-    do throws(FileIdentity.NotAnswered) {
-      return try look()
-    } catch {
-      throw .failed(
+    return LookMade(
+      look: look,
+      refusal: .failed(
         SQLiteFailure(
-          code: SQLITE_IOERR, extendedCode: Self.fileNotAnswered,
-          message:
-            "the system did not say what is at `\(FileLayer.text(of: error.path))`: \(unsafe String(cString: strerror(error.reason))) (errno \(error.reason))",
-          sql: "", step: .lostFiles, busyTimeout: busyWait.timeout, log: ownLog))
-    }
+          code: SQLITE_IOERR, extendedCode: Self.fileNotAnswered, message: message, sql: "",
+          step: .lostFiles, busyTimeout: busyWait.timeout, log: ownLog)))
   }
 
   /// SQLITE_IOERR_FSTAT, a macro Swift is not given: the system does not say what it knows of a file.
   private static let fileNotAnswered = SQLITE_IOERR | (7 << 8)
 
-  /// Nil where the file is at its path. SQLite is asked for its number only where the one of the open is not known, as in `itsFile`.
+  /// Nil where the file is at its path and has bytes.
   private func lossOfItsFile(at path: [CChar]) throws(FileIdentity.NotAnswered)
+    -> SQLiteLostFile.Loss?
+  {
+    if isTheLookForLostFilesRefused { throw Self.refusedByATest }
+    if let loss = try lossFromItsPath(path) { return loss }
+    return try isItsFileEmptied ? .emptied : nil
+  }
+
+  /// Nil where the file is at its path. SQLite is asked for its number only where the one of the open is not known, as in `itsFile`.
+  private func lossFromItsPath(_ path: [CChar]) throws(FileIdentity.NotAnswered)
     -> SQLiteLostFile.Loss?
   {
     let found = try FileIdentity.Look(at: path)
@@ -1266,10 +1261,32 @@ struct ReadLimit: Sendable {
 
   /// Of the file that is open here, also where it is at its path no more. A database that was opened has bytes in its file.
   private var isItsFileEmptied: Bool {
-    get throws(SQLiteError) {
-      try refuseTheLookWhereATestHasIt()
-      return try sizeOfItsFile(during: .lostFiles) == 0
+    get throws(FileIdentity.NotAnswered) {
+      if isTheLookForLostFilesRefused { throw Self.refusedByATest }
+      let (answer, size, reason) = measureItsFile()
+      guard answer == SQLITE_OK else {
+        throw FileIdentity.NotAnswered(howLongTheFileIsAt: pathOfItsFile, reason)
+      }
+      return size == 0
     }
+  }
+
+  /// In SQLite's words for the code alone, as `errorOfACall` of OneSQLiteTesting has them: no system said anything.
+  private static let refusedByATest = FileIdentity.NotAnswered(
+    words: unsafe String(cString: sqlite3_errstr(fileNotAnswered)))
+
+  private func lossOfItsLog(at path: [CChar]) throws(FileIdentity.NotAnswered)
+    -> SQLiteLostFile.Loss?
+  {
+    let found = try FileIdentity.Look(at: path)
+    return try isItsLog(at: path, found: found) ? nil : found.lossOfAnother
+  }
+
+  private func lossOfItsSharedMemory(at path: [CChar]) throws(FileIdentity.NotAnswered)
+    -> SQLiteLostFile.Loss?
+  {
+    let found = try FileIdentity.Look(at: path)
+    return found.file != nil && found.file == itsSharedMemory ? nil : found.lossOfAnother
   }
 
   /// Of a log at `path` that has another number than the one that was noted. On macOS a FAT or exFAT volume gives a file of no
@@ -1694,8 +1711,15 @@ struct ReadLimit: Sendable {
     return bytes
   }
 
-  /// Of the file that SQLite has open, whatever is at its path. SQLite says 0 of a file of one byte too.
   private func sizeOfItsFile(during step: SQLiteStep) throws(SQLiteError) -> Int64 {
+    let (answer, size, _) = measureItsFile()
+    guard answer == SQLITE_OK else { throw refusalOfTheFile(answer, during: step) }
+    return size
+  }
+
+  /// Of the file that SQLite has open, whatever is at its path. SQLite says 0 of a file of one byte too. `reason` is the errno of an answer that
+  /// is not SQLITE_OK.
+  private func measureItsFile() -> (answer: Int32, size: Int64, reason: Int32) {
     let (file, methods) = unsafe openFile
     var size: Int64 = 0
     var answer = unsafe methods.pointee.xFileSize(file, &size)
@@ -1704,8 +1728,7 @@ struct ReadLimit: Sendable {
     while answer == Self.fileNotAnswered, errno == EINTR {
       answer = unsafe methods.pointee.xFileSize(file, &size)
     }
-    guard answer == SQLITE_OK else { throw refusalOfTheFile(answer, during: step) }
-    return size
+    return (answer, size, errno)
   }
 
   /// The database's file, and the methods that SQLite gave it, as `itsLogUnwatched` has those of the log.
@@ -2015,17 +2038,14 @@ struct ReadLimit: Sendable {
   }
 
   /// Nil where nothing is against it. Damage comes before a lost file, as a program that meets both writes no copy at first, and the files are
-  /// looked for then too, so that a loss is noted. A loss that was met before counts where the files are at their paths again, and where this
-  /// look fails.
+  /// looked for then too, so that a loss is noted. A loss that was met counts where the files are at their paths again, and where the system
+  /// did not answer of each file in this look, which can have found one itself.
   private func whyItsLogIsKept(at step: SQLiteStep, _ whatOfTheLog: String) -> KeptLog? {
-    let looked = Result { () throws(SQLiteError) in try lostFiles() }
+    let made = lookForLostFiles()
     if let error = refusalByDamage(at: step, whatOfTheLog) { return .damageWasMet(error) }
     if let met = losses?.met { return .aFileWasLost(met) }
-    switch looked {
-    case .success(let lost):
-      return lost.isEmpty ? nil : .aFileWasLost(SQLiteLossMet(answers: [lost]))
-    case .failure(let error): return .theLookFailed(error)
-    }
+    if !made.look.lost.isEmpty { return .aFileWasLost(SQLiteLossMet(looks: [made.look])) }
+    return made.refusal.map(KeptLog.theLookFailed)
   }
 
   /// What a close answers where it is not to close the database, and nil where nothing is against it.

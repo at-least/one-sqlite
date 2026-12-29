@@ -9,8 +9,8 @@ import Testing
 /// How often SQLite's question what is at a path is still to fail with EIO.
 private let failuresToCome = Atomic<Int>(0)
 
-/// Where the system does not say what is at the path of a file: it may be there as it was, so nothing is told as lost, and nothing is
-/// remembered.
+/// Where the system does not say what is at the path of a file: it may be there as it was, so it is not told as lost. What the same look learned of
+/// the other files is noted all the same.
 @Suite(.timeLimit(.minutes(testLimitInMinutes))) struct UnansweredLookTests {
   private static func path(_ kind: SQLiteLostFile.Kind, in folder: URL) throws -> String {
     let end =
@@ -23,7 +23,9 @@ private let failuresToCome = Atomic<Int>(0)
   }
 
   @Test(arguments: SQLiteLostFile.Kind.allCases)
-  func aLookThatTheSystemDidNotAnswerThrowsAndNoLossIsRemembered(_ kind: SQLiteLostFile.Kind)
+  func aLookThatNamesNoLossAndWasNotAnsweredThrowsAndNothingIsRemembered(
+    _ kind: SQLiteLostFile.Kind
+  )
     async throws
   {
     try await withScratch { folder in
@@ -59,25 +61,151 @@ private let failuresToCome = Atomic<Int>(0)
     }
   }
 
-  /// A list without the path that was not answered would say of the log that it is not lost, and a copy would be taken for whole.
+  /// A list without the path that was not answered would say of the log that it is not lost, and a copy would be taken for whole. So the look
+  /// throws, and the loss is remembered with what the look did not learn.
   @Test(arguments: [
     (SQLiteLostFile.Kind.database, SQLiteLostFile.Kind.log),
     (.sharedMemory, .database), (.log, .sharedMemory),
   ])
-  func whereOnePathIsNotAnsweredTheLookThrowsAlsoWhereAnotherFileIsGone(
+  func whereOnePathIsNotAnsweredTheLookThrowsAndTheLossOfAnotherFileIsNoted(
     _ gone: SQLiteLostFile.Kind, _ unanswered: SQLiteLostFile.Kind
   ) async throws {
     try await withScratch { folder in
       let db = try await freshDatabase(folder)
       let (path, asked) = try (Self.path(gone, in: folder), Self.path(unanswered, in: folder))
       try FileManager.default.moveItem(atPath: path, toPath: path + ".away")
-      await FileNumbers.notAnswering(theNextLookAt: asked, by: ETIMEDOUT) {
-        _ = await #expect(throws: SQLiteError.self) { try await db.lostFiles() }
+      let refused = await FileNumbers.notAnswering(theNextLookAt: asked, by: ETIMEDOUT) {
+        await #expect(throws: SQLiteError.self) { try await db.lostFiles() }
+      }
+      let words = refused?.description ?? ""
+      #expect(
+        words.contains(
+          "(errno \(ETIMEDOUT)); what is known to be lost besides: nothing is at `\(path)` any more"
+        ),
+        "\(words)")
+      #expect(words.contains("the system did not say what is at `\(asked)`"), "\(words)")
+      let lost = [SQLiteLostFile(gone, path: path, loss: .missing)]
+      let cutShort = SQLiteLookForLostFiles(lost: lost, notAnswered: [unanswered])
+      #expect(db.lossMet == SQLiteLossMet(looks: [cutShort]))
+      #expect(try await db.lostFiles() == lost)
+      let whole = SQLiteLookForLostFiles(lost: lost, notAnswered: [])
+      let met = SQLiteLossMet(looks: [cutShort, whole])
+      #expect(db.lossMet == met)
+      #expect(
+        met.aCopyCanLackRows,
+        "also of the file alone, by the look in which the log was not answered")
+      #expect(await db.close() == .stillOpen(lossMet: met))
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  @Test func eachPathIsAskedAndNamedAlsoAfterOneThatWasNotAnswered() async throws {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      let (file, log) = try (Self.path(.database, in: folder), Self.path(.log, in: folder))
+      let refused = await FileNumbers.notAnswering(theNextLookAt: file, by: EIO) {
+        await FileNumbers.notAnswering(theNextLookAt: log, by: ESTALE) {
+          await #expect(throws: SQLiteError.self) { try await db.lostFiles() }
+        }
+      }
+      let words = refused?.description ?? ""
+      for (path, reason) in [(file, EIO), (log, ESTALE)] {
+        #expect(words.contains("what is at `\(path)`: "), "\(words)")
+        #expect(words.contains("(errno \(reason))"), "\(words)")
       }
       #expect(db.lossMet == nil)
-      let lost = [SQLiteLostFile(gone, path: path, loss: .missing)]
-      #expect(try await db.lostFiles() == lost)
-      #expect(db.lossMet?.answers == [lost])
+      #expect(await db.close() == .closed)
+    }
+  }
+
+  /// The database's file is moved away, and the one look at that moment gets no answer about the log. Another program writes row 3 into the file and
+  /// copies it there out of its log, and the file is put back before the next look: a close that copied the log over it would cost that row.
+  @Test func aLossThatALookFoundWhichWasCutShortKeepsTheRowThatAnotherProgramWroteMeanwhile()
+    async throws
+  {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)") }
+      try await db.emptyWriteAheadLog()
+      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)") }
+      let path = try Self.path(.database, in: folder)
+      let files = FileManager.default
+      func copy(_ name: String, of path: String) throws -> String {
+        let copy = folder.appending(path: name).path
+        try files.copyItem(atPath: path, toPath: copy)
+        return copy
+      }
+      try files.moveItem(atPath: path, toPath: path + ".away")
+      _ = try await FileNumbers.notAnswering(theNextLookAt: Self.path(.log, in: folder), by: ESTALE)
+      {
+        await #expect(throws: SQLiteError.self) { try await db.lostFiles() }
+      }
+      // as its bytes are in the file once that program has ended
+      let written = try copy("written.db", of: path + ".away")
+      let other = try SQLiteDatabase(path: written, file: .mustExist)
+      try await other.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)") }
+      try await other.closeWithEveryFileThere()
+      let file = try FileHandle(forWritingTo: URL(filePath: path + ".away"))
+      try file.write(contentsOf: Data(contentsOf: URL(filePath: written)))
+      try file.close()
+      try files.moveItem(atPath: path + ".away", toPath: path)
+
+      #expect(try await db.lostFiles() == [])
+      let there = files.contents(atPath: path)
+      let closed = await db.close()
+      #expect(
+        closed
+          == .stillOpen(
+            lossMet: SQLiteLossMet(looks: [
+              SQLiteLookForLostFiles(
+                lost: [SQLiteLostFile(.database, path: path, loss: .missing)], notAnswered: [.log]),
+              SQLiteLookForLostFiles(lost: [], notAnswered: []),
+            ])))
+      #expect(files.contents(atPath: path) == there)
+      #expect(try await rows(ofDatabaseAt: copy("alone.db", of: path)) == [1, 3])
+      await db.closeGivingUpLostFiles()
+      #expect(files.contents(atPath: path) == there)
+    }
+  }
+
+  /// Each of what holds a log back does so by a look of its own that was cut short.
+  @Test func aLookThatWasCutShortAndNamedALossHoldsTheLogAsAnyLoss() async throws {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      let (path, log) = try (Self.path(.database, in: folder), Self.path(.log, in: folder))
+      let index = try Self.path(.sharedMemory, in: folder)
+      try FileManager.default.moveItem(atPath: index, toPath: index + ".away")
+      let met = SQLiteLossMet(looks: [
+        SQLiteLookForLostFiles(
+          lost: [SQLiteLostFile(.sharedMemory, path: index, loss: .missing)], notAnswered: [.log])
+      ])
+      _ = await FileNumbers.notAnswering(theNextLookAt: log, by: EIO) {
+        await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
+          try await db.emptyWriteAheadLog()
+        }
+      }
+      #expect(db.lossMet == met)
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
+  @Test func aLookThatWasCutShortAndNamedNoFileIsNotedAfterALoss() async throws {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      let path = try Self.path(.database, in: folder)
+      try FileManager.default.moveItem(atPath: path, toPath: path + ".away")
+      let lost = try await db.lostFiles()
+      try #require(db.lossMet?.aCopyCanLackRows == false)
+      try FileManager.default.moveItem(atPath: path + ".away", toPath: path)
+      _ = try await FileNumbers.notAnswering(theNextLookAt: Self.path(.log, in: folder), by: EIO) {
+        await #expect(throws: SQLiteError.self) { try await db.lostFiles() }
+      }
+      let met = SQLiteLossMet(looks: [
+        SQLiteLookForLostFiles(lost: lost, notAnswered: []),
+        SQLiteLookForLostFiles(lost: [], notAnswered: [.log]),
+      ])
+      #expect(db.lossMet == met)
+      #expect(met.aCopyCanLackRows)
       await db.closeGivingUpLostFiles()
     }
   }
@@ -93,7 +221,7 @@ private let failuresToCome = Atomic<Int>(0)
         try await db.lostFiles()
       }
       #expect(lost == [SQLiteLostFile(.log, path: path, loss: .missing)])
-      #expect(db.lossMet?.answers == [lost])
+      #expect(db.lossMet == lossMet(afterLooksThatNamed: lost))
       await db.closeGivingUpLostFiles()
     }
   }

@@ -4,6 +4,11 @@ import OneSQLiteTesting
 import TestSupport
 import Testing
 
+/// What `db.lossMet` has after looks that named these files, one list for each look, and in which the system answered of every file.
+func lossMet(afterLooksThatNamed lost: [SQLiteLostFile]...) -> SQLiteLossMet {
+  SQLiteLossMet(looks: lost.map { SQLiteLookForLostFiles(lost: $0, notAnswered: []) })
+}
+
 /// A file that was lost and is at its path again can hold what another program wrote while it was away: a database that has once seen the loss
 /// copies nothing over that, and keeps its log, until a person says that nothing was lost.
 @Suite(.timeLimit(.minutes(testLimitInMinutes))) struct LossMetTests {
@@ -99,7 +104,7 @@ import Testing
             SQLiteLostFile(.sharedMemory, path: path + "-shm", loss: .missing),
           ]
         }
-      try #require(db.lossMet == SQLiteLossMet(answers: [lost]))
+      try #require(db.lossMet == lossMet(afterLooksThatNamed: lost))
       try await anotherProgram(
         runs: "INSERT INTO \"t\" (\"x\") VALUES (3); PRAGMA wal_checkpoint(TRUNCATE)",
         at: away == .theFile ? folder + "/test.db" : path)
@@ -107,7 +112,7 @@ import Testing
         try files.removeItem(atPath: path + end)
       }
       for end in ends { try files.moveItem(atPath: folder + "/test.db" + end, toPath: path + end) }
-      return SQLiteLossMet(answers: [lost, []])
+      return lossMet(afterLooksThatNamed: lost, [])
     }
 
     @Test(arguments: Away.allCases, Look.allCases)
@@ -201,15 +206,15 @@ import Testing
       let (db, path) = try await database(folder)
       let lost = Self.lostLog(of: path)
       try await Self.whileTheLogIsAway(from: path) {
-        for wasMet in [nil, SQLiteLossMet(answers: [lost])] {
+        for wasMet in [nil, lossMet(afterLooksThatNamed: lost)] {
           #expect(db.lossMet == wasMet)
           let forgetting = try await db.forgetLossMetOnAPersonsWord(
-            SQLiteLossMet(answers: [lost]))
+            lossMet(afterLooksThatNamed: lost))
           #expect(forgetting == .notForgotten(lostNow: lost))
         }
       }
       let there = atThePath(path)
-      let met = SQLiteLossMet(answers: [lost, []])
+      let met = lossMet(afterLooksThatNamed: lost, [])
       #expect(await db.close() == .stillOpen(lossMet: met))
       #expect(atThePath(path) == there)
       #expect(db.lossMet == met)
@@ -221,10 +226,13 @@ import Testing
     try await withScratch { folder in
       let (db, path) = try await database(folder)
       try await Self.whileTheLogIsAway(from: path) { _ = try await db.lostFiles() }
-      let met = SQLiteLossMet(answers: [Self.lostLog(of: path)])
+      let shown = lossMet(afterLooksThatNamed: Self.lostLog(of: path))
+      try #require(db.lossMet == shown)
+      let met = SQLiteLossMet(
+        looks: shown.looks + [SQLiteLookForLostFiles(lost: [], notAnswered: [.database])])
       let refusal = try errorOfACall(.lostFiles, extendedCode: 1802, onDatabaseAt: path)
       try await refusingTheLookForLostFiles(on: db) {
-        await #expect(throws: refusal) { try await db.forgetLossMetOnAPersonsWord(met) }
+        await #expect(throws: refusal) { try await db.forgetLossMetOnAPersonsWord(shown) }
         #expect(db.lossMet == met)
         // the loss counts before the failure
         await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
@@ -242,15 +250,15 @@ import Testing
       let lost = Self.lostLog(of: path)
       for _ in 0..<2 {
         try await Self.whileTheLogIsAway(from: path) { _ = try await db.lostFiles() }
-        #expect(db.lossMet == SQLiteLossMet(answers: [lost]))
+        #expect(db.lossMet == lossMet(afterLooksThatNamed: lost))
         #expect(try await db.forgetLossMetOnAPersonsWord(#require(db.lossMet)) == .forgotten)
         #expect(db.lossMet == nil)
         #expect(try await db.lostFiles() == [])
-        #expect(db.lossMet == nil, "an empty answer is nothing to remember then")
+        #expect(db.lossMet == nil, "a look that finds every file is nothing to remember then")
       }
       try await db.closeWithEveryFileThere()
       await #expect(throws: SQLiteError.closed) {
-        try await db.forgetLossMetOnAPersonsWord(SQLiteLossMet(answers: [lost]))
+        try await db.forgetLossMetOnAPersonsWord(lossMet(afterLooksThatNamed: lost))
       }
     }
   }
@@ -265,10 +273,9 @@ import Testing
       _ = try await db.lostFiles()
       try FileManager.default.moveItem(atPath: path + ".away", toPath: path)
       let there = atThePath(path)
-      let met = SQLiteLossMet(answers: [
-        lost, [SQLiteLostFile(.database, path: path, loss: .missing)],
-        [],
-      ])
+      let met = lossMet(
+        afterLooksThatNamed: lost, [SQLiteLostFile(.database, path: path, loss: .missing)],
+        [])
       #expect(try await db.forgetLossMetOnAPersonsWord(shown) == .lossFoundMeanwhile(met))
       #expect(db.lossMet == met)
       #expect(await db.close() == .stillOpen(lossMet: met))
@@ -279,7 +286,7 @@ import Testing
   }
 
   /// A person is shown the loss while the file is away, and answers once it is back: that a look has found it back is no further loss.
-  @Test func anEmptyAnswerThatCameAfterTheShowingHoldsNoForgettingUp() async throws {
+  @Test func aLookThatFoundEveryFileAfterTheShowingHoldsNoForgettingUp() async throws {
     try await withScratch { folder in
       let (db, path) = try await database(folder)
       let shown = try await Self.whileTheLogIsAway(from: path) {
@@ -287,7 +294,10 @@ import Testing
         return try #require(db.lossMet)
       }
       #expect(try await db.lostFiles() == [])
-      try #require(db.lossMet == SQLiteLossMet(answers: shown.answers + [[]]))
+      try #require(
+        db.lossMet
+          == SQLiteLossMet(looks: shown.looks + [SQLiteLookForLostFiles(lost: [], notAnswered: [])])
+      )
       #expect(try await db.forgetLossMetOnAPersonsWord(shown) == .forgotten)
       #expect(db.lossMet == nil)
       #expect(
@@ -326,39 +336,80 @@ import Testing
         try await call.value
         #expect(
           try await met.value
-            == .stillOpen(lossMet: SQLiteLossMet(answers: [Self.lostLog(of: path), []])))
+            == .stillOpen(lossMet: lossMet(afterLooksThatNamed: Self.lostLog(of: path), [])))
         #expect(atThePath(path) == there)
         await db.closeGivingUpLostFiles()
       }
     }
   }
 
-  /// README's steps for a person read a program's messages by the same table, under "One copy has everything".
-  @Test func aCopyIsWholeOnlyWhereTheFileAloneTheFileAndItsLogOrAllThreeWereMissing() {
-    let wholeAfter: Set<[SQLiteLostFile.Loss?]> = [
-      [.missing, nil, nil], [.missing, .missing, nil], [.missing, .missing, .missing],
-    ]
-    let kinds: [SQLiteLostFile.Kind] = [.database, .log, .sharedMemory]
-    func answer(_ losses: [SQLiteLostFile.Loss?]) -> [SQLiteLostFile] {
-      zip(kinds, losses).compactMap { kind, loss in
-        loss.map { SQLiteLostFile(kind, path: "/data/\(kind)", loss: $0) }
+  /// What a look learned of one file.
+  private enum Learned: Hashable, CaseIterable {
+    case there, missing, replaced, emptied, notAnswered
+
+    var loss: SQLiteLostFile.Loss? {
+      switch self {
+      case .missing: .missing
+      case .replaced: .replaced
+      case .emptied: .emptied
+      case .there, .notAnswered: nil
       }
     }
-    let whole = answer([.missing, nil, nil])
-    #expect(!SQLiteLossMet(answers: wholeAfter.map(answer)).aCopyCanLackRows)
-    for file in [nil, .missing, .replaced, .emptied] as [SQLiteLostFile.Loss?] {
-      for log in [nil, .missing, .replaced] as [SQLiteLostFile.Loss?] {
-        for index in [nil, .missing, .replaced] as [SQLiteLostFile.Loss?] {
-          let losses = [file, log, index]
-          // an answer that names none comes after one that does
-          for answers in [[whole, answer(losses)], [whole, answer(losses), whole]] {
+  }
+
+  private static func look(_ learned: [Learned]) -> SQLiteLookForLostFiles {
+    let files = zip(SQLiteLostFile.Kind.allCases, learned)
+    return SQLiteLookForLostFiles(
+      lost: files.compactMap { kind, learned in
+        learned.loss.map { SQLiteLostFile(kind, path: "/data/\(kind)", loss: $0) }
+      },
+      notAnswered: files.filter { $0.1 == .notAnswered }.map(\.0))
+  }
+
+  /// README's steps for a person read a program's messages by the same table, under "One copy has everything".
+  @Test func aCopyIsWholeOnlyWhereTheFileAloneTheFileAndItsLogOrAllThreeWereMissing() {
+    let wholeAfter: Set<[Learned]> = [
+      [.missing, .there, .there], [.missing, .missing, .there], [.missing, .missing, .missing],
+    ]
+    let whole = Self.look([.missing, .there, .there])
+    #expect(!SQLiteLossMet(looks: wholeAfter.map(Self.look)).aCopyCanLackRows)
+    for file in Learned.allCases {
+      for log in Learned.allCases where log != .emptied {
+        for index in Learned.allCases where index != .emptied {
+          let learned = [file, log, index]
+          // a look that names no lost file comes after one that does
+          for looks in [[whole, Self.look(learned)], [whole, Self.look(learned), whole]] {
             #expect(
-              SQLiteLossMet(answers: answers).aCopyCanLackRows == !wholeAfter.contains(losses),
-              "\(answers)")
+              SQLiteLossMet(looks: looks).aCopyCanLackRows == !wholeAfter.contains(learned),
+              "\(looks)")
           }
         }
       }
     }
+  }
+
+  @Test func theWordsSayInWhichLookTheSystemDidNotAnswerOfWhichFile() {
+    let met = SQLiteLossMet(looks: [
+      Self.look([.missing, .notAnswered, .there]), Self.look([.notAnswered, .there, .notAnswered]),
+    ])
+    #expect(
+      met.description.hasSuffix(
+        "What was lost: nothing is at `/data/database` any more; the system did not say whether the log (`-wal`) is lost, then the system did not say whether the database's own file is lost; the system did not say whether the `-shm` file is lost"
+      ), "\(met)")
+    #expect(!met.description.contains("found none lost any more"), "no look answered so: \(met)")
+  }
+
+  @Test func aLookHasItsFilesInOneOrder() {
+    let (file, log) = (
+      SQLiteLostFile(.database, path: "/p", loss: .missing),
+      SQLiteLostFile(.log, path: "/p-wal", loss: .missing)
+    )
+    #expect(
+      SQLiteLookForLostFiles(lost: [log, file], notAnswered: [.sharedMemory])
+        == SQLiteLookForLostFiles(lost: [file, log], notAnswered: [.sharedMemory]))
+    #expect(
+      SQLiteLookForLostFiles(lost: [], notAnswered: [.sharedMemory, .log]).notAnswered
+        == [.log, .sharedMemory])
   }
 
   @Test func theWordsSayWhatWasLostThatItIsBackAndWhatIsNotToBeDone() {
@@ -366,33 +417,47 @@ import Testing
     let steps =
       "https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database in their order. What was lost: nothing is at `/p` any more"
     #expect(
-      SQLiteLossMet(answers: [lost]).description
+      lossMet(afterLooksThatNamed: lost).description
         == "a file of this open database was lost. This program may be the last to have the rows, as long as it runs: while it does, do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(steps)"
     )
     #expect(
-      SQLiteLossMet(answers: [lost, []]).description
+      lossMet(afterLooksThatNamed: lost, []).description
         == "a file of this open database was lost, and a later look found none lost any more: what is at the path can have what another program wrote meanwhile. This program may be the last to have the rows, as long as it runs: while it does, do not end it before a step says so, write no copy with it, which could lack rows that its memory alone has, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(steps), then no file was lost any more"
     )
   }
 
   // iOS starts no other program.
   #if !os(iOS)
-    @Test func oneWithoutAnAnswerIsRefused() async throws {
+    @Test func oneWithoutALookIsRefused() async throws {
       let ended = try await #require(
         processExitsWith: .failure, observing: [\.standardErrorContent]
-      ) { _ = SQLiteLossMet(answers: []) }
+      ) { _ = SQLiteLossMet(looks: []) }
       let said = try standardError(ended.standardErrorContent, endedBy: ended.exitStatus)
-      #expect(said.contains("SQLiteLossMet(answers:) was given no answer, wanted one"), "\(said)")
+      #expect(said.contains("SQLiteLossMet(looks:) was given no look, wanted one"), "\(said)")
     }
 
-    @Test func oneWhoseFirstAnswerNamesNoFileIsRefused() async throws {
+    @Test func oneWhoseFirstLookNamesNoLostFileIsRefused() async throws {
       let ended = try await #require(
         processExitsWith: .failure, observing: [\.standardErrorContent]
-      ) { _ = SQLiteLossMet(answers: [[]]) }
+      ) {
+        _ = SQLiteLossMet(looks: [SQLiteLookForLostFiles(lost: [], notAnswered: [.log])])
+      }
       let said = try standardError(ended.standardErrorContent, endedBy: ended.exitStatus)
       #expect(
-        said.contains("SQLiteLossMet(answers:) was given an empty answer as the first, wanted one"),
+        said.contains(
+          "SQLiteLossMet(looks:) was given a first look without a lost file, wanted one"),
         "\(said)")
+    }
+
+    @Test func aLookThatSaysTwoThingsOfOneFileIsRefused() async throws {
+      let ended = try await #require(
+        processExitsWith: .failure, observing: [\.standardErrorContent]
+      ) {
+        _ = SQLiteLookForLostFiles(
+          lost: [SQLiteLostFile(.log, path: "/p-wal", loss: .missing)], notAnswered: [.log])
+      }
+      let said = try standardError(ended.standardErrorContent, endedBy: ended.exitStatus)
+      #expect(said.contains("was given .log 2 times, wanted each file once"), "\(said)")
     }
   #endif
 }

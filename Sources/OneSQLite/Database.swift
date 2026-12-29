@@ -234,7 +234,7 @@ public final class SQLiteDatabase: Sendable {
   /// made while it waits and looks throws `SQLiteError.closed`, also where the database then stays open.
   ///
   /// **A later call on a database that is closed returns `closed` again.** One after a close that left it open looks anew, and answers by what
-  /// is known then: the losses that were met until then, whatever it finds, and a failed look only for as long as it fails. So a test that
+  /// is known then: the losses that were met until then, whatever it finds, and that the system did not answer only for as long as it does not. So a test that
   /// wants to know whether a database is closed asks by this call, which closes it where nothing is against that.
   ///
   /// **Nor does it close anything where a call has met a damaged file**, one that it waited for too: it returns
@@ -478,9 +478,14 @@ public final class SQLiteDatabase: Sendable {
   ///
   /// It throws `SQLiteError.failed` with the step `lostFiles` and the code 1802 where the system does not answer: what is at the path of one of
   /// the three files, as a network's or a disk's fault of a moment has it (EIO, ESTALE, ETIMEDOUT), or how long the database's file is. The
-  /// words name the path and what the system said. That is no loss: nothing is noted in `lossMet`, and a later call can have the answer. It
-  /// throws so also where another file is known to be lost, as an answer names every lost file or there is none. That nothing is at the
-  /// path, that a link there leads nowhere, and that this process may not search the folder are answers, and a loss: `.missing`.
+  /// words name each path that was not answered, with what the system said of it. That alone is no loss, and a later call can have the answer.
+  ///
+  /// **It throws so also where the same look found another file lost**, as a list without the file that was not answered would be read as that
+  /// one's being there. The words name what is known to be lost then, and the loss is remembered as any other: `lossMet` has it as this throws,
+  /// with the file that was not answered. So a program that catches the error asks `lossMet` right then, and goes by it where it is not nil.
+  ///
+  /// That nothing is at the path, that a link there leads nowhere, and that this process may not search the folder are answers, and a loss:
+  /// `.missing`.
   ///
   /// Cancelled before a reader is free for it, it throws `CancellationError`.
   ///
@@ -492,8 +497,9 @@ public final class SQLiteDatabase: Sendable {
 
   /// Which files of this database were found lost since its open, and nil where no look has found one. Each look notes what it finds before its
   /// call returns or throws, also where the caller was cancelled meanwhile: `lostFiles()`, `tx.lostFiles()`, those that `close()` and
-  /// `emptyWriteAheadLog()` make, the one before SQLite begins the log anew, and that of each connection as it closes. A look that fails notes
-  /// nothing.
+  /// `emptyWriteAheadLog()` make, the one before SQLite begins the log anew, and that of each connection as it closes. So does a look that the
+  /// system did not answer for each file: where it found one lost, or a loss was remembered as it began, `SQLiteLossMet.looks` has it with what
+  /// it did not learn. Where it found none and none was remembered, nothing is noted, as nothing was lost that anybody knows of.
   ///
   /// It waits for nothing, asks neither SQLite nor the system, and changes nothing, so it can be asked from any thread and inside a body. **It
   /// makes no look**: a program that watches its files calls `lostFiles()`, and asks this after it. It stays the same after a close.
@@ -514,9 +520,11 @@ public final class SQLiteDatabase: Sendable {
   public var lossMet: SQLiteLossMet? { losses.met }
 
   /// Forgets what `lossMet` has, for a person who has found that nothing was lost. `judged` is the `lossMet` that the program showed them, kept
-  /// from then on, and not one that is asked right before this call: that one can have a loss that they never saw. **It mends nothing and saves nothing, and a program never
-  /// calls it by itself**, as at a start, in a loop or because `lostFiles()` is empty again: only where a person has answered, for this one
-  /// loss, that no other program had the files open or wrote at their paths while they were away. The program cannot find that out.
+  /// from then on, and not one that is asked right before this call: that one can have a loss that they never saw.
+  ///
+  /// **It mends nothing and saves nothing, and a program never calls it by itself**, as at a start, in a loop or because `lostFiles()` is empty
+  /// again: only where a person has answered, of each loss that `judged` names, that no other program had the files open or wrote at their paths
+  /// while they were away. The program cannot find that out.
   ///
   /// It is for a folder that was shut for a while, by `chmod` for one: its three files are told as missing then, and are where they were.
   /// README's "Watch the files of an open database" has the steps by which a person finds out.
@@ -526,15 +534,16 @@ public final class SQLiteDatabase: Sendable {
   /// can be the last place that has the rows of this one.
   ///
   /// It looks first, as `lostFiles()` does. Where a file is lost at that moment it forgets nothing and returns
-  /// `SQLiteForgetting.notForgotten(lostNow:)`. Where the look fails it forgets nothing and throws what `lostFiles()` throws then.
+  /// `SQLiteForgetting.notForgotten(lostNow:)`. Where the system does not answer of each file it forgets nothing and throws what
+  /// `lostFiles()` throws then, also where the same look found a file lost, which `lossMet` has by then.
   ///
   /// It forgets nothing either, though every file is back, and returns `SQLiteForgetting.lossFoundMeanwhile` with what `lossMet` has by now,
   /// where the person has not judged all of that:
-  /// - an answer of `lossMet` that names a file is not among those of `judged`. An empty one that came since, by which no file was lost any more,
-  ///   is no loss, and holds up nothing;
+  /// - a look of `lossMet` that names a lost file is not among those of `judged`. One in which the system did not answer of each file is another
+  ///   than the whole one with the same loss. A look that came since and names no lost file is no loss, and holds up nothing;
   /// - a look found a loss once this call was made, as while it waited for its turn, also one that is the same as a judged one.
   ///
-  /// What it cannot tell is the same loss met a second time between the showing and this call, as `lossMet` has each answer once. So a person
+  /// What it cannot tell is the same loss met a second time between the showing and this call, as `lossMet` has each look once. So a person
   /// who took long to answer is asked once more whether anything was away since they looked.
   ///
   /// Where `lossMet` is nil and no file is lost there is nothing to forget, and it returns `SQLiteForgetting.forgotten`. After that answer the
@@ -595,12 +604,12 @@ public final class SQLiteDatabase: Sendable {
   /// - a loss that a look of another call has found in the same moment and not noted yet, where the file is back by the look made here;
   /// - damage that nothing has read, and damage that another program alone has met, is not known here.
   ///
-  /// **Once a look has found a file lost, and while a look fails, no write begins the log anew.** By itself one does, over the first pages of the
+  /// **Once a look has found a file lost, and while a look is not answered of each file, no write begins the log anew.** By itself one does, over the first pages of the
   /// log, once SQLite has copied the whole log into the file, and that file can be the one that is gone or emptied. So the log grows with each write.
   /// SQLite goes on copying it into the file that it has open: once the log has 1000 pages, at each commit, which then lasts longer by that copy and
   /// its syncs. That a file is found again changes neither: it can have come back with what another program wrote, and that is why the log is kept.
-  /// Only `forgetLossMetOnAPersonsWord(_:)` lets the log begin anew. Where a look failed and none has found a loss, it begins anew once the system
-  /// answers again.
+  /// Only `forgetLossMetOnAPersonsWord(_:)` lets the log begin anew. Where a look was not answered and none has found a loss, it begins anew once the
+  /// system answers again.
   ///
   /// **Into a file that was emptied SQLite copies nothing**, at a commit or in `vacuum()`, also where that file was moved, and nothing while
   /// the system does not say how long the file is. It would write the pages of its last writes alone, and zeros for all others, and

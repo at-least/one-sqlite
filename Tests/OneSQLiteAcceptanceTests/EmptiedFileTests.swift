@@ -183,7 +183,7 @@ import Testing
           #expect(after.count > before.count, "after the \(word) write")
           #expect(after.prefix(before.count) == before, "after the \(word) write")
         }
-        #expect(await db.close() == .stillOpen(lossMet: SQLiteLossMet(answers: [[emptied]])))
+        #expect(await db.close() == .stillOpen(lossMet: lossMet(afterLooksThatNamed: [emptied])))
         await db.closeGivingUpLostFiles()
 
         for name in ["kept", "copy"] {

@@ -5,9 +5,11 @@ import Synchronization
 /// `forget(_:unlessALossWasNotedSince:)` does.
 final class LossMet: Sendable {
   private struct Noted {
-    var answers: [[SQLiteLostFile]] = []
-    /// Of the answers that named a file, those that are kept already too.
+    var looks: [SQLiteLookForLostFiles] = []
+    /// Of the looks that named a lost file, those that are kept already too.
     var losses: UInt64 = 0
+    /// How often what was kept was forgotten.
+    var forgettings: UInt64 = 0
   }
 
   // one-owner: synchronous-caller: a look is made in the body of a read or a write and inside SQLite's calls, as before the log begins anew, on the thread of whichever connection it is: none of them can await an owner
@@ -15,46 +17,53 @@ final class LossMet: Sendable {
 
   /// Nil where no look has found a loss.
   var met: SQLiteLossMet? {
-    let answers = noted.withLock(\.answers)
-    return answers.isEmpty ? nil : SQLiteLossMet(answers: answers)
+    let looks = noted.withLock(\.looks)
+    return looks.isEmpty ? nil : SQLiteLossMet(looks: looks)
   }
 
   /// How often a look found a loss, a known one too: for `forget(_:unlessALossWasNotedSince:)`.
   var lossesNoted: UInt64 { noted.withLock(\.losses) }
 
-  /// What `ask` finds, noted here before this returns.
-  func look(_ ask: () throws(SQLiteError) -> [SQLiteLostFile]) throws(SQLiteError)
-    -> [SQLiteLostFile]
-  {
-    // before the question: a loss that another look notes while this one asks is no file that came back
-    let wasOneLost = noted.withLock { !$0.answers.isEmpty }
-    let found = try ask()
-    if !found.isEmpty || wasOneLost { note(found) }
-    return found
-  }
-
-  private func note(_ found: [SQLiteLostFile]) {
+  /// What `ask` learned, noted here before this returns. `ask` throws nothing, so that no error passes the note: what the system did not say is a
+  /// part of the look.
+  ///
+  /// A look that names a lost file is always noted. Any other tells something only of a loss that was remembered as it began and is still: begun
+  /// before a loss, or before a person's word, it says nothing of what was noted since.
+  func look(_ ask: () -> LookMade) -> LookMade {
+    let forgettingsBefore = noted.withLock { $0.looks.isEmpty ? nil : $0.forgettings }
+    let made = ask()
     noted.withLock {
-      if !found.isEmpty { $0.losses += 1 }
-      // an empty answer after `forget` is one of a database that never lost a file
-      if found.isEmpty, $0.answers.isEmpty { return }
-      if !$0.answers.contains(found) { $0.answers.append(found) }
+      if !made.look.lost.isEmpty {
+        $0.losses += 1
+      } else if $0.forgettings != forgettingsBefore {
+        return
+      }
+      if !$0.looks.contains(made.look) { $0.looks.append(made.look) }
     }
+    return made
   }
 
-  /// `judged` is what the person was shown. Nothing is forgotten where an answer that names a file is not among those of `judged`, nor where a
+  /// `judged` is what the person was shown. Nothing is forgotten where a look that names a lost file is not among those of `judged`, nor where a
   /// loss was noted since `lossesNoted` was `count`, though it is the same as a judged one and its file is back: nobody has judged that one.
   func forget(_ judged: SQLiteLossMet, unlessALossWasNotedSince count: UInt64) -> SQLiteForgetting {
     noted.withLock {
-      if $0.answers.isEmpty { return .forgotten }
-      // an empty answer that came since is what the person has waited for, and no loss
+      if $0.looks.isEmpty { return .forgotten }
+      // a look that came since and names no lost file is what the person has waited for, or was not answered, and no loss
       guard $0.losses == count,
-        $0.answers.allSatisfy({ $0.isEmpty || judged.answers.contains($0) })
+        $0.looks.allSatisfy({ $0.lost.isEmpty || judged.looks.contains($0) })
       else {
-        return .lossFoundMeanwhile(SQLiteLossMet(answers: $0.answers))
+        return .lossFoundMeanwhile(SQLiteLossMet(looks: $0.looks))
       }
-      $0.answers = []
+      $0.looks = []
+      $0.forgettings += 1
       return .forgotten
     }
   }
+}
+
+/// A look for lost files as a connection has made it.
+struct LookMade {
+  let look: SQLiteLookForLostFiles
+  /// What `lostFiles()` throws, once the look is noted: nil where the system answered of each file.
+  let refusal: SQLiteError?
 }

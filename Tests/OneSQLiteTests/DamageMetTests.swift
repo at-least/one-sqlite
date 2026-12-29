@@ -170,7 +170,7 @@ import Testing
       let there = Self.atThePath(path)
       await #expect(
         throws: SQLiteError.filesAreLost(
-          SQLiteLossMet(answers: [[SQLiteLostFile(.database, path: path, loss: .emptied)]]),
+          lossMet(afterLooksThatNamed: [SQLiteLostFile(.database, path: path, loss: .emptied)]),
           log: path + "-wal")
       ) { try await emptying.value }
       #expect(Self.atThePath(path) == there)
@@ -207,7 +207,7 @@ import Testing
         try FileManager.default.removeItem(atPath: path + "-wal")
         found = SQLiteLostFile(.log, path: path + "-wal", loss: .missing)
       }
-      let met = SQLiteLossMet(answers: [[found]])
+      let met = lossMet(afterLooksThatNamed: [found])
       await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
         try await emptying.value
       }
@@ -399,7 +399,7 @@ import Testing
         }
       }
       let lost = [SQLiteLostFile(.log, path: path + "-wal", loss: .missing)]
-      #expect(db.lossMet == SQLiteLossMet(answers: [lost]))
+      #expect(db.lossMet == lossMet(afterLooksThatNamed: lost))
       try FileManager.default.moveItem(atPath: path + ".away", toPath: path + "-wal")
       let there = Self.atThePath(path)
       #expect(try await db.forgetLossMetOnAPersonsWord(#require(db.lossMet)) == .forgotten)

@@ -64,7 +64,3 @@ public struct SQLiteLostFile: Hashable, Sendable, CustomStringConvertible {
     }
   }
 }
-
-extension [SQLiteLostFile] {
-  var whatWasFound: String { map(\.whatWasFound).joined(separator: "; ") }
-}

@@ -337,7 +337,7 @@ import Testing
           #expect(try tx.lostFiles() == lost)
           try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)")
         }
-        let met = SQLiteLossMet(answers: [lost])
+        let met = lossMet(afterLooksThatNamed: lost)
         #expect(await db.close() == .stillOpen(lossMet: met))
         await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
           try await db.emptyWriteAheadLog()
@@ -347,7 +347,7 @@ import Testing
 
         try #require(unsafe chmod(home.path, 0o700) == 0)
         #expect(try await db.lostFiles() == [])
-        let foundAgain = SQLiteLossMet(answers: [lost, []])
+        let foundAgain = lossMet(afterLooksThatNamed: lost, [])
         #expect(await db.close() == .stillOpen(lossMet: foundAgain))
         #expect(try await db.forgetLossMetOnAPersonsWord(#require(db.lossMet)) == .forgotten)
         #expect(db.lossMet == nil)

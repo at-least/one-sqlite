@@ -784,8 +784,8 @@ func saveIfAFileIsLost(
   nothing in this: only the call that the point on three files below names has the log begin anew.
 - `db.lostFiles()` throws where the system does not answer what is at the path of one of the three files, or how long
   the database's file is that the program has open, as where the disk or the network fails for a moment. It throws so
-  too where another file is known to be lost, and notes no loss. That does not say that no file is lost: the loop
-  catches the error, tells a person once, runs on, and asks again a second later. The look after `stopWork()` is caught
+  too where the same look found another file lost, and `db.lossMet` has that loss by then. Where it is nil, the error
+  does not say that no file is lost: the loop catches it, tells a person once, runs on, and asks again a second later. The look after `stopWork()` is caught
   by the function itself, which then writes no copy and says so to the person. `db.close()` returns
   `.stillOpenAsTheLookFailed(error)` then, and has closed nothing. The system does not take that back a moment later, so
   no program calls `db.close()` again at once. One that is told to end does so by `end` below. One that runs on, and

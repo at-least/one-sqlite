@@ -11,86 +11,143 @@ import Testing
     -> SQLiteLostFile
   { SQLiteLostFile(kind, path: "/data/\(kind)", loss: loss) }
 
-  /// Each way in which the three files can be lost at once.
-  private static let allAnswers: [[SQLiteLostFile]] = {
-    let database: [SQLiteLostFile?] = [
-      nil, lost(.database), lost(.database, .replaced), lost(.database, .emptied),
-    ]
-    func beside(_ kind: SQLiteLostFile.Kind) -> [SQLiteLostFile?] {
-      [nil, lost(kind), lost(kind, .replaced)]
+  /// A look as `LossMet` is given one.
+  private static func look(
+    lost: [SQLiteLostFile] = [], notAnswered: [SQLiteLostFile.Kind] = []
+  ) -> LookMade {
+    LookMade(look: SQLiteLookForLostFiles(lost: lost, notAnswered: notAnswered), refusal: nil)
+  }
+
+  /// All that a look can learn of the three files.
+  private static let allLooks: [LookMade] = {
+    enum Learned {
+      case there, notAnswered
+      case lost(SQLiteLostFile.Loss)
     }
-    return database.flatMap { file in
-      beside(.log).flatMap { log in
-        beside(.sharedMemory).map { index in [file, log, index].compactMap(\.self) }
+    let ofEach: [Learned] = [.there, .lost(.missing), .lost(.replaced), .notAnswered]
+    return (ofEach + [.lost(.emptied)]).flatMap { file in
+      ofEach.flatMap { log in
+        ofEach.map { index in
+          var (lost, notAnswered): ([SQLiteLostFile], [SQLiteLostFile.Kind]) = ([], [])
+          for (kind, learned) in zip(SQLiteLostFile.Kind.allCases, [file, log, index]) {
+            switch learned {
+            case .there: break
+            case .notAnswered: notAnswered.append(kind)
+            case .lost(let loss): lost.append(Self.lost(kind, loss))
+            }
+          }
+          return look(lost: lost, notAnswered: notAnswered)
+        }
       }
     }
-    .filter { !$0.isEmpty }
   }()
 
-  @Test func eachDifferentAnswerIsKeptOnceInTheOrderInWhichItFirstCame() throws {
+  @Test func eachDifferentLookIsKeptOnceInTheOrderInWhichItFirstCame() {
     let losses = LossMet()
-    #expect(try losses.look { [] } == [])
-    #expect(losses.met == nil, "nothing is remembered of a look that found every file")
-    #expect(Self.allAnswers.count == 35)
-    for answer in Self.allAnswers { #expect(try losses.look { answer } == answer) }
-    // again, and with the empty one among them twice
-    for answer in Self.allAnswers.reversed() + [[], []] + Self.allAnswers {
-      _ = try losses.look { answer }
-    }
-    #expect(losses.met?.answers == Self.allAnswers + [[]])
-    #expect(losses.met?.answers.count == 36, "the most that a database can have to remember")
+    _ = losses.look { Self.look() }
+    _ = losses.look { Self.look(notAnswered: [.log]) }
+    #expect(losses.met == nil, "nothing is remembered of looks that named no lost file")
+    let first = Self.look(lost: [Self.lost(.log)])
+    // again and again, in another order
+    for made in [first] + Self.allLooks + Self.allLooks.reversed() { _ = losses.look { made } }
+    let looks = [first.look] + Self.allLooks.map(\.look).filter { $0 != first.look }
+    #expect(losses.met?.looks == looks)
+    #expect(losses.met?.looks.count == 80, "the most that a database can have to remember")
   }
 
-  @Test func aLossThatIsNotedWhileAnotherLookAsksIsNoFileThatCameBack() throws {
+  @Test func aLossThatIsNotedWhileAnotherLookAsksIsNoFileThatCameBack() {
     let losses = LossMet()
-    let log = [Self.lost(.log)]
-    let found = try losses.look { () throws(SQLiteError) in
-      _ = try losses.look { log }
-      return []
+    let log = Self.look(lost: [Self.lost(.log)])
+    _ = losses.look {
+      _ = losses.look { log }
+      return Self.look()
     }
-    #expect(found == [])
-    #expect(losses.met?.answers == [log])
-    _ = try losses.look { [] }
-    #expect(losses.met?.answers == [log, []], "the next look finds it back")
+    #expect(losses.met?.looks == [log.look])
+    _ = losses.look { Self.look() }
+    #expect(losses.met?.looks == [log.look, Self.look().look], "the next look finds it back")
   }
 
-  @Test func aLookThatFailsRemembersNothing() throws {
+  /// The look began while the first loss was remembered: what it did not find says nothing of the one that came after a person's word.
+  @Test func aLookThatBeganBeforeTheForgettingSaysNothingOfALossThatCameAfterIt() {
     let losses = LossMet()
-    #expect(throws: SQLiteError.closed) {
-      try losses.look { () throws(SQLiteError) in throw .closed }
+    let file = Self.look(lost: [Self.lost(.database)])
+    for stale in [Self.look(), Self.look(notAnswered: [.log])] {
+      _ = losses.look { file }
+      _ = losses.look {
+        #expect(
+          losses.forget(
+            SQLiteLossMet(looks: [file.look]), unlessALossWasNotedSince: losses.lossesNoted)
+            == .forgotten)
+        _ = losses.look { file }
+        return stale
+      }
+      #expect(losses.met?.looks == [file.look])
+      #expect(losses.met?.aCopyCanLackRows == false, "a copy has all rows, and is written")
+      #expect(
+        losses.forget(
+          SQLiteLossMet(looks: [file.look]), unlessALossWasNotedSince: losses.lossesNoted)
+          == .forgotten)
     }
-    #expect(losses.met == nil)
-    _ = try losses.look { [Self.lost(.log)] }
-    #expect(throws: SQLiteError.closed) {
-      try losses.look { () throws(SQLiteError) in throw .closed }
+  }
+
+  /// One that names a lost file is noted also where it began before the person's word.
+  @Test func aLookThatNamesALostFileIsNotedAlsoAfterTheForgetting() {
+    let losses = LossMet()
+    let (log, cutShort) = (
+      Self.look(lost: [Self.lost(.log)]),
+      Self.look(lost: [Self.lost(.database)], notAnswered: [.log])
+    )
+    _ = losses.look { log }
+    _ = losses.look {
+      #expect(
+        losses.forget(
+          SQLiteLossMet(looks: [log.look]), unlessALossWasNotedSince: losses.lossesNoted)
+          == .forgotten)
+      return cutShort
     }
-    #expect(losses.met?.answers == [[Self.lost(.log)]])
+    #expect(losses.met?.looks == [cutShort.look])
   }
 
   /// Also where that loss is one that is remembered already.
-  @Test func aLossThatIsNotedAfterTheCountIsNotForgotten() throws {
+  @Test func aLossThatIsNotedAfterTheCountIsNotForgotten() {
     let losses = LossMet()
-    let log = [Self.lost(.log)]
-    let judged = SQLiteLossMet(answers: [log])
-    _ = try losses.look { log }
+    let log = Self.look(lost: [Self.lost(.log)])
+    let judged = SQLiteLossMet(looks: [log.look])
+    _ = losses.look { log }
     let count = losses.lossesNoted
-    _ = try losses.look { log }
+    _ = losses.look { log }
     #expect(
       losses.forget(judged, unlessALossWasNotedSince: count) == .lossFoundMeanwhile(judged))
-    #expect(losses.met?.answers == [log])
+    #expect(losses.met == judged)
     #expect(losses.forget(judged, unlessALossWasNotedSince: losses.lossesNoted) == .forgotten)
     #expect(losses.met == nil)
   }
 
-  /// A look that had begun before the person's word, with its loss remembered then, brings no empty answer into a memory that has none.
-  @Test func anEmptyAnswerThatComesAfterTheForgettingIsNoLoss() throws {
+  /// The same loss in a look that was cut short is another look than the one that the person was shown.
+  @Test func aLookThatWasCutShortAfterTheShowingIsNotForgotten() {
     let losses = LossMet()
-    let judged = SQLiteLossMet(answers: [[Self.lost(.log)]])
-    _ = try losses.look { [Self.lost(.log)] }
-    _ = try losses.look { () throws(SQLiteError) in
-      #expect(losses.forget(judged, unlessALossWasNotedSince: losses.lossesNoted) == .forgotten)
-      return []
-    }
+    let log = Self.look(lost: [Self.lost(.log)])
+    let shown = SQLiteLossMet(looks: [log.look])
+    _ = losses.look { log }
+    let cutShort = Self.look(lost: [Self.lost(.log)], notAnswered: [.database])
+    _ = losses.look { cutShort }
+    let met = SQLiteLossMet(looks: [log.look, cutShort.look])
+    #expect(
+      losses.forget(shown, unlessALossWasNotedSince: losses.lossesNoted)
+        == .lossFoundMeanwhile(met))
+    #expect(losses.met == met)
+  }
+
+  /// One that names no lost file holds the person's word up as little as one that found every file.
+  @Test func aLookWithoutALossThatCameAfterTheShowingHoldsNoForgettingUp() {
+    let losses = LossMet()
+    let log = Self.look(lost: [Self.lost(.log)])
+    let shown = SQLiteLossMet(looks: [log.look])
+    _ = losses.look { log }
+    let unanswered = Self.look(notAnswered: [.sharedMemory])
+    _ = losses.look { unanswered }
+    #expect(losses.met?.looks == [log.look, unanswered.look])
+    #expect(losses.forget(shown, unlessALossWasNotedSince: losses.lossesNoted) == .forgotten)
     #expect(losses.met == nil)
   }
 
@@ -107,7 +164,7 @@ import Testing
           return lost
         }
         let judged = try await isAwayForALook()
-        let shown = SQLiteLossMet(answers: [judged])
+        let shown = lossMet(afterLooksThatNamed: judged)
         let latch = holds.latch()
         let write = holds.task { try await db.write { _ in try latch.hold() } }
         try await latch.waitEntered()
@@ -117,7 +174,7 @@ import Testing
         #expect(try await isAwayForALook() == judged)
         latch.release()
         try await write.value
-        let met = SQLiteLossMet(answers: [judged, []])
+        let met = lossMet(afterLooksThatNamed: judged, [])
         #expect(try await forgetting.value == .lossFoundMeanwhile(met))
         #expect(db.lossMet == met)
         #expect(try await db.forgetLossMetOnAPersonsWord(#require(db.lossMet)) == .forgotten)
