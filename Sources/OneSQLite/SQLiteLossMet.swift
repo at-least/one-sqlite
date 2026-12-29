@@ -37,6 +37,8 @@ public struct SQLiteLossMet: Hashable, Sendable, CustomStringConvertible {
   ///   file.
   /// - No file is named any more, after one was lost: the file at the path is the program's own, and can have what another program wrote
   ///   while it was elsewhere.
+  ///
+  /// - Complexity: O(n) in `looks`.
   public var aCopyCanLackRows: Bool { looks.contains(where: Self.aCopyCanLackRows(after:)) }
 
   private static func aCopyCanLackRows(after look: SQLiteLookForLostFiles) -> Bool {
@@ -54,6 +56,8 @@ public struct SQLiteLossMet: Hashable, Sendable, CustomStringConvertible {
 
   /// In words, what was met, what is safe until somebody has read the steps, and their address. The paths come last, as nothing bounds their
   /// length and a log can cut the words.
+  ///
+  /// - Complexity: O(n) in `looks` and in the length of the paths that they name.
   public var description: String { words.text }
 
   private static let steps = ReadmeSteps.watchTheFilesOfAnOpenDatabase

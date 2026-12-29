@@ -52,8 +52,11 @@ private let reasonOfAFailure = Atomic<Int32>(0)
       let db = try await freshDatabase(folder)
       let path = try Self.path(kind, in: folder)
       await FileNumbers.notAnswering(theNextLookAt: path, by: ESTALE) {
-        guard case .stillOpenAsTheLookFailed = await db.close() else {
-          Issue.record("the close did not say that its look failed")
+        let close = await db.close()
+        guard case .stillOpenAsTheLookFailed = close else {
+          Issue.record(
+            "db.close() gave \(close) where the look for \(path) was answered by errno \(ESTALE), wanted .stillOpenAsTheLookFailed"
+          )
           return
         }
       }
