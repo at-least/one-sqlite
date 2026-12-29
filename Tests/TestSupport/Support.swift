@@ -208,20 +208,46 @@ public func standardError(
 ) throws -> String {
   guard bytes.isEmpty else { return String(decoding: bytes, as: UTF8.self) }
   let probed = unsafe open("/dev/null", O_RDONLY | O_CLOEXEC)
-  let code = errno
-  let lowestFree: String
-  if probed >= 0 {
-    close(probed)
-    lowestFree = "\(probed)"
-  } else {
-    lowestFree =
-      "unknown, as open(\"/dev/null\") failed with errno \(code), \(unsafe String(cString: strerror(code)))"
-  }
+  let lowestFree = probed >= 0 ? LowestFreeDescriptor.number(probed) : .unknown(errno: errno)
+  if probed >= 0 { close(probed) }
+  #if os(macOS)
+    let isMacOS = true
+  #else
+    let isMacOS = false
+  #endif
   throw TestSupportFailure(
-    "standardError(_:endedBy:), called at \(file):\(line): the program of the exit test ended by \(status), and no byte of its standard error came: it wrote nothing, or nothing of what it wrote came, wanted its words. "
-      + "On macOS an exit test gets no standard error where Swift Testing's pipe for it has a number from 10,240 on. The lowest free descriptor of this process is now \(lowestFree), which may have fallen since the program was started. "
-      + "Run the tests by one-gate test, which bounds how many run at once"
-  )
+    "standardError(_:endedBy:), called at \(file):\(line): the program of the exit test ended by \(status), and no byte of its standard error came, wanted its words. "
+      + whyNoStandardErrorCame(onMacOS: isMacOS, lowestFree: lowestFree, status: "\(status)"))
+}
+
+/// The lowest number that the system gives the next file that this process opens.
+public enum LowestFreeDescriptor: Sendable {
+  case number(Int32)
+  /// `open` was refused by this errno.
+  case unknown(errno: Int32)
+}
+
+/// The cause and the fix, where they can be known from the system and the number, and what to look at where they cannot. `status` is that of the
+/// program.
+public func whyNoStandardErrorCame(
+  onMacOS: Bool, lowestFree: LowestFreeDescriptor, status: String
+) -> String {
+  let bound =
+    "On macOS an exit test gets none where Swift Testing's pipe for it has a number from 10,240 on"
+  if onMacOS, case .number(let number) = lowestFree, number >= 10_240 {
+    return
+      "\(bound), and the lowest free descriptor of this process is now \(number). Run the tests by one-gate test, which bounds how many run at once"
+  }
+  let seen =
+    switch lowestFree {
+    case _ where !onMacOS: ""
+    case .number(let number):
+      " \(bound): the lowest free descriptor of this process is now \(number), so that is not seen to be the cause, though it may have fallen since the program was started."
+    case .unknown(let code):
+      " \(bound): the lowest free descriptor of this process is not known, as open(\"/dev/null\") failed with errno \(code), \(unsafe String(cString: strerror(code)))."
+    }
+  return
+    "The fix cannot be known from here: look at what the body of the exit test has the program write before it ends by \(status), and whether its standard error went elsewhere, as after a dup2 onto it or a close of it.\(seen)"
 }
 
 public func until(
