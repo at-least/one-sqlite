@@ -2754,9 +2754,14 @@ the steps here. Otherwise look with `ls -l 'F'` what is there now:
        -e '^fts5: ' -e '^CHECK constraint failed in' -e '^NULL value in' | head -n 20
      ```
 
-     Where this shows nothing, and no error either, every line is of the two kinds. A line that it shows, one like `non-TEXT
-     value in` too, or an error, says that the copy is wrong. Tell the owner of each such line all the same, and what is to
-     be done about it once the database is open again:
+     - *It shows a line, one like `non-TEXT value in` too, or an error.* The copy is wrong. It shows 20 lines at the most, and
+       there can be more: one is enough.
+     - *It shows nothing, and no error either.* Every line is of the two kinds, and the copy can be the right one: the owner
+       says so by its rows, as of a copy whose check says `ok`.
+
+     Of a copy that can be the right one, tell the owner of the lines of the two kinds all the same, and what is to be done
+     about them once the database is open again. The command above shows them with the number of each, without its `-v` and
+     with `sort | uniq -c` in the place of `head -n 20`:
      - One that begins with `malformed inverted index for FTS5 table` or `fts5: ` speaks of a full-text index alone, which is
        out of step with its table: a search can fail, or miss a row that the table has. Who wrote the program has it write the
        index anew, by `INSERT INTO "index" ("index") VALUES ('rebuild')` with the name of that index in both places. One that
