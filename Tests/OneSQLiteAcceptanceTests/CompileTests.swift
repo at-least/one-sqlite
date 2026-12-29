@@ -141,6 +141,51 @@ private final class Anchor {}
         "risks causing data races"
       ),
       (
+        "an await in a read that rescues rows",
+        "_ = try await db.readToRescueRows { tx in await Task.yield(); return try tx.rows(\"SELECT 1 AS x\").count }",
+        "a body is synchronous: inside it read and write with the tx it was given"
+      ),
+      (
+        "an await in a read that rescues rows by the writer",
+        "_ = try await db.readToRescueRowsByTheWriter { tx in await Task.yield(); return try tx.rows(\"SELECT 1 AS x\").count }",
+        "a body is synchronous: inside it read and write with the tx it was given"
+      ),
+      (
+        "the transaction of a read that rescues rows captured by a Task",
+        "_ = try await db.readToRescueRows { tx in Task { _ = try tx.rows(\"SELECT 1 AS x\") }; return 1 }",
+        "risks causing data races"
+      ),
+      (
+        "the transaction of a read that rescues rows by the writer captured by a Task",
+        "_ = try await db.readToRescueRowsByTheWriter { tx in Task { _ = try tx.rows(\"SELECT 1 AS x\") }; return 1 }",
+        "risks causing data races"
+      ),
+      (
+        "the transaction of a read that rescues rows returned",
+        "let tx = try await db.readToRescueRows { tx in tx }\n_ = tx",
+        "Sendable"
+      ),
+      (
+        "the transaction of a read that rescues rows by the writer returned",
+        "let tx = try await db.readToRescueRowsByTheWriter { tx in tx }\n_ = tx",
+        "Sendable"
+      ),
+      (
+        "the transaction of a read that rescues rows kept in a variable outside",
+        "var kept: SQLiteReadTx?\n_ = try await db.readToRescueRows { tx in kept = tx }\n_ = kept",
+        "mutation of captured var 'kept' in concurrently-executing code"
+      ),
+      (
+        "the transaction of a read that rescues rows by the writer kept in a variable outside",
+        "var kept: SQLiteWriteTx?\n_ = try await db.readToRescueRowsByTheWriter { tx in kept = tx }\n_ = kept",
+        "mutation of captured var 'kept' in concurrently-executing code"
+      ),
+      (
+        "a write in a read that rescues rows",
+        "_ = try await db.readToRescueRows { tx in try tx.execute(\"DELETE FROM t\") }",
+        "'SQLiteReadTx' has no member 'execute'"
+      ),
+      (
         "the transaction kept in a variable outside",
         "var kept: SQLiteWriteTx?\n_ = try await db.write { tx in kept = tx }\n_ = kept",
         "mutation of captured var 'kept' in concurrently-executing code"
@@ -313,6 +358,8 @@ private final class Anchor {}
           _ = try await db.write(turn: .beforeOrdinaryWritesThatWait) { tx in try tx.execute("DELETE FROM t"); return 1 }
           _ = try await db.read { tx in try tx.rows("SELECT 1 AS x").count }
           _ = try await db.read(within: .seconds(1)) { tx in try tx.rows("SELECT 1 AS x").count }
+          _ = try await db.readToRescueRows { tx in try tx.rows("SELECT 1 AS x").count }
+          _ = try await db.readToRescueRowsByTheWriter { tx in try tx.execute("PRAGMA user_version = 0"); return try tx.rows("SELECT 1 AS x").count }
           let kept: SQL = "SELECT 1 AS x"
           let value: SQLiteValue = try await db.read { tx in try tx.rows(kept)[0]["x"] }
           _ = try await db.writeWithoutForeignKeys { tx in try tx.row("SELECT \\(value) AS x") }

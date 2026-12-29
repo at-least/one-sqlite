@@ -762,6 +762,71 @@ public final class SQLiteDatabase: Sendable {
   ) async throws -> T {
     fatalError("unavailable")
   }
+
+  /// **For README's steps by which rows are saved out of a program whose database lost a file or met a damaged one, and for nothing
+  /// else**: "Watch the files of an open database" and "Have a running program give its rows". One of the readers runs `body`, and what
+  /// it gives can be the last that has a row: a page that this connection has in its memory, or a file that is at no path any more. It
+  /// can as well be a row that is older than the last commit, or of another database's file, and a row that is missing here is no sign
+  /// that there is none. So a program that serves its answers from this gives what must not be given after a loss: a person compares
+  /// what comes out, by those steps.
+  ///
+  /// It refuses nothing by `lossMet` or `damageMet`, asks the system nothing of the files, and runs also where neither has anything, as a
+  /// person or a check can know of a loss before the database does. The value of `body` is returned also where `body` caught the error of a
+  /// damaged file, and an error that leaves `body` is thrown as it is. The transaction ends by a rollback, which takes no page out of the
+  /// memory of the connection.
+  ///
+  /// The wait for a reader and for another program's lock, cancellation, and a `@TaskLocal` in `body` are as `read`'s without a limit.
+  public func readToRescueRows<T: Sendable>(
+    _ body: @Sendable (SQLiteReadTx) throws -> T
+  ) async throws -> T {
+    try await readers.perform(in: Self.readingToRescueRows) { connection in
+      try Self.run(body, with: SQLiteReadTx(connection, readOnly: true))
+    }
+  }
+
+  private static let readingToRescueRows = Lane.Frame(
+    begin: reading.begin, commit: reading.undo, undo: reading.undo, end: { _ in })
+
+  @available(
+    *, unavailable,
+    message:
+      "a body is synchronous: inside it read and write with the tx it was given (tx.rows, tx.row, tx.execute), and await before or after the call"
+  )
+  public func readToRescueRows<T: Sendable>(
+    _ body: @Sendable (SQLiteReadTx) async throws -> T
+  ) async throws -> T {
+    fatalError("unavailable")
+  }
+
+  /// As `readToRescueRows(_:)`, for README's steps alone, by the connection that writes, whose memory can have a row that no reader has.
+  ///
+  /// **It keeps nothing that `body` writes**: the transaction is rolled back whatever `body` does, and the value of `body` is returned. `body`
+  /// is given a transaction that can write for the one statement of those steps that has to, `PRAGMA user_version = 0`, after which SQLite
+  /// reads a long value from the memory of the connection. After a change the rollback takes the pages that were changed out of that
+  /// memory, so the steps say what is read before it; where nothing was changed it takes none.
+  ///
+  /// It takes its turn among the ordinary writes, and holds the write lock while `body` runs. All else is as for `write`.
+  public func readToRescueRowsByTheWriter<T: Sendable>(
+    _ body: @Sendable (SQLiteWriteTx) throws -> T
+  ) async throws -> T {
+    try await writer.perform(in: Self.readingToRescueRowsByTheWriter) { connection in
+      try Self.run(body, with: SQLiteWriteTx(connection))
+    }
+  }
+
+  private static let readingToRescueRowsByTheWriter = Lane.Frame(
+    begin: writing.begin, commit: writing.undo, undo: writing.undo, end: { _ in })
+
+  @available(
+    *, unavailable,
+    message:
+      "a body is synchronous: inside it read and write with the tx it was given (tx.rows, tx.row, tx.execute), and await before or after the call"
+  )
+  public func readToRescueRowsByTheWriter<T: Sendable>(
+    _ body: @Sendable (SQLiteWriteTx) async throws -> T
+  ) async throws -> T {
+    fatalError("unavailable")
+  }
 }
 
 extension SQLiteDatabase {
