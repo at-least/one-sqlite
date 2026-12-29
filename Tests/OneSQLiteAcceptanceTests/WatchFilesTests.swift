@@ -321,6 +321,41 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       return canOneBeWritten
     }
 
+    /// What a check says of the whole file, for a program and in memory that no number of lines makes larger: the first line that speaks
+    /// of damage, by which it stops, and else the lines that say none, of which it keeps the first five and tells how many there are
+    /// more. Of those the file is whole all the same: a full-text index that is out of step, and a row that breaks a rule of its table.
+    /// `check`: `quick_check`, or `integrity_check`, which compares each index with its table too and takes longer.
+    func answerOfTheCheck(
+      _ check: String, by tx: SQLiteReadTx
+    ) throws -> (damage: String?, excused: [String]) {
+      let kinds = [
+        "malformed inverted index for FTS5 table", "fts5: ", "CHECK constraint failed in",
+        "NULL value in",
+      ]
+      struct IsDamaged: Error { let line: String }
+      // SQLite ends a check at 100 lines where it is given no number, and what stands behind 100 excused ones is then not looked at. It
+      // looks at the pages first, and gathers all that it says of them in one text, up to the number. So one line is asked for first,
+      // which a page that is wrong takes, and all lines only where that one was excused: no page is wrong by then.
+      for most in [1, Int(Int32.max)] {
+        var (excused, count) = ([String](), 0)
+        do {
+          let lines = SQL(trusted: "SELECT \"\(check)\" AS \"line\" FROM pragma_\(check)(\(most))")
+          try tx.forEachRow(lines) { row in
+            let line: String = try row["line"]
+            if line == "ok" { return }
+            guard kinds.contains(where: { line.hasPrefix($0) }) else { throw IsDamaged(line: line) }
+            count += 1
+            if count <= 5 { excused.append(line) }
+          }
+        } catch let found as IsDamaged { return (found.line, []) }
+        if count == 0 { break }
+        if most > 1 {
+          return (nil, excused + (count > 5 ? ["and \(count - 5) more of these kinds"] : []))
+        }
+      }
+      return (nil, [])
+    }
+
     /// The way of a program from a SIGTERM, or from a command to quit, to its end. Called once, for whichever comes first. `path`: the
     /// one that `db` was opened at. `watching`: the task that calls `saveIfAFileIsLost`, and after a loss `db.lostFiles()`, each
     /// second. `highestKeys`, asked once the work has stopped: for each table whose highest rows are never deleted, and that no VACUUM can number anew as it has
@@ -360,7 +395,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           // It writes nothing. An older copy that is not in WAL, as `writeCopy(to:)` makes it, is refused as locked, by `db` itself
           let asked = try SQLiteDatabase(path: path, file: .mustExist, busyTimeout: db.busyTimeout)
           second = asked
-          let (lower, lines) = try await asked.read { tx in
+          let (lower, answer) = try await asked.read { tx in
             var lower: [String] = []
             for key in keys {
               let highest: Int? = try tx.value(SQL(trusted: key.question))
@@ -370,17 +405,10 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
                 )
               }
             }
-            return (
-              lower, try tx.values("SELECT \"quick_check\" FROM pragma_quick_check") as [String]
-            )
+            return (lower, try answerOfTheCheck("quick_check", by: tx))
           }
-          // a full-text index that is out of step, and a row that breaks a rule of its table: the file is whole
-          let excused = [
-            "malformed inverted index for FTS5 table", "fts5: ", "CHECK constraint failed in",
-            "NULL value in",
-          ]
-          toTell = lines.filter { line in excused.contains { line.hasPrefix($0) } }
-          let damage = lower + lines.filter { $0 != "ok" && !toTell.contains($0) }
+          toTell = answer.excused
+          let damage = lower + [answer.damage].compactMap { $0 }
           if !damage.isEmpty { await check.note(damage.joined(separator: "; ")) }
         } catch {
           // Whichever error it is: an open that is refused has not said that the file is whole. The look has a file that was lost since
@@ -1433,6 +1461,9 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
         "an older copy of the same length was written over the file, and each reader has the newer pages in its memory"
       case hiddenShorterCopy = "the same with an older copy of a shorter database"
       case hiddenNotInWAL = "the same with an older copy that is not in WAL"
+      case behindAHundredExcusedLines =
+        "an older copy was written over the file, and a hundred excused lines stand before what the check says of it"
+      case aHundredExcusedLines = "the check says nothing but more than a hundred excused lines"
       case aLowerKey = "the highest key is lower than it was"
       case theCheckFails =
         "the question for a highest key fails, as its table is not there, and so the check is not asked"
@@ -1442,7 +1473,9 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       case theLookThrows = "the look for lost files throws"
       var testDescription: String { rawValue }
 
-      var status: Int32 { [.aWrittenIndex, .aRowThatBreaksARule].contains(self) ? 0 : 75 }
+      var status: Int32 {
+        [.aWrittenIndex, .aRowThatBreaksARule, .aHundredExcusedLines].contains(self) ? 0 : 75
+      }
       var isHidden: Bool {
         [.hiddenByTheMemory, .hiddenShorterCopy, .hiddenNotInWAL].contains(self)
       }
@@ -1452,6 +1485,12 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
         case .aWrittenIndex: []
         case .aRowThatBreaksARule:
           ["The database was closed, and its check says: CHECK constraint failed in ruled"]
+        case .aHundredExcusedLines:
+          [
+            "The database was closed, and its check says: CHECK constraint failed in ruled; CHECK constraint failed in ruled; CHECK constraint failed in ruled; CHECK constraint failed in ruled; CHECK constraint failed in ruled; and 145 more of these kinds"
+          ]
+        case .behindAHundredExcusedLines:
+          ["Until its end it has seen this: non-TEXT value in b.v"]
         case .theLookThrows: ["Which files are lost could not be asked"]
         case .theCheckFails:
           ["Until its end it has seen this: the file at "]
@@ -1467,6 +1506,103 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
         case .logLostAsTheWorkStops, .writtenOver, .aLowerKey, .lostBeforeTheClose,
           .logLostBeforeTheClose:
           ["Until its end it has seen this: "]
+        }
+      }
+    }
+
+    /// Every row that is written breaks the CHECK of the table.
+    private static func breakARule(of table: String, times count: Int, in folder: URL) async throws
+    {
+      let wrote = try await shell(
+        "sqlite3 test.db 'PRAGMA ignore_check_constraints = 1; WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < \(count)) INSERT INTO \"\(table)\" SELECT 0 FROM n'",
+        in: folder)
+      try #require(wrote == "", "sqlite3 printed \(wrote)")
+    }
+
+    /// The last page of a table was freed, and is the last of another one since, with the same keys. The older copy gives it back its rows
+    /// of the first, whose tables the log names both anew: every tree is whole, and the highest keys look right. The values are of the
+    /// wrong type alone.
+    private static func writeAnOlderCopyOverAPageThatChangedItsTable(
+      of db: SQLiteDatabase, in folder: URL
+    ) async throws {
+      // ten rows fill a page
+      let text = String(repeating: "n", count: 380)
+      @Sendable func add(_ keys: ClosedRange<Int>, toA: Bool, _ tx: SQLiteWriteTx) throws {
+        for key in keys {
+          if toA {
+            try tx.execute("INSERT INTO \"a\" VALUES (\(key), \(key), \(text))")
+          } else {
+            try tx.execute("INSERT INTO \"b\" VALUES (\(key), \("b"), \(text))")
+          }
+        }
+      }
+      try await db.write { tx in
+        try tx.execute(
+          "CREATE TABLE \"a\" (\"id\" INTEGER PRIMARY KEY, \"v\" INT, \"w\" TEXT) STRICT")
+        try tx.execute(
+          "CREATE TABLE \"b\" (\"id\" INTEGER PRIMARY KEY, \"v\" TEXT, \"w\" TEXT) STRICT")
+        // SQLite looks at the table that was made last first
+        try tx.execute("CREATE TABLE \"broken\" (\"x\" INTEGER CHECK (\"x\" > 0)) STRICT")
+        try add(1...30, toA: false, tx)
+        try add(1...110, toA: true, tx)
+      }
+      try await breakARule(of: "broken", times: 150, in: folder)
+      try await db.emptyWriteAheadLog()
+      try #require(try await shell("cp test.db before", in: folder) == "")
+      try await db.write { tx in
+        try tx.execute("DELETE FROM \"a\" WHERE \"id\" > 100")
+        try add(101...110, toA: false, tx)
+      }
+      try await db.emptyWriteAheadLog()
+      try #require(try await shell("cat before > test.db", in: folder) == "")
+      try await db.write { tx in
+        try add(111...130, toA: false, tx)
+        try add(201...220, toA: true, tx)
+      }
+      let lines = try await shell(
+        """
+        mkdir look; cp test.db test.db-wal look; cd look
+        sqlite3 test.db 'PRAGMA quick_check' | uniq -c | sed 's/^ *//'
+        sqlite3 test.db 'PRAGMA quick_check(100000)' | uniq -c | sed 's/^ *//'
+        """, in: folder)
+      try #require(
+        lines == """
+          100 CHECK constraint failed in broken
+          150 CHECK constraint failed in broken
+          10 non-TEXT value in b.v
+
+          """,
+        "ten values behind 150 excused lines tell the older copy, and the check says \(lines)")
+    }
+
+    /// Far more lines than may be kept, each of them long, for every one of which SQLite reads one row.
+    @Test func theAnswerOfACheckOfAHundredThousandLinesIsShortAndItsMemoryFollowsNone() async throws
+    {
+      try await withScratch { folder in
+        let db = try await freshDatabase(folder)
+        let name = String(repeating: "r", count: 1000)
+        try await db.write { tx in
+          try tx.execute(
+            "CREATE TABLE \(identifier: name) (\"x\" INTEGER CHECK (\"x\" > 0)) STRICT")
+        }
+        try await Self.breakARule(of: name, times: 100_000, in: folder)
+        try await db.closeWithEveryFileThere()
+        await #expect(processExitsWith: .success) {
+          [path = folder.appending(path: "test.db").path as String] in
+          let db = try SQLiteDatabase(path: path, file: .mustExist)
+          let program = Program()
+          let one: SQL = "SELECT \"quick_check\" FROM pragma_quick_check(100)"
+          _ = try await db.read { tx in try tx.values(one) as [String] }
+          let before = try mostMemory()
+          let answer = try await db.read { tx in try program.answerOfTheCheck("quick_check", by: tx)
+          }
+          let more = try mostMemory() - before
+          #expect(answer.damage == nil)
+          #expect(answer.excused.count == 6)
+          #expect(answer.excused.last == "and 99995 more of these kinds")
+          // the lines are 100 MB
+          #expect(more < 20_000, "it took \(more) kB more, and the lines are 100,000 kB")
+          try await db.closeWithEveryFileThere()
         }
       }
     }
@@ -1547,6 +1683,9 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
                 try writeTheOldCopyOverTheFile()
               } catch { Issue.record("the loss as the work stops failed with \(error)") }
             }
+          case .aHundredExcusedLines: try await Self.breakARule(of: "ruled", times: 150, in: folder)
+          case .behindAHundredExcusedLines:
+            try await Self.writeAnOlderCopyOverAPageThatChangedItsTable(of: db, in: folder)
           case .hiddenByTheMemory, .hiddenShorterCopy, .hiddenNotInWAL:
             if met != .hiddenNotInWAL {
               try #require(
@@ -2485,7 +2624,8 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
     "/// Called until it returns true", "/// What the readers of `db` give",
     "/// Asked before each open of the database", "/// The first line by which a check",
     "/// What a person was shown of the losses",
-    "/// The way of a program from a SIGTERM", "/// The `within` of `end`",
+    "/// What a check says of the whole file", "/// The way of a program from a SIGTERM",
+    "/// The `within` of `end`",
     "/// The one way out of a program",
   ])
   func theProgramOfREADMEIsTheOneTestedHere(_ firstWords: String) throws {
@@ -2501,4 +2641,20 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       "README's program under \"Watch the files of an open database\" is not the one of this file: write there what stands here"
     )
   }
+}
+
+/// The most memory this process has had at one time, in kilobytes.
+private func mostMemory() throws -> Int {
+  #if os(Linux)
+    // not getrusage, which counts from the program that started this one
+    let status = try String(contentsOfFile: "/proc/self/status", encoding: .utf8)
+    let line = try #require(
+      status.split(separator: "\n").first { $0.hasPrefix("VmHWM:") }, "/proc/self/status: \(status)"
+    )
+    return try #require(line.split(separator: " ").dropFirst().first.flatMap { Int($0) }, "\(line)")
+  #else
+    var usage = rusage()
+    try #require(unsafe getrusage(RUSAGE_SELF, &usage) == 0, "getrusage gave the error \(errno)")
+    return usage.ru_maxrss / 1024
+  #endif
 }

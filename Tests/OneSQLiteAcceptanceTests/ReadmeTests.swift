@@ -81,11 +81,19 @@ import Testing
       let db = try! SQLiteDatabase(path: "app.db", file: .mustExist)
       """
 
-    /// This one and the next two are of README itself, for its blocks that call what another one has.
+    /// This one and the next three are of README itself, for its blocks that call what another one has.
     private static let asking = """
       import OneSQLite
 
       func askEachReader(of db: SQLiteDatabase, _ statement: String) async -> [String] { [] }
+      """
+
+    private static let checking = """
+      import OneSQLite
+
+      func answerOfTheCheck(
+        _ check: String, by tx: SQLiteReadTx
+      ) throws -> (damage: String?, excused: [String]) { (nil, []) }
       """
 
     private static let remembering = """
@@ -166,6 +174,9 @@ import Testing
                 if !block.code.contains("let db = ") { files["database.swift"] = Self.database }
                 if !block.code.contains("func askEachReader(") {
                   files["asking.swift"] = Self.asking
+                }
+                if !block.code.contains("func answerOfTheCheck(") {
+                  files["checking.swift"] = Self.checking
                 }
                 if !block.code.contains("actor DamageThatACheckFound ") {
                   files["remembering.swift"] = Self.remembering

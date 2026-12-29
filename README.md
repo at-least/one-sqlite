@@ -751,7 +751,9 @@ func saveIfAFileIsLost(
   **A line of one of the two kinds that step 5 of "A file that was replaced during the open" below excuses is not
   noted**: it does not say that the file is damaged, and `check` never takes back what it was given, so the program
   would stop its work for good over a whole file. The program works on, and tells a person of the line. That step says
-  for each kind what is done about it: a full-text index is written anew by the program itself, while it runs.
+  for each kind what is done about it: a full-text index is written anew by the program itself, while it runs. It also says
+  that a check without a number ends at 100 lines, with such ones alone where there are so many: `answerOfTheCheck`, in the
+  code below, asks for all, keeps few, and gives the line that is to be noted as `damage` and the others as `excused`.
 
   **Before its own `PRAGMA integrity_check` or `quick_check`, and in the same `db.read`, a program runs a small query of
   each full-text index, and passes over that query's error**: SQLite can else call a sound index wrong once another
@@ -761,10 +763,10 @@ func saveIfAFileIsLost(
   ```swift
   import OneSQLite
 
-  let lines = try await db.read { tx in
+  let (damage, excused) = try await db.read { tx in
     // this line once for each full-text index, with the name of that index in the place of notes_fts
     _ = try? tx.values("SELECT \"rowid\" FROM \"notes_fts\" LIMIT 1") as [Int]
-    return try tx.values("PRAGMA integrity_check") as [String]
+    return try answerOfTheCheck("integrity_check", by: tx)
   }
   ```
 
@@ -1015,6 +1017,41 @@ stands below it:
 import Foundation
 import OneSQLite
 
+/// What a check says of the whole file, for a program and in memory that no number of lines makes larger: the first line that speaks
+/// of damage, by which it stops, and else the lines that say none, of which it keeps the first five and tells how many there are
+/// more. Of those the file is whole all the same: a full-text index that is out of step, and a row that breaks a rule of its table.
+/// `check`: `quick_check`, or `integrity_check`, which compares each index with its table too and takes longer.
+func answerOfTheCheck(
+  _ check: String, by tx: SQLiteReadTx
+) throws -> (damage: String?, excused: [String]) {
+  let kinds = [
+    "malformed inverted index for FTS5 table", "fts5: ", "CHECK constraint failed in",
+    "NULL value in",
+  ]
+  struct IsDamaged: Error { let line: String }
+  // SQLite ends a check at 100 lines where it is given no number, and what stands behind 100 excused ones is then not looked at. It
+  // looks at the pages first, and gathers all that it says of them in one text, up to the number. So one line is asked for first,
+  // which a page that is wrong takes, and all lines only where that one was excused: no page is wrong by then.
+  for most in [1, Int(Int32.max)] {
+    var (excused, count) = ([String](), 0)
+    do {
+      let lines = SQL(trusted: "SELECT \"\(check)\" AS \"line\" FROM pragma_\(check)(\(most))")
+      try tx.forEachRow(lines) { row in
+        let line: String = try row["line"]
+        if line == "ok" { return }
+        guard kinds.contains(where: { line.hasPrefix($0) }) else { throw IsDamaged(line: line) }
+        count += 1
+        if count <= 5 { excused.append(line) }
+      }
+    } catch let found as IsDamaged { return (found.line, []) }
+    if count == 0 { break }
+    if most > 1 {
+      return (nil, excused + (count > 5 ? ["and \(count - 5) more of these kinds"] : []))
+    }
+  }
+  return (nil, [])
+}
+
 /// The way of a program from a SIGTERM, or from a command to quit, to its end. Called once, for whichever comes first. `path`: the
 /// one that `db` was opened at. `watching`: the task that calls `saveIfAFileIsLost`, and after a loss `db.lostFiles()`, each
 /// second. `highestKeys`, asked once the work has stopped: for each table whose highest rows are never deleted, and that no VACUUM can number anew as it has
@@ -1054,7 +1091,7 @@ func stopTheWorkAndEnd(
       // It writes nothing. An older copy that is not in WAL, as `writeCopy(to:)` makes it, is refused as locked, by `db` itself
       let asked = try SQLiteDatabase(path: path, file: .mustExist, busyTimeout: db.busyTimeout)
       second = asked
-      let (lower, lines) = try await asked.read { tx in
+      let (lower, answer) = try await asked.read { tx in
         var lower: [String] = []
         for key in keys {
           let highest: Int? = try tx.value(SQL(trusted: key.question))
@@ -1064,17 +1101,10 @@ func stopTheWorkAndEnd(
             )
           }
         }
-        return (
-          lower, try tx.values("SELECT \"quick_check\" FROM pragma_quick_check") as [String]
-        )
+        return (lower, try answerOfTheCheck("quick_check", by: tx))
       }
-      // a full-text index that is out of step, and a row that breaks a rule of its table: the file is whole
-      let excused = [
-        "malformed inverted index for FTS5 table", "fts5: ", "CHECK constraint failed in",
-        "NULL value in",
-      ]
-      toTell = lines.filter { line in excused.contains { line.hasPrefix($0) } }
-      let damage = lower + lines.filter { $0 != "ok" && !toTell.contains($0) }
+      toTell = answer.excused
+      let damage = lower + [answer.damage].compactMap { $0 }
       if !damage.isEmpty { await check.note(damage.joined(separator: "; ")) }
     } catch {
       // Whichever error it is: an open that is refused has not said that the file is whole. The look has a file that was lost since
@@ -1238,10 +1268,10 @@ to the person: the one of `end` stands in its place.
   writes alone has in its memory is not read, and the readers have a turn for sure only where `within` is more than four
   times the `busyTimeout`.
 - **The stop time of the unit is the sum of these**, in seconds, each as long as it can last:
-  - What the two questions before `db.close()` take, of which the check reads the whole file, so try it, and twice the
-    `busyTimeout` more: the second database can wait for the lock of a program that reads the log anew after another one was
-    killed, and the open of an older copy that is not in WAL waits the whole of it before it is refused. Meanwhile the program has
-    ten files more open.
+  - What the two questions before `db.close()` take, of which the check reads the whole file, and reads it a second time where
+    it gives a line that is excused, so try it so, and twice the `busyTimeout` more: the second database can wait for the lock
+    of a program that reads the log anew after another one was killed, and the open of an older copy that is not in WAL waits
+    the whole of it before it is refused. Meanwhile the program has ten files more open.
   - What `stopWork()` waits for. The connection that writes and the readers work side by side, so **take the longer of these
     two, and not both**:
     - *The connection that writes*: the longest of the calls that the program makes there. A `vacuum()` counts as long as it
@@ -1853,9 +1883,9 @@ In every other case:
        and the permissions as step 4 says, and end them all. What one of them writes at its end is one more answer. Of a
        program that had ended before and gave nothing, the copy of `F` and `L` is the answer. Where `sqlite3` says
        "malformed" of that copy, or its `PRAGMA integrity_check` says anything but `ok` and the lines that step 5 of "A file
-       that was replaced during the open" excuses, take step 2 of "Read the rows out of a damaged file" below with a new
-       copy of the two, but for its last point, which begins with "Where there is a backup": the `rows.db` that you then
-       have is the answer, and that copy is not taken as the backup.
+       that was replaced during the open" excuses, asked for as that step says, take step 2 of "Read the rows out of a
+       damaged file" below with a new copy of the two, but for its last point, which begins with "Where there is a backup":
+       the `rows.db` that you then have is the answer, and that copy is not taken as the backup.
      - Take the copy that lacks the fewest rows as the backup in "Write copied rows into a backup" below. That of `F` and
        `L`, with its log, is one of those to choose from. Make its database of step 1 for each program apart, as the
        statements of one replace a row of the other that has the same key. Then take its step 2 with one of these databases,
@@ -1893,9 +1923,9 @@ In every other case:
      **Before you open the database again, compare what you are about to open with these answers too**, also where you have
      put it at the path already. Copy the file, with the log and the journal that go with it, to a new folder, and look at it
      there. Where `sqlite3` says "malformed" of the two, or its `PRAGMA integrity_check` says anything but `ok` and the lines
-     that step 5 of "A file that was replaced during the open" excuses, the log fits the file no longer, as a program changed
-     the file without it. Take the second point of step 4 of "A log without its database" with the two first, and compare the
-     file with which that ends.
+     that step 5 of "A file that was replaced during the open" excuses, asked for as that step says, the log fits the file no
+     longer, as a program changed the file without it. Take the second point of step 4 of "A log without its database" with
+     the two first, and compare the file with which that ends.
 
      A row that was given a new key by a step is not lacking: look for it under that key. Where it lacks one of their rows,
      or has another value for one that the owner has not chosen yet, open that copy with `sqlite3`, and give it `PRAGMA
@@ -2379,14 +2409,14 @@ mounted, the database is whole on it, and these steps would make another one in 
      that is damaged without its log. Copy the file to a new folder, under the name of `F`, with the log and the journal that
      were kept together with it as a backup, where there are any, and with no other. Open that copy with `sqlite3`, and give
      it `PRAGMA integrity_check`:
-     - *It answers `ok`, or nothing but lines that step 5 of "A file that was replaced during the open" below excuses.* Of
-       each such line tell the owner what that step says of it: it is no reason not to take the file. The answer says that no
-       page is damaged, and not that no row is missing: where the log was lost, nothing in the file tells of the writes that
-       were in it. So show the owner of the data how many rows each table has and which is the last, and, where there is a
-       backup, how the two differ, by the `EXCEPT` of "Write copied rows into a backup" below in both directions. The keys
-       show no gap where the last rows are missing: ask what the last key was, and name every key after the last one that the
-       file has. The file is whole, and the next point is not for it, but where it is known that something cut it or wrote
-       over it.
+     - *It answers `ok`, or nothing but lines that step 5 of "A file that was replaced during the open" below excuses, also
+       where it is asked once more for all lines, as that step says.* Of each such line tell the owner what that step says of
+       it: it is no reason not to take the file. The answer says that no page is damaged, and not that no row is missing:
+       where the log was lost, nothing in the file tells of the writes that were in it. So show the owner of the data how
+       many rows each table has and which is the last, and, where there is a backup, how the two differ, by the `EXCEPT` of
+       "Write copied rows into a backup" below in both directions. The keys show no gap where the last rows are missing: ask
+       what the last key was, and name every key after the last one that the file has. The file is whole, and the next point
+       is not for it, but where it is known that something cut it or wrote over it.
      - *It answers an error, or any line that is not excused there*, alone or beside others that are. The file is damaged. Do
        not copy it to `F`, and take the next point with it.
    - Where no program gave a copy or rows, and the file was emptied, cut, written over or damaged, take "Read the rows out
@@ -2561,8 +2591,18 @@ the steps here. Otherwise look with `ls -l 'F'` what is there now:
    - A copy that a program wrote by `db.writeCopy(to:)` is one file more to look at, alone.
    - Show the owner the rows of each. An `ok` of `PRAGMA integrity_check` proves nothing: a mix gives it too, and a file that
      a journal has cut to no bytes. Any other answer says that the copy is wrong, but for the lines of two kinds, which a
-     right copy gives too. Tell the owner of each such line all the same, and what is to be done about it once the database is
-     open again:
+     right copy gives too. **The check ends at 100 lines, so a hundred of these can stand before one that says that the copy
+     is wrong.** Where every line that it gives is of the two kinds, ask once more, for all lines, and have only those shown
+     that are of neither:
+
+     ```sh
+     sqlite3 "<the copy>" 'PRAGMA integrity_check(2147483647)' | grep -v -e '^malformed inverted index for FTS5 table' \
+       -e '^fts5: ' -e '^CHECK constraint failed in' -e '^NULL value in' | head -n 20
+     ```
+
+     Where this shows nothing, and no error either, every line is of the two kinds. A line that it shows, one like `non-TEXT
+     value in` too, or an error, says that the copy is wrong. Tell the owner of each such line all the same, and what is to
+     be done about it once the database is open again:
      - One that begins with `malformed inverted index for FTS5 table` or `fts5: ` speaks of a full-text index alone, which is
        out of step with its table: a search can fail, or miss a row that the table has. Who wrote the program has it write the
        index anew, by `INSERT INTO "index" ("index") VALUES ('rebuild')` with the name of that index in both places. One that
