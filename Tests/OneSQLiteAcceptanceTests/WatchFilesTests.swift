@@ -1990,9 +1990,9 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
         await #expect(processExitsWith: .exitCode(75)) { [folder = folder as URL] in
           let held = folder.appending(path: "held.db").path
           let holder = try Child(
-            "/usr/bin/env",
+            try productsFolder().appending(path: "sqlite3").path,
             arguments: [
-              "sqlite3", held, "PRAGMA locking_mode = EXCLUSIVE", "PRAGMA journal_mode = WAL",
+              held, "PRAGMA locking_mode = EXCLUSIVE", "PRAGMA journal_mode = WAL",
               "CREATE TABLE \"h\" (\"x\" INTEGER) STRICT",
               ".shell echo it holds the file; kill -STOP $PPID",
             ])

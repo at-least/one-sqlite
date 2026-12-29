@@ -173,7 +173,9 @@ if lostErrors != nil || lostSince != nil {
   while threadsOfTheDatabase() > 0 { usleep(1000) }
   print("it goes on")
   #if canImport(Darwin)
-    print("F_GETNOSIGPIPE of its standard error: \(fcntl(STDERR_FILENO, F_GETNOSIGPIPE))")
+    if lostErrors != nil {
+      print("F_GETNOSIGPIPE of its standard error: \(fcntl(STDERR_FILENO, F_GETNOSIGPIPE))")
+    }
   #endif
   exit(0)
 }
