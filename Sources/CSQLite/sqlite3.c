@@ -248748,6 +248748,8 @@ struct Fts5Config {
   int bLock;                      /* True when table is preparing statement */
   int bInsttokenQuery;            /* Current query uses fts5_insttoken() */
 
+  int bInFlush;                   /* True while writing pending data to disk */
+
   /* Values loaded from the %_config table */
   int iVersion;                   /* fts5 file format 'version' */
   int iCookie;                    /* Incremented when %_config is modified */
@@ -257692,7 +257694,6 @@ struct Fts5Index {
   /* Error state. */
   int rc;                         /* Current error code */
   int flushRc;
-  int bInSync;                    /* True while inside sqlite3Fts5IndexSync() */
 
   /* State used by the fts5DataXXX() functions. */
   sqlite3_blob *pReader;          /* RO incr-blob open on %_data table */
@@ -263432,6 +263433,8 @@ static void fts5FlushOneHash(Fts5Index *p){
 ** Flush any data stored in the in-memory hash tables to the database.
 */
 static void fts5IndexFlush(Fts5Index *p){
+  if( p->pConfig->bInFlush ) return;
+
   /* Unless it is empty, flush the hash table to disk */
   if( p->flushRc ){
     p->rc = p->flushRc;
@@ -263439,7 +263442,9 @@ static void fts5IndexFlush(Fts5Index *p){
   }
   if( p->nPendingData || p->nContentlessDelete ){
     assert( p->pHash );
+    p->pConfig->bInFlush = 1;
     fts5FlushOneHash(p);
+    p->pConfig->bInFlush = 0;
     if( p->rc==SQLITE_OK ){
       sqlite3Fts5HashClear(p->pHash);
       p->nPendingData = 0;
@@ -264436,17 +264441,9 @@ static int sqlite3Fts5IndexBeginWrite(Fts5Index *p, int bDelete, i64 iRowid){
 */
 static int sqlite3Fts5IndexSync(Fts5Index *p){
   assert( p->rc==SQLITE_OK );
-  /* Flushing may run internal SQL statements (e.g. secure-delete updates of
-  ** the %_idx table). If such a statement opens a statement journal it
-  ** invokes the xSavepoint() method of this same table, which lands back
-  ** here before the outer flush has cleared the hash table. Without this
-  ** guard that recurses until the stack overflows. The outer flush is still
-  ** running and will write everything out, so the nested call is a no-op. */
-  if( p->bInSync ) return SQLITE_OK;
-  p->bInSync = 1;
+  assert( p->pConfig->bInFlush==0 );
   fts5IndexFlush(p);
   fts5IndexCloseReader(p);
-  p->bInSync = 0;
   return fts5IndexReturn(p);
 }
 
@@ -268184,13 +268181,13 @@ static int fts5SorterNext(Fts5Cursor *pCsr){
 
 
 /*
-** Set the FTS5CSR_REQUIRE_RESEEK flag on all FTS5_PLAN_MATCH cursors
-** open on table pTab.
+** Set the FTS5CSR_REQUIRE_RESEEK flag on all FTS5_PLAN_MATCH and
+** FTS5_PLAN_SOURCE cursors open on table pTab.
 */
 static void fts5TripCursors(Fts5FullTable *pTab){
   Fts5Cursor *pCsr;
   for(pCsr=pTab->pGlobal->pCsr; pCsr; pCsr=pCsr->pNext){
-    if( pCsr->ePlan==FTS5_PLAN_MATCH
+    if( (pCsr->ePlan==FTS5_PLAN_MATCH || pCsr->ePlan==FTS5_PLAN_SOURCE)
      && pCsr->base.pVtab==(sqlite3_vtab*)pTab
     ){
       CsrFlagSet(pCsr, FTS5CSR_REQUIRE_RESEEK);
@@ -272774,10 +272771,15 @@ static int sqlite3Fts5StorageRowCount(Fts5Storage *p, i64 *pnRow){
 ** Flush any data currently held in-memory to disk.
 */
 static int sqlite3Fts5StorageSync(Fts5Storage *p){
+  Fts5Config *pConfig = p->pConfig;
   int rc = SQLITE_OK;
-  i64 iLastRowid = sqlite3_last_insert_rowid(p->pConfig->db);
+  i64 iLastRowid = sqlite3_last_insert_rowid(pConfig->db);
+
+  if( pConfig->bInFlush ) return SQLITE_OK;
   if( p->bTotalsValid ){
+    pConfig->bInFlush = 1;
     rc = fts5StorageSaveTotals(p);
+    pConfig->bInFlush = 0;
     if( rc==SQLITE_OK ){
       p->bTotalsValid = 0;
     }
@@ -272785,7 +272787,7 @@ static int sqlite3Fts5StorageSync(Fts5Storage *p){
   if( rc==SQLITE_OK ){
     rc = sqlite3Fts5IndexSync(p->pIndex);
   }
-  sqlite3_set_last_insert_rowid(p->pConfig->db, iLastRowid);
+  sqlite3_set_last_insert_rowid(pConfig->db, iLastRowid);
   return rc;
 }
 

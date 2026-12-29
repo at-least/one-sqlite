@@ -1,0 +1,107 @@
+Check-in: https://sqlite.org/src/info/fbc3da7601
+Parent: https://sqlite.org/src/info/deb2b9a47f
+Day: 2026-12-28
+Branch: trunk
+Changes: ext/fts5/fts5Int.h
+Changes: ext/fts5/fts5_index.c
+Changes: ext/fts5/fts5_storage.c
+Bug: https://sqlite.org/bugs/forumpost/b948537dab
+CVE: CVE-2026-161338
+
+SQLite's words:
+  Take further steps to prevent fts5 from attempting re-entrant flushes of its internal tables to disk. Report
+  2026-12-28T06:46:45Z.
+
+Two of the seven hunks do not apply by themselves, those that begin at sqlite3Fts5IndexSync() of ext/fts5/fts5_index.c and
+at sqlite3Fts5StorageSync() of ext/fts5/fts5_storage.c: the amalgamation writes "static int" before each of the two names,
+and the source file "int". With that word put before the name in the two hunks they applied. The lines that this patch adds
+and removes are those of SQLite's three diffs, compared by a program.
+
+The tests of this package hold it by the cases 7 and 9 of SQLite's ext/fts5/test/fts5savepoint.test at a8ebd42853. The cases
+6 and 8 need SAVEPOINT, which the package refuses: without this patch each ends the process, and with it each gives the
+right answer. What each of the four needs is the check in sqlite3Fts5StorageSync(). No test of this package fails without the
+one in fts5IndexFlush() alone, and none of the four cases does, under AddressSanitizer too.
+
+--- a/Sources/CSQLite/sqlite3.c
++++ b/Sources/CSQLite/sqlite3.c
+@@ -248748,6 +248748,8 @@ struct Fts5Config {
+   int bLock;                      /* True when table is preparing statement */
+   int bInsttokenQuery;            /* Current query uses fts5_insttoken() */
+ 
++  int bInFlush;                   /* True while writing pending data to disk */
++
+   /* Values loaded from the %_config table */
+   int iVersion;                   /* fts5 file format 'version' */
+   int iCookie;                    /* Incremented when %_config is modified */
+@@ -257692,7 +257694,6 @@ struct Fts5Index {
+   /* Error state. */
+   int rc;                         /* Current error code */
+   int flushRc;
+-  int bInSync;                    /* True while inside sqlite3Fts5IndexSync() */
+ 
+   /* State used by the fts5DataXXX() functions. */
+   sqlite3_blob *pReader;          /* RO incr-blob open on %_data table */
+@@ -263432,6 +263433,8 @@ static void fts5FlushOneHash(Fts5Index *p){
+ ** Flush any data stored in the in-memory hash tables to the database.
+ */
+ static void fts5IndexFlush(Fts5Index *p){
++  if( p->pConfig->bInFlush ) return;
++
+   /* Unless it is empty, flush the hash table to disk */
+   if( p->flushRc ){
+     p->rc = p->flushRc;
+@@ -263439,7 +263442,9 @@ static void fts5IndexFlush(Fts5Index *p){
+   }
+   if( p->nPendingData || p->nContentlessDelete ){
+     assert( p->pHash );
++    p->pConfig->bInFlush = 1;
+     fts5FlushOneHash(p);
++    p->pConfig->bInFlush = 0;
+     if( p->rc==SQLITE_OK ){
+       sqlite3Fts5HashClear(p->pHash);
+       p->nPendingData = 0;
+@@ -264436,17 +264441,9 @@ static int sqlite3Fts5IndexBeginWrite(Fts5Index *p, int bDelete, i64 iRowid){
+ */
+ static int sqlite3Fts5IndexSync(Fts5Index *p){
+   assert( p->rc==SQLITE_OK );
+-  /* Flushing may run internal SQL statements (e.g. secure-delete updates of
+-  ** the %_idx table). If such a statement opens a statement journal it
+-  ** invokes the xSavepoint() method of this same table, which lands back
+-  ** here before the outer flush has cleared the hash table. Without this
+-  ** guard that recurses until the stack overflows. The outer flush is still
+-  ** running and will write everything out, so the nested call is a no-op. */
+-  if( p->bInSync ) return SQLITE_OK;
+-  p->bInSync = 1;
++  assert( p->pConfig->bInFlush==0 );
+   fts5IndexFlush(p);
+   fts5IndexCloseReader(p);
+-  p->bInSync = 0;
+   return fts5IndexReturn(p);
+ }
+ 
+@@ -272774,10 +272771,15 @@ static int sqlite3Fts5StorageRowCount(Fts5Storage *p, i64 *pnRow){
+ ** Flush any data currently held in-memory to disk.
+ */
+ static int sqlite3Fts5StorageSync(Fts5Storage *p){
++  Fts5Config *pConfig = p->pConfig;
+   int rc = SQLITE_OK;
+-  i64 iLastRowid = sqlite3_last_insert_rowid(p->pConfig->db);
++  i64 iLastRowid = sqlite3_last_insert_rowid(pConfig->db);
++
++  if( pConfig->bInFlush ) return SQLITE_OK;
+   if( p->bTotalsValid ){
++    pConfig->bInFlush = 1;
+     rc = fts5StorageSaveTotals(p);
++    pConfig->bInFlush = 0;
+     if( rc==SQLITE_OK ){
+       p->bTotalsValid = 0;
+     }
+@@ -272785,7 +272787,7 @@ static int sqlite3Fts5StorageSync(Fts5Storage *p){
+   if( rc==SQLITE_OK ){
+     rc = sqlite3Fts5IndexSync(p->pIndex);
+   }
+-  sqlite3_set_last_insert_rowid(p->pConfig->db, iLastRowid);
++  sqlite3_set_last_insert_rowid(pConfig->db, iLastRowid);
+   return rc;
+ }
+ 

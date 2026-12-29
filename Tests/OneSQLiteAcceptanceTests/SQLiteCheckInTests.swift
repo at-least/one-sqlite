@@ -270,4 +270,116 @@ import Testing
       try await db.closeWithEveryFileThere()
     }
   }
+
+  /// fbc3da7601, fts5savepoint.test 7: rows of an index are deleted while a query reads it, and a foreign key on one of the
+  /// index's own tables makes SQLite open a savepoint within that delete, at which the index wrote its pages a second time. The
+  /// case deletes them by a trigger that `PRAGMA recursive_triggers` lets fire, which the package has no way to turn on: here a
+  /// cascade fires it. Without the change the tests' process ends here with signal 11, as SQLite reads memory that it freed.
+  @Test func rowsDeletedWhileTheirIndexIsReadAreGoneWhereAKeyNamesTheIndexsOwnTable() async throws {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      try await write(
+        [
+          "CREATE VIRTUAL TABLE ft USING fts5(a, tokendata=1)",
+          "INSERT INTO ft (ft, rank) VALUES ('secure-delete', 1)",
+          "INSERT INTO ft (rowid, a) VALUES (1, 'aaa w1'), (2, 'aaa w2'), (3, 'aaa w3')",
+          "CREATE TABLE log (x INTEGER PRIMARY KEY)",
+          "CREATE TABLE entry (x INTEGER PRIMARY KEY REFERENCES log ON DELETE CASCADE)",
+          "INSERT INTO log SELECT rowid FROM ft",
+          "INSERT INTO entry SELECT rowid FROM ft",
+          "CREATE TRIGGER trg BEFORE DELETE ON entry BEGIN DELETE FROM ft WHERE rowid = old.x; END",
+          "CREATE TABLE fk_child (k REFERENCES ft_config(k))",
+          "INSERT OR REPLACE INTO log SELECT rowid FROM ft WHERE ft MATCH 'aaa'",
+          "INSERT INTO ft (ft) VALUES ('integrity-check')",
+        ], into: db)
+      let left: [Int] = try await db.read { tx in try tx.values("SELECT rowid FROM ft") }
+      #expect(left == [])
+      let logged: [Int] = try await db.read { tx in try tx.values("SELECT x FROM log ORDER BY x") }
+      #expect(logged == [1, 2, 3])
+      try await db.closeWithEveryFileThere()
+    }
+  }
+
+  /// fbc3da7601, fts5savepoint.test 9.1 and 9.2: a table with a foreign key on the pages of an index. The case opens savepoints,
+  /// which the package refuses: here an INSERT of two rows opens one. Without the change that INSERT is refused with "bad
+  /// parameter or other API misuse", and the whole write is taken back. A write that goes on after it can commit a damaged index.
+  @Test(arguments: [0, 1])
+  func aWriteOfSeveralStatementsIsCommittedWhereAKeyNamesTheIndexsPages(secureDelete: Int)
+    async throws
+  {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      try await write(
+        [
+          "CREATE VIRTUAL TABLE ft USING fts5(a)",
+          "INSERT INTO ft (ft, rank) VALUES ('secure-delete', \(secureDelete))",
+          "INSERT INTO ft (rowid, a) VALUES (1, 'aaa'), (2, 'bbb')",
+          "CREATE TABLE child (s REFERENCES ft_data(id))",
+        ], into: db)
+      try await db.write { tx in
+        try tx.execute("INSERT INTO ft (rowid, a) VALUES (100, 'x')")
+        try tx.execute("INSERT INTO ft (rowid, a) VALUES (101, 'y'), (102, 'y')")
+        try tx.execute("DELETE FROM ft WHERE rowid = 2")
+        try tx.execute("INSERT INTO ft (rowid, a) VALUES (50, 'z')")
+      }
+      try await write(["INSERT INTO ft (ft) VALUES ('integrity-check')"], into: db)
+      let left: [Int] = try await db.read { tx in
+        try tx.values("SELECT rowid FROM ft ORDER BY rowid")
+      }
+      #expect(left == [1, 50, 100, 101, 102])
+      try await db.closeWithEveryFileThere()
+    }
+  }
+
+  /// a8ebd42853, fts5savepoint.test 10: `highlight()` as the rank reads the view that holds the index's text, the view reads an
+  /// fts5vocab table of a second index, and the savepoint that this ends writes the first index's pages under the query. For
+  /// that the index has to take itself for deeper in savepoints than it is. The case opens savepoints, which the package
+  /// refuses: here a trigger takes back a write from within a statement, after which the index keeps that statement's depth.
+  /// Without the change the query is refused with "database disk image is malformed", though the file is whole.
+  @Test func aQueryOrderedByARankThatReadsAnotherIndexFindsItsRowsInTheWriteThatChangedBoth()
+    async throws
+  {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      try await write(
+        [
+          "CREATE TABLE base (id INTEGER PRIMARY KEY, a)",
+          "CREATE VIRTUAL TABLE t2 USING fts5(x)",
+          "CREATE VIRTUAL TABLE t2v USING fts5vocab(t2, row)",
+          "INSERT INTO t2 (t2, rank) VALUES ('secure-delete', 1)",
+          "INSERT INTO t2 (rowid, x) VALUES (2, 'foo')",
+          "CREATE VIEW cv (id, a) AS SELECT id, a FROM base WHERE (SELECT count(*) FROM t2v) >= 0",
+          "CREATE VIRTUAL TABLE u USING fts5(a, content=cv, content_rowid=id)",
+          "INSERT INTO u (u, rank) VALUES ('pgsz', 32)",
+          """
+          WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 20)
+            INSERT INTO base SELECT i, 'aaa w' || i FROM c
+          """,
+          "INSERT INTO u (rowid, a) SELECT id, a FROM base",
+          "INSERT INTO u (rowid, a) VALUES (900, 'first')",
+          """
+          CREATE TRIGGER stop BEFORE INSERT ON t2_config WHEN new.k = 'usermerge'
+            BEGIN SELECT RAISE(ROLLBACK, 'stopped'); END
+          """,
+        ], into: db)
+      await #expect(throws: (any Error).self) {
+        try await db.write { tx in
+          try tx.execute("INSERT INTO u (rowid, a) VALUES (999, 'first')")
+          try tx.execute("INSERT INTO t2 (t2, rank) SELECT 'usermerge', 5")
+        }
+      }
+      let found: [Int] = try await db.write { tx in
+        try tx.execute("INSERT INTO u (rowid, a) VALUES (1000, 'pending zzz')")
+        try tx.execute("DELETE FROM t2 WHERE rowid = 2")
+        return try tx.values(
+          """
+          SELECT rowid FROM u WHERE u MATCH 'aaa' AND rank MATCH 'highlight(0, ''['', '']'')'
+            ORDER BY rank LIMIT 3
+          """)
+      }
+      #expect(found == [1, 10, 11])
+      try await write(["INSERT INTO u (u) VALUES ('integrity-check')"], into: db)
+      try await db.closeWithEveryFileThere()
+    }
+  }
 }

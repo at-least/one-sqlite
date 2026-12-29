@@ -1,0 +1,35 @@
+Check-in: https://sqlite.org/src/info/a8ebd42853
+Parent: https://sqlite.org/src/info/fbc3da7601
+Day: 2026-12-28
+Branch: trunk
+Changes: ext/fts5/fts5_main.c
+Bug: https://sqlite.org/bugs/forumpost/bc5716bf14
+CVE: CVE-2026-161339
+
+SQLite's words:
+  Ensure that FTS5 "ORDER BY rank" queries correctly handle the FTS5 table being flushed to disk while they are
+  running. Report 2026-12-28T06:50:58Z.
+
+Its one hunk does not apply by itself: the source file has a space at the end of two of the hunk's lines, one removed and one
+of context, and the amalgamation has none at the end of a line. With the two spaces taken off it applied. The lines that this
+patch adds and removes are those of SQLite's diff but for that space, compared by a program.
+
+--- a/Sources/CSQLite/sqlite3.c
++++ b/Sources/CSQLite/sqlite3.c
+@@ -268181,13 +268181,13 @@ static int fts5SorterNext(Fts5Cursor *pCsr){
+ 
+ 
+ /*
+-** Set the FTS5CSR_REQUIRE_RESEEK flag on all FTS5_PLAN_MATCH cursors
+-** open on table pTab.
++** Set the FTS5CSR_REQUIRE_RESEEK flag on all FTS5_PLAN_MATCH and
++** FTS5_PLAN_SOURCE cursors open on table pTab.
+ */
+ static void fts5TripCursors(Fts5FullTable *pTab){
+   Fts5Cursor *pCsr;
+   for(pCsr=pTab->pGlobal->pCsr; pCsr; pCsr=pCsr->pNext){
+-    if( pCsr->ePlan==FTS5_PLAN_MATCH
++    if( (pCsr->ePlan==FTS5_PLAN_MATCH || pCsr->ePlan==FTS5_PLAN_SOURCE)
+      && pCsr->base.pVtab==(sqlite3_vtab*)pTab
+     ){
+       CsrFlagSet(pCsr, FTS5CSR_REQUIRE_RESEEK);
