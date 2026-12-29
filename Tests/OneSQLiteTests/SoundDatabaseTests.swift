@@ -71,10 +71,10 @@ import Testing
     try await withScratch { folder in
       let (db, path) = try await Self.databaseGrownInItsLog(folder)
       let done = Self.emptyTheLogOnce(in: folder, of: path)
-      let isIts = await db.readers.afterTheCalls {
-        (try? $0.holdsWhatItsLogHolds(Array((path + "-wal").utf8CString))) == true
+      let loss = await db.readers.afterTheCalls { connection in
+        Result { try connection.lossByWhatItsLogHolds(at: Array((path + "-wal").utf8CString)) }
       }
-      #expect(isIts == true)
+      #expect(try loss?.get() == .some(nil))
       #expect(done.list == ["the log was emptied"])
       #expect(try await Self.closeOnceEmptied(db) == .closed)
     }

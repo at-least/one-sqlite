@@ -6,8 +6,9 @@ import Testing
 
 @testable import OneSQLite
 
-/// How often SQLite's question what is at a path is still to fail with EIO.
+/// How often SQLite's question what is at a path is still to fail, and with which errno.
 private let failuresToCome = Atomic<Int>(0)
+private let reasonOfAFailure = Atomic<Int32>(0)
 
 /// Where the system does not say what is at the path of a file: it may be there as it was, so it is not told as lost. What the same look learned of
 /// the other files is noted all the same.
@@ -238,54 +239,95 @@ private let failuresToCome = Atomic<Int>(0)
     }
   }
 
-  /// The one question that SQLite asks for a look: whether the file is at its path, where another stood there as the writer had opened its
-  /// own. In a process of its own, as SQLite's calls of the system are those of the whole process.
+  /// A database on whose file SQLite alone is asked, whether it is at its path: another stood there as the writer had opened its own, so no number
+  /// was noted. `body` is given a look by the writer, as a reader opened the file once it was there. `failuresToCome` and `reasonOfAFailure`
+  /// say what SQLite is answered. For a process of its own, as SQLite's calls of the system are those of the whole process.
+  private static func withAFileThatSQLiteAloneIsAskedOf(
+    _ body: (SQLiteDatabase, _ path: String, _ look: () async throws -> [SQLiteLostFile])
+      async throws -> Void
+  ) async throws {
+    try await withScratch { folder in
+      try requireVFSByFileName()
+      let other = try await killedDatabase("other.db", holding: 2, in: folder)
+      let path = try await killedDatabase(
+        VFSByFileName.actedOnOnceOpenedAndAtEachPragma, holding: 1, in: folder)
+      let away = folder.appending(path: "away.db").path
+      let acts = Counter()
+      VFSByFileName.once(in: folder) {
+        acts.add()
+        let isDone =
+          switch acts.now {
+          case 1: unsafe rename(path, away) == 0 && rename(other, path) == 0
+          // the writer's first PRAGMA, by which SQLite opens the log
+          case 2: unsafe rename(path, other) == 0 && rename(away, path) == 0
+          default: true
+          }
+        return isDone ? SQLITE_OK : SQLITE_IOERR
+      }
+      let db = try SQLiteDatabase(path: path, file: .mustExist)
+      let look = { try await db.write { tx in try tx.lostFiles() } }
+      let lostAtFirst = try await look()
+      try #require(lostAtFirst == [])
+      guard let layer = unsafe sqlite3_vfs_find("unix") else {
+        Issue.record("SQLite gave no layer of files named unix")
+        return
+      }
+      let answer: @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<stat>) -> Int32 = {
+        path, found in
+        if failuresToCome.load(ordering: .relaxed) > 0 {
+          failuresToCome.subtract(1, ordering: .relaxed)
+          errno = reasonOfAFailure.load(ordering: .relaxed)
+          return -1
+        }
+        return unsafe stat(path, found)
+      }
+      try #require(
+        unsafe layer.pointee.xSetSystemCall(
+          layer, "stat", unsafeBitCast(answer, to: sqlite3_syscall_ptr.self)) == SQLITE_OK)
+      try await body(db, path, look)
+    }
+  }
+
   @Test func aFileOfWhichSQLiteIsNotAnsweredIsNotToldAsReplaced() async {
     await #expect(processExitsWith: .success) {
-      try await withScratch { folder in
-        try requireVFSByFileName()
-        let other = try await killedDatabase("other.db", holding: 2, in: folder)
-        let path = try await killedDatabase(
-          VFSByFileName.actedOnOnceOpenedAndAtEachPragma, holding: 1, in: folder)
-        let away = folder.appending(path: "away.db").path
-        let acts = Counter()
-        VFSByFileName.once(in: folder) {
-          acts.add()
-          let isDone =
-            switch acts.now {
-            case 1: unsafe rename(path, away) == 0 && rename(other, path) == 0
-            // the writer's first PRAGMA, by which SQLite opens the log
-            case 2: unsafe rename(path, other) == 0 && rename(away, path) == 0
-            default: true
-            }
-          return isDone ? SQLITE_OK : SQLITE_IOERR
-        }
-        let db = try SQLiteDatabase(path: path, file: .mustExist)
-        // by the writer, which alone is asked to look in a write: a reader opened the file once it was there
-        #expect(try await db.write { tx in try tx.lostFiles() } == [])
-        guard let layer = unsafe sqlite3_vfs_find("unix") else {
-          Issue.record("SQLite gave no layer of files named unix")
-          return
-        }
-        let answer: @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<stat>) -> Int32 = {
-          path, found in
-          if failuresToCome.load(ordering: .relaxed) > 0 {
-            failuresToCome.subtract(1, ordering: .relaxed)
-            errno = EIO
-            return -1
-          }
-          return unsafe stat(path, found)
-        }
-        try #require(
-          unsafe layer.pointee.xSetSystemCall(
-            layer, "stat", unsafeBitCast(answer, to: sqlite3_syscall_ptr.self)) == SQLITE_OK)
+      try await Self.withAFileThatSQLiteAloneIsAskedOf { db, _, look in
+        reasonOfAFailure.store(EIO, ordering: .relaxed)
         failuresToCome.store(1, ordering: .relaxed)
-        await #expect(throws: SQLiteError.self) {
-          try await db.write { tx in try tx.lostFiles() }
-        }
+        await #expect(throws: SQLiteError.self) { try await look() }
         #expect(failuresToCome.load(ordering: .relaxed) == 0, "SQLite asked")
         #expect(db.lossMet == nil)
         #expect(await db.close() == .closed)
+      }
+    }
+  }
+
+  @Test func aLookInWhichASignalInterruptedSQLitesQuestionAsksAgain() async {
+    await #expect(processExitsWith: .success) {
+      try await Self.withAFileThatSQLiteAloneIsAskedOf { db, _, look in
+        reasonOfAFailure.store(EINTR, ordering: .relaxed)
+        failuresToCome.store(2, ordering: .relaxed)
+        let lost = try await look()
+        #expect(lost == [])
+        #expect(failuresToCome.load(ordering: .relaxed) == 0, "SQLite asked, and was asked again")
+        #expect(db.lossMet == nil)
+        #expect(await db.close() == .closed)
+      }
+    }
+  }
+
+  /// The package's own question comes first, and found the file.
+  @Test func aFileThatWentBeforeSQLiteAskedIsMissingAndNotReplaced() async {
+    await #expect(processExitsWith: .success) {
+      try await Self.withAFileThatSQLiteAloneIsAskedOf { db, path, look in
+        for reason in [ENOENT, ENOTDIR, EACCES, EPERM, ELOOP] {
+          reasonOfAFailure.store(reason, ordering: .relaxed)
+          failuresToCome.store(1, ordering: .relaxed)
+          let lost = try await look()
+          #expect(
+            lost == [SQLiteLostFile(.database, path: path, loss: .missing)], "errno \(reason)")
+          #expect(failuresToCome.load(ordering: .relaxed) == 0, "SQLite asked")
+        }
+        await db.closeGivingUpLostFiles()
       }
     }
   }

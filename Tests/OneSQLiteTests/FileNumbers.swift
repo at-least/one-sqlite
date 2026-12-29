@@ -76,6 +76,24 @@ enum FileNumbers {
     return try await body()
   }
 
+  private static let unansweredOfAnOpenFile = Mutex<[Numbers: Int32]>([:])
+
+  /// As `notAnswering(theNextLookAt:by:while:)`, for the next `fstat` of the file at `path`, by whomever has it open.
+  static func notAnswering<T>(
+    theNextFstatOfTheFileAt path: String, by reason: Int32, while body: () async throws -> T
+  ) async throws -> T {
+    var its = stat()
+    try #require(unsafe systemsLstat(path, &its) == 0)
+    let numbers = Numbers(its)
+    unansweredOfAnOpenFile.withLock { $0[numbers] = reason }
+    defer {
+      if unansweredOfAnOpenFile.withLock({ $0.removeValue(forKey: numbers) }) != nil {
+        Issue.record("no fstat of \(path) came, so the answer of the system was withheld from none")
+      }
+    }
+    return try await body()
+  }
+
   private static func number(aFileOnAnotherDisk found: inout stat) {
     guard found.st_mode & 0o777 == mark else { return }
     let its = Numbers(found)
@@ -129,6 +147,14 @@ enum FileNumbers {
   {
     let answer = unsafe fstatOfTheSystem?(file, found) ?? -1
     if answer == 0 {
+      let numbers = unsafe Numbers(found.pointee)
+      let reason = unansweredOfAnOpenFile.withLock { unanswered in
+        unanswered.isEmpty ? nil : unanswered.removeValue(forKey: numbers)
+      }
+      if let reason {
+        errno = reason
+        return -1
+      }
       unsafe number(aFileOnAnotherDisk: &found.pointee)
       unsafe number(anEmptyFile: &found.pointee)
     }

@@ -22,6 +22,21 @@ struct FileIdentity: Hashable, Sendable {
     self = file
   }
 
+  /// The reason for which the system, or SQLite that asked it, did not do what a look asked: an errno.
+  struct Reason: Error { let number: Int32 }
+
+  /// What the system answers to one question of a look for lost files. Each of them is asked by this: where a signal interrupted it (EINTR), as a
+  /// file system in user space (FUSE) can answer, only the next call has the answer, and every other reason stands a moment later too.
+  /// `question` gives nil where it was not answered, with the reason in errno.
+  static func asked<Answer>(_ question: () -> Answer?) throws(Reason) -> Answer {
+    while true {
+      errno = 0
+      if let answer = question() { return answer }
+      let reason = errno
+      if reason != EINTR { throw Reason(number: reason) }
+    }
+  }
+
   /// The system did not say what is at a path, or how long a file is: the file can be there as it was. No loss is told of that file, and a look
   /// notes of it that the system did not say.
   struct NotAnswered: Error {
@@ -65,26 +80,29 @@ struct FileIdentity: Hashable, Sendable {
 
     init(at path: [CChar]) throws(NotAnswered) {
       var found = stat()
-      var isSomethingThere = unsafe lstat(path, &found) == 0
-      // as a file system in user space (FUSE) can answer: only the next call has what is there
-      while !isSomethingThere, errno == EINTR {
-        isSomethingThere = unsafe lstat(path, &found) == 0
+      do throws(Reason) {
+        try FileIdentity.asked { unsafe lstat(path, &found) == 0 ? () : nil }
+      } catch {
+        if let failure = NotAnswered(error.number, at: path) { throw failure }
+        file = nil
+        lossOfAnother = .missing
+        return
       }
-      if !isSomethingThere, let failure = NotAnswered(errno, at: path) { throw failure }
-      file =
-        isSomethingThere && found.st_mode & S_IFMT != S_IFLNK ? FileIdentity(found) : nil
-      lossOfAnother = isSomethingThere ? .replaced : .missing
+      file = found.st_mode & S_IFMT != S_IFLNK ? FileIdentity(found) : nil
+      lossOfAnother = .replaced
     }
   }
 
   /// Whether the volume at `path` gives a file another number with its first byte than it had with none: a FAT or exFAT one on an
-  /// Apple system, which counts by the place of the file's first block.
-  static func changesWithTheFirstByte(at path: [CChar]) throws(NotAnswered) -> Bool {
+  /// Apple system, which counts by the place of the file's first block. Nil where nothing is at the path any more.
+  static func changesWithTheFirstByte(at path: [CChar]) throws(NotAnswered) -> Bool? {
     #if canImport(Darwin)
       var volume = statfs()
-      guard unsafe statfs(path, &volume) == 0 else {
-        if let failure = NotAnswered(errno, at: path) { throw failure }
-        return false
+      do throws(Reason) {
+        try asked { unsafe statfs(path, &volume) == 0 ? () : nil }
+      } catch {
+        if let failure = NotAnswered(error.number, at: path) { throw failure }
+        return nil
       }
       let kind = withUnsafeBytes(of: volume.f_fstypename) { name in
         unsafe String(decoding: name.prefix { $0 != 0 }, as: UTF8.self)
