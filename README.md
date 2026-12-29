@@ -971,12 +971,12 @@ func saveIfAFileIsLost(
         )
         return false
       }
-      let last = count
       do {
         switch try await db.forgetLossMetOnAPersonsWord(judged) {
         case .forgotten:
-          // a loss that was found since can have been shown while this waited: that one stays
-          shown = shown.filter { $0.key > last }
+          // also what was shown while this waited: it can be of the loss that is forgotten, and a later loss that is equal to it
+          // would then be told to nobody. One that was found since is told again, under a new number
+          shown = [:]
           if db.lossMet == nil {
             await tellAPerson("Loss \(number) is forgotten on your word, and the work begins again.")
             return true

@@ -42,12 +42,12 @@ actor LossesShown {
       )
       return false
     }
-    let last = count
     do {
       switch try await db.forgetLossMetOnAPersonsWord(judged) {
       case .forgotten:
-        // a loss that was found since can have been shown while this waited: that one stays
-        shown = shown.filter { $0.key > last }
+        // also what was shown while this waited: it can be of the loss that is forgotten, and a later loss that is equal to it
+        // would then be told to nobody. One that was found since is told again, under a new number
+        shown = [:]
         if db.lossMet == nil {
           await tellAPerson("Loss \(number) is forgotten on your word, and the work begins again.")
           return true
@@ -1245,7 +1245,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
 
   /// The answer to a person's word is on its way back to `LossesShown` while a look finds the next loss, which is shown before it arrives.
   @Test(arguments: [true, false])
-  func aLossFoundAsTheOneBeforeIsForgottenStaysShownAndHoldsUpTheWork(_ isShownByThen: Bool)
+  func aLossFoundAsTheOneBeforeIsForgottenIsToldAnewAndHoldsUpTheWork(_ isShownByThen: Bool)
     async throws
   {
     try await withScratch { folder in
@@ -1261,7 +1261,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       _ = try await db.lostFiles()
       await shown.tellOfMore(in: db)
       try move(path, away: false)
-      // the one that is shown by then is another loss, as the same one again is not told anew
+      // the one that is shown by then is another loss, as the same one is told anew only once the answer has arrived
       let lostSince = isShownByThen ? path + "-wal" : path
 
       let executor = HoldsTheAnswerOfAForgetting(of: db)
@@ -1294,19 +1294,84 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       }
       #expect(!returnedTrue)
 
+      // the one that was shown before the answer arrived is told a second time
+      let last = isShownByThen ? 3 : 2
       let told = await program.seen.did
-      try #require(told.count == 3, "it told: \(told)")
-      #expect(told[1].hasPrefix("told: Loss 2: "), "it told: \(told)")
+      try #require(told.count == last + 1, "it told: \(told)")
+      for number in 2...last {
+        #expect(told[number - 1].hasPrefix("told: Loss \(number): "), "it told: \(told)")
+      }
       #expect(
-        told[2].hasPrefix("told: Loss 1 is forgotten on your word, but the work does not begin"),
+        told[last].hasPrefix("told: Loss 1 is forgotten on your word, but the work does not begin"),
         "it told: \(told)")
-      #expect(told[2].hasSuffix("for loss 2."), "it told: \(told)")
+      #expect(told[last].hasSuffix("for loss \(last)."), "it told: \(told)")
       await shown.tellOfMore(in: db)
-      #expect(await program.seen.did.count == 3, "the same loss is told once")
-      #expect(await !shown.forgetOnAPersonsWord(1, in: db), "the old number counts no more")
+      #expect(await program.seen.did.count == last + 1, "nothing is told that has a number by now")
+      for number in 1..<last {
+        #expect(
+          await !shown.forgetOnAPersonsWord(number, in: db),
+          "the number \(number), from before the word, counts no more")
+      }
 
       try move(lostSince, away: false)
-      #expect(await shown.forgetOnAPersonsWord(2, in: db))
+      #expect(await shown.forgetOnAPersonsWord(last, in: db))
+      try await db.closeWithEveryFileThere()
+    }
+  }
+
+  /// The second message is of the loss that the word forgets, shown while the word waits, and the later loss is equal to it.
+  @Test func aLossEqualToOneShownWhileAPersonsWordWaitedIsToldUnderANumberOfItsOwn() async throws {
+    try await withScratch { folder in
+      let db = try await freshDatabase(folder)
+      let log = folder.appending(path: "test.db").path + "-wal"
+      let program = Program()
+      let shown = LossesShown(tellAPerson: program.tellAPerson)
+      func loseTheLog(andThen look: () async throws -> Void) async throws {
+        try FileManager.default.moveItem(atPath: log, toPath: log + ".away")
+        _ = try await db.lostFiles()
+        try await look()
+        try FileManager.default.moveItem(atPath: log + ".away", toPath: log)
+      }
+      try await loseTheLog { await shown.tellOfMore(in: db) }
+
+      let executor = HoldsTheAnswerOfAForgetting(of: db)
+      let returnedTrue = try await withHolds { holds in
+        let latch = holds.latch()
+        let writeBefore = holds.task { try await db.write { _ in try latch.hold() } }
+        try await latch.waitEntered()
+        let word = Task(executorPreference: executor) {
+          await shown.forgetOnAPersonsWord(1, in: db)
+        }
+        do {
+          try await until({ executor.taskWaits }, awaiting: "the word to wait for the write")
+          _ = try await db.lostFiles()
+          await shown.tellOfMore(in: db)
+          latch.release()
+          try await writeBefore.value
+          try await until({ executor.hasHeld }, awaiting: "the loss to be forgotten")
+        } catch {
+          latch.release()
+          executor.release()
+          _ = await word.value
+          throw error
+        }
+        executor.release()
+        return await word.value
+      }
+      #expect(returnedTrue)
+      let before = await program.seen.did
+      try #require(before.count == 3, "it told: \(before)")
+      #expect(before[1].hasPrefix("told: Loss 2: "), "it told: \(before)")
+
+      try await loseTheLog {}
+      _ = try await db.lostFiles()
+      await shown.tellOfMore(in: db)
+      let told = await program.seen.did
+      try #require(told.count == 4, "it told: \(told)")
+      #expect(told[3].hasPrefix("told: Loss 3: "), "it told: \(told)")
+      #expect(
+        await !shown.forgetOnAPersonsWord(2, in: db), "a number that was told before the loss")
+      #expect(await shown.forgetOnAPersonsWord(3, in: db))
       try await db.closeWithEveryFileThere()
     }
   }
