@@ -66,7 +66,7 @@ import Testing
       for: interrupted,
       awaiting: "the thread that interrupted(on:in:_:) started to call interrupt() on its Job")
     return try await withCheckedThrowingContinuation { continuation in
-      if job.arm(continuation) { job.run(on: connection, in: frame) }
+      if job.arm(continuation) { job.run(on: connection, in: frame, unless: nil) }
     }
   }
 

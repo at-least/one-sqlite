@@ -2007,7 +2007,8 @@ struct ReadLimit: Sendable {
     return notes
   }
 
-  private func trace(
+  /// Internal for the test of what a call costs, which counts BEGIN and COMMIT too.
+  func trace(
     events: UInt32,
     callback: (
       @convention(c) (

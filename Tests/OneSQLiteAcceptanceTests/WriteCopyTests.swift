@@ -94,7 +94,9 @@ private enum Cut: String, CaseIterable, CustomTestStringConvertible {
       if fate != .emptied { try await db.emptyWriteAheadLog() }
       try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (4)") }
       try fate.befall(path, other: try await other(folder))
-      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (5)") }
+      #expect(
+        try await refusal { try await insertIntoT(5, in: db) }
+          == (fate == .kept ? .none : .byALoss(.commit)))
       let there = FileManager.default.contents(atPath: path)
       let copy = folder.appending(path: "the copy's (1)?mode=memory.db").path
       try await db.writeCopy(to: copy)
@@ -109,14 +111,12 @@ private enum Cut: String, CaseIterable, CustomTestStringConvertible {
             try tx.values("SELECT \"body\" FROM \"notes\" WHERE \"notes\" MATCH 'find'")
           )
         }
-      #expect(rows == [1, 2, 3, 4, 5])
+      #expect(rows == [1, 2, 3, 4] + (fate == .kept ? [5] : []))
       #expect(version == 7)
       #expect(check == ["ok"])
       #expect(found == ["a word to find"])
       try await copied.closeWithEveryFileThere()
-      // the database goes on: each of the four readers may have made the copy
-      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (6)") }
-      #expect(try await rowCountOfT(in: db) == 6)
+      #expect(try await rescuedRowCountOfT(in: db) == rows.count)
       await db.closeGivingUpLostFiles()
     }
   }

@@ -30,10 +30,10 @@ import Testing
       #expect(await db.close() == .stillOpen(lossMet: lossMet(afterLooksThatNamed: lost)))
       #expect(atThePath(path) == there)
       #expect(try await db.lostFiles() == lost, "the readers and the writer take calls again")
-      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)") }
-      let after = atThePath(path)
+      #expect(try await refusal { try await insertIntoT(3, in: db) } == .byALoss(.beginWrite))
+      #expect(atThePath(path) == there)
       await db.closeGivingUpLostFiles()
-      #expect(atThePath(path) == after)
+      #expect(atThePath(path) == there)
       await #expect(throws: SQLiteError.closed) { try await db.lostFiles() }
       #expect(await db.close() == .closed, "it was closed before")
     }
@@ -102,15 +102,19 @@ import Testing
         try FileManager.default.removeItem(atPath: path + "-wal")
         reading.release()
         writing.release()
-        try await read.value
-        try await written.value
+        // each looked as its body ended
+        let (ofTheRead, ofTheWrite) = (
+          try await refusal { try await read.value }, try await refusal { try await written.value }
+        )
+        #expect(ofTheRead == .byALoss(.endRead))
+        #expect(ofTheWrite == .byALoss(.commit))
         #expect(
           try await met.value
             == .stillOpen(
               lossMet: lossMet(afterLooksThatNamed: [
                 SQLiteLostFile(.log, path: path + "-wal", loss: .missing)
               ])))
-        #expect(try await rowCountOfT(in: db) == 3)
+        #expect(try await rescuedRowCountOfT(in: db) == 2)
         await db.closeGivingUpLostFiles()
       }
     }

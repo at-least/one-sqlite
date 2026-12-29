@@ -93,28 +93,35 @@ import Testing
     }
   }
 
-  private struct ThrownByTheBody: Error, Equatable { let known: SQLiteError? }
+  private struct ThrownByTheBody: Error {}
 
-  /// Its caller is told what the body made of it alone.
+  /// The caller is told the damage, and not what the body made of it.
   @Test(arguments: [true, false])
   func whatABodyCaughtItselfIsToldInsideThatBodyAndAfterIt(_ isAWrite: Bool) async throws {
     try await withScratch { folder in
       let (db, path) = try await Self.database(folder)
       try Self.cut(path)
+      let known = Events()
       let body: @Sendable (SQLiteReadTx) throws -> Void = { tx in
         do {
           _ = try tx.oneValue(Self.count) as Int64
-        } catch { throw ThrownByTheBody(known: db.damageMet) }
+        } catch {
+          known.add("\(String(describing: db.damageMet))")
+          throw ThrownByTheBody()
+        }
       }
-      let thrown = await #expect(throws: ThrownByTheBody.self) {
+      let thrown = await #expect(throws: SQLiteError.self) {
         if isAWrite {
           try await db.write { tx in try body(tx) }
         } else {
           try await db.read(body)
         }
       }
-      _ = try Self.damaged(thrown?.known)
-      #expect(db.damageMet == thrown?.known)
+      let failure = try Self.damaged(thrown)
+      #expect(failure.extendedCode == 11)
+      #expect(failure.step == (isAWrite ? .commit : .endRead))
+      _ = try Self.damaged(db.damageMet)
+      #expect(known.list == ["\(String(describing: db.damageMet))"])
       await db.closeGivingUpLostFiles()
     }
   }
@@ -151,11 +158,11 @@ import Testing
     let kept: SQL = "SELECT count(*) FROM \"n\" WHERE \"id\" = 0"
     return Past(
       caught: caught.list, thrown: thrown,
-      rowsKept: try await db.read { tx in try tx.oneValue(kept) })
+      rowsKept: try await db.readToRescueRows { tx in try tx.oneValue(kept) })
   }
 
   @Test(arguments: [true, false])
-  func aBodyThatCaughtTheCode11AndReturnedIsRefusedAtTheCommitAndNothingOfItIsKept(
+  func aBodyThatCaughtTheCode11AndReturnedIsRefusedAndNothingOfItIsKept(
     _ isAWrite: Bool
   ) async throws {
     try await withScratch { folder in
@@ -165,7 +172,7 @@ import Testing
       #expect(past.caught == ["11"])
       let failure = try Self.damaged(past.thrown)
       #expect(failure.extendedCode == 11)
-      #expect(failure.step == .commit)
+      #expect(failure.step == (isAWrite ? .commit : .endRead))
       #expect(past.rowsKept == 0)
       #expect(try Self.damaged(db.damageMet).extendedCode == 11)
       await db.closeGivingUpLostFiles()
@@ -187,15 +194,9 @@ import Testing
       try #require(unsafe truncate(path + "-wal", 100) == 0)
       let past = try await Self.past(aBodyThatCatchesIn: isAWrite, of: db)
       #expect(past.caught == ["522"])
-      if isAWrite {
-        #expect(past.thrown == .rolledBack(sql: nil))
-      } else if case .failed(let failure)? = past.thrown {
-        #expect(failure.extendedCode == 1)
-        #expect(failure.step == .commit)
-      } else {
-        Issue.record(
-          "the read threw \(String(describing: past.thrown)), wanted the .failed of the commit")
-      }
+      let failure = try Self.damaged(past.thrown)
+      #expect(failure.extendedCode == 522)
+      #expect(failure.step == (isAWrite ? .commit : .endRead))
       #expect(past.rowsKept == 0)
       #expect(try Self.damaged(db.damageMet).extendedCode == 522)
       await other.closeGivingUpLostFiles()
@@ -320,9 +321,18 @@ import Testing
     return PastTheSchema(caught: caught.list, result: result, damageMet: db.damageMet)
   }
 
-  /// No statement ends by it: SQLite read the entry, and could not take its text for a table.
+  /// What the call threw, once it is seen that the database remembers the damage of the code 11.
+  private static func theDamage(_ past: PastTheSchema) async throws -> RefusalOfACall {
+    let remembered = try damaged(past.damageMet).extendedCode
+    guard remembered == 11 else {
+      throw TestSupportFailure("the database remembers the damage \(remembered), wanted 11")
+    }
+    return try await refusal { _ = try past.result.get() }
+  }
+
+  /// No statement ends by it, and a COMMIT would go through: SQLite read the entry, and could not take its text for a table.
   @Test(arguments: [true, false])
-  func aBodyThatCaughtTheCode11OfAMalformedTextInTheSchemaAndReturnedGivesItsValue(
+  func aBodyThatCaughtTheCode11OfAMalformedTextInTheSchemaAndReturnedIsRefused(
     _ isAWrite: Bool
   ) async throws {
     try await withScratch { folder in
@@ -330,8 +340,8 @@ import Testing
         try Self.writeOver("\"t0\" (\"x\" TEXT", by: "\"t0\" (\"x\" ????", in: path)
       }
       #expect(past.caught == ["11"])
-      #expect(past.result == .success(7))
-      #expect(try Self.damaged(past.damageMet).extendedCode == 11)
+      let refused = try await Self.theDamage(past)
+      #expect(refused == .byDamage(isAWrite ? .commit : .endRead, code: 11))
     }
   }
 
@@ -348,41 +358,39 @@ import Testing
         }
       }
       #expect(past.caught == ["11"])
-      guard case .failure(.failed(let failure)) = past.result else {
-        Issue.record(
-          "\(isAWrite ? "db.write" : "db.read") gave \(past.result), wanted the .failed of the commit"
-        )
-        return
-      }
-      #expect(failure.extendedCode == 11)
-      #expect(failure.step == .commit)
-      #expect(try Self.damaged(past.damageMet).extendedCode == 11)
+      let refused = try await Self.theDamage(past)
+      #expect(refused == .byDamage(isAWrite ? .commit : .endRead, code: 11))
     }
   }
 
-  /// Writes a row and runs `statement` in one body, which catches the error of the code `code` and returns. Gives whether the row was kept.
+  /// Writes a row and runs `statement` in one body, which catches the error of the code `code` and returns. Gives what the write threw, once
+  /// it is seen that the row was not kept.
   private static func writeAndCatch(
     _ code: String, of statement: SQL, in db: SQLiteDatabase
-  ) async throws -> Bool {
+  ) async throws -> RefusalOfACall {
     let caught = Events()
-    let returned = try await db.write { tx in
-      try tx.execute("INSERT INTO \"other\" (\"x\") VALUES (42)")
-      caught.add(Self.codeCaught { try tx.execute(statement) })
-      return 7
+    let refused = try await refusal {
+      try await db.write { tx in
+        try tx.execute("INSERT INTO \"other\" (\"x\") VALUES (42)")
+        caught.add(Self.codeCaught { try tx.execute(statement) })
+      }
     }
-    let kept = try await db.read { tx in
+    let kept = try await db.readToRescueRowsByTheWriter { tx in
       try tx.oneValue("SELECT count(*) FROM \"other\" WHERE \"x\" = 42") as Int64
     }
-    guard caught.list == [code], returned == 7 else {
+    guard caught.list == [code] else {
       throw TestSupportFailure(
-        "the body caught \(caught.list) and the write returned \(returned), wanted [\(code)] and 7: look at which bytes of the file were written over"
+        "the body caught \(caught.list), wanted [\(code)]: look at which bytes of the file were written over"
       )
     }
-    return kept == 1
+    guard kept == 0 else {
+      throw TestSupportFailure("the write's row was kept, and the write gave \(refused)")
+    }
+    return refused
   }
 
-  /// The code 779, of a row that an index does not have, met as the row is deleted.
-  @Test func aWriteWhoseBodyCaughtTheCode779AndReturnedIsKept() async throws {
+  /// The code 779, of a row that an index does not have, met as the row is deleted. SQLite itself would commit it.
+  @Test func aWriteWhoseBodyCaughtTheCode779AndReturnedIsRefusedAndNotKept() async throws {
     try await withScratch { folder in
       let db = try await Self.database(
         folder,
@@ -396,14 +404,15 @@ import Testing
         writingOver: "the key of the row\u{2}", by: "the key of no row!\u{2}")
       #expect(
         try await Self.writeAndCatch(
-          "779", of: "DELETE FROM \"t\" WHERE \"id\" = 2", in: db))
+          "779", of: "DELETE FROM \"t\" WHERE \"id\" = 2", in: db)
+          == .byDamage(.commit, code: 779))
       #expect(try Self.damaged(db.damageMet).extendedCode == 779)
       await db.closeGivingUpLostFiles()
     }
   }
 
-  /// The code 523, of a `sqlite_sequence` that has not the two columns of SQLite's own.
-  @Test func aWriteWhoseBodyCaughtTheCode523AndReturnedIsKept() async throws {
+  /// The code 523, of a `sqlite_sequence` that has not the two columns of SQLite's own. SQLite itself would commit it.
+  @Test func aWriteWhoseBodyCaughtTheCode523AndReturnedIsRefusedAndNotKept() async throws {
     try await withScratch { folder in
       let db = try await Self.database(
         folder,
@@ -416,7 +425,8 @@ import Testing
         by: "CREATE TABLE sqlite_sequence(a,b,c   )")
       #expect(
         try await Self.writeAndCatch(
-          "523", of: "INSERT INTO \"t\" (\"x\") VALUES ('second')", in: db))
+          "523", of: "INSERT INTO \"t\" (\"x\") VALUES ('second')", in: db)
+          == .byDamage(.commit, code: 523))
       #expect(try Self.damaged(db.damageMet).extendedCode == 523)
       await db.closeGivingUpLostFiles()
     }

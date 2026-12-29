@@ -198,8 +198,10 @@ private func log(ofDatabaseAt path: String, for name: String) throws(SQLiteTesti
 /// `SQLiteError.filesAreLost`, the other returns `SQLiteClose.stillOpen`, and among the looks of `db.lossMet` is one with the database's own file
 /// in `notAnswered`.
 ///
-/// Reads and writes go on, and the log only grows meanwhile: SQLite copies nothing of it into the file, and no write begins it anew. After the
-/// body they look again.
+/// Each `read` and each `write` throws in `body` too, once its own body has run, and nothing that a write did is kept: that same error, or
+/// `SQLiteError.filesAreLost` where a look has found a file lost, from the call after it on before its body runs. `db.readToRescueRows`,
+/// `db.readToRescueRowsByTheWriter` and `db.writeCopy(to:)` go on. After `body` the database looks again, and where nothing was found lost its
+/// calls go through.
 ///
 /// It has each connection of `db` by itself before the body and after it, so it waits for the calls of `db` under way: a test that holds a read
 /// or a write open meanwhile waits here for good. Throws what `body` does, and `SQLiteTestingError` before the body runs where another call of this

@@ -304,7 +304,8 @@ public struct SQLiteFailure: Hashable, Sendable {
   /// first: README's "Watch the files of an open database". `db.lostFiles()` can be empty then, as something can have written over
   /// the file in its place.
   ///
-  /// The database remembers that a call met one, and then neither copies nor cuts its log: see `emptyWriteAheadLog()`.
+  /// The database remembers that a call met one, and then refuses each `read` and each `write`, and neither copies nor cuts its log: see `write`
+  /// and `emptyWriteAheadLog()`.
   ///
   /// True also of a full-text index that does not fit its table, by the `extendedCode` 267, where the file may be whole: see `isCorrupt`. The
   /// database does not remember that one.

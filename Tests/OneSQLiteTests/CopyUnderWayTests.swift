@@ -73,7 +73,7 @@ import Testing
         let (latch, ended) = (holds.latch(), DispatchSemaphore(value: 0))
         let write = holds.task {
           defer { ended.signal() }
-          try await db.write { tx in
+          try await db.writePastTheRefusal { tx in
             try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)")
             // which writes the file's first page: no later question then meets the empty file
             try tx.execute("CREATE TABLE \"u\" (\"x\" INTEGER NOT NULL) STRICT")

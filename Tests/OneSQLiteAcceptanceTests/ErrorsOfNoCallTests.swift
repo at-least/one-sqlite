@@ -237,8 +237,10 @@ import Testing
         await #expect(throws: refusal) { try await db.write { tx in try tx.lostFiles() } }
         await #expect(throws: refusal) { try await db.emptyWriteAheadLog() }
         #expect(await db.close() == .stillOpenAsTheLookFailed(refusal))
-        let count = try await rowCountOfT(in: db)
-        #expect(count == 0, "a read goes on")
+        await #expect(throws: refusal, "a read gives no answer") { try await rowCountOfT(in: db) }
+        await #expect(throws: refusal) { try await insertIntoT(1, in: db) }
+        let count = try await rescuedRowCountOfT(in: db)
+        #expect(count == 0)
         await #expect(throws: SQLiteTestingError.self) {
           try await refusingTheLookForLostFiles(on: db) {}
         }

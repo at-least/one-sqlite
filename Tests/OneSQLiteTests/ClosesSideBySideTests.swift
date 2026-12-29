@@ -157,7 +157,8 @@ extension Closing {
         { hasTheWriter }, after: { hasTheWriter = await db.writer.afterTheCalls(hasBegun) == true },
         awaiting: "the helper to have the writer")
       close.finish()
-      try await untilCloseBegan(refusing: { try await db.read { _ in } })
+      // what the helper refuses ends an ordinary read too
+      try await untilCloseBegan(refusing: { try await db.readToRescueRows { _ in } })
       try await held.end()
       return try await helped.value
     }
@@ -194,12 +195,12 @@ extension Closing {
             Issue.record("db.close() gave \(answer), wanted .stillOpen, as the log is lost")
             return
           }
-          try await db.read { tx in _ = try tx.rows("SELECT \"x\" FROM \"t\"") }
+          try await db.readToRescueRows { tx in _ = try tx.rows("SELECT \"x\" FROM \"t\"") }
         }
       }
       #expect(ran.map(\.sql) == ["SELECT \"x\" FROM \"t\""])
       let again = try await statementsThatRan(on: db) {
-        try await db.write { tx in _ = try tx.rows("SELECT 2") }
+        try await db.readToRescueRowsByTheWriter { tx in _ = try tx.rows("SELECT 2") }
       }
       #expect(again.map(\.sql) == ["SELECT 2"])
       await db.closeGivingUpLostFiles()

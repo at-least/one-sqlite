@@ -67,6 +67,31 @@ public func rescuedRowCountOfT(in db: SQLiteDatabase) async throws -> Int64 {
   try await db.readToRescueRows { tx in try tx.oneValue("SELECT count(*) FROM \"t\"") }
 }
 
+/// Whether a call was refused as its database lost a file or met damage, and with which step.
+public enum RefusalOfACall: Equatable {
+  case byALoss(SQLiteStep)
+  /// Also of the error of the statement that met it, whose step is `statement`.
+  case byDamage(SQLiteStep, code: Int32)
+  case none
+}
+
+/// What `call` throws beside the two is thrown on.
+public func refusal(of call: () async throws -> Void) async throws -> RefusalOfACall {
+  do {
+    try await call()
+    return .none
+  } catch SQLiteError.filesAreLost(_, let step, _) {
+    return .byALoss(step)
+  } catch SQLiteError.failed(let failure) where failure.isOfDamagedFiles {
+    return .byDamage(failure.step, code: failure.extendedCode)
+  }
+}
+
+/// A write into the table of `freshDatabase(_:)` as a program makes it.
+public func insertIntoT(_ x: Int, in db: SQLiteDatabase) async throws {
+  try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (\(x))") }
+}
+
 /// The numbers in the table of `freshDatabase(_:)`, read by an open of its own as `.mustExist`, which is closed again.
 public func rows(ofDatabaseAt path: String) async throws -> [Int64] {
   let db = try SQLiteDatabase(path: path, file: .mustExist)

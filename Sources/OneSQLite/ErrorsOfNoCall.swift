@@ -17,7 +17,13 @@ extension SQLiteError {
         Connection.whatHeldTheLog(through: busyTimeout)
       case .emptyWriteAheadLog where DamageMet.isOfTheFile(extendedCode):
         DamageMet.words(DamageMet.nothingCopied, by: extendedCode)
-      case .endRead: DamageMet.words(step.whatWasNotDone, by: extendedCode)
+      // the words of a call that is refused by damage which is known, and not SQLite's for damage met in the BEGIN or the COMMIT itself: a
+      // program gets the first far more often
+      case .beginRead where DamageMet.isOfTheFile(extendedCode),
+        .beginWrite where DamageMet.isOfTheFile(extendedCode),
+        .commit where DamageMet.isOfTheFile(extendedCode),
+        .endRead:
+        DamageMet.words(step.whatWasNotDone, by: extendedCode)
       case .close: DamageMet.words(DamageMet.nothingClosed, by: extendedCode)
       case .writeCopy where extendedCode == SQLiteFailure.folderNotSynced:
         NewCopy.Refusal(folderNotSynced: EIO).words

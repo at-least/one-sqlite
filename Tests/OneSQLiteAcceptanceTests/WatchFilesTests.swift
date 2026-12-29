@@ -846,7 +846,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           from: db, remembering: check, into: saved.path))
       #expect(await program.seen.did == [])
       try fate.befall(path)
-      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)") }
+      #expect(try await refusal { try await insertIntoT(2, in: db) } == .byALoss(.commit))
 
       #expect(
         try await program.saveIfAFileIsLost(
@@ -865,7 +865,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           atPath: path + end, toPath: moved.appending(path: "test.db" + end).path)
       }
       try FileManager.default.copyItem(atPath: copy, toPath: path)
-      #expect(try await rows(ofDatabaseAt: path) == [1, 2])
+      #expect(try await rows(ofDatabaseAt: path) == [1])
     }
   }
 

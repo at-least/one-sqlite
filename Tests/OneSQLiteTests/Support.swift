@@ -97,3 +97,17 @@ func firstStartCutShort(_ folder: URL) async throws -> VFSByFileName.FirstStart 
     "SQLite deleted no journal beside \(VFSByFileName.firstStart) as it made the database, want the one of the write of page 1: look at how the SQLite carried puts a new file in WAL"
   )
 }
+
+extension SQLiteDatabase {
+  /// A write that is committed whatever is known of the database's files, as one of `write` is whose files are lost, or meet damage, once the
+  /// look at the end of its body has been made. By it a test sees what the package does with the log from there on, at a commit and after it.
+  @discardableResult func writePastTheRefusal<T: Sendable>(
+    _ body: @Sendable (SQLiteWriteTx) throws -> T
+  ) async throws
+    -> T
+  {
+    try await writer.perform(in: Self.writing) { connection in
+      try Self.write(on: connection, checkingForeignKeys: false, body)
+    }
+  }
+}
