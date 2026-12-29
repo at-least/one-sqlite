@@ -145,7 +145,8 @@ public final class SQLiteDatabase: Sendable {
       reader.tellOfDamage(to: damage)
       reader.noteLosses(in: losses)
     }
-    let lanes = (writer: Lane([writing]), readers: Lane(reading))
+    let place = EndsOfDatabases.Place(given: path, own: String(log.dropLast("-wal".count)))
+    let lanes = (writer: Lane([writing], notingTheEndOf: place), readers: Lane(reading))
     do throws(ThreadRefused) {
       try lanes.writer.start(named: "sqlite writer")
       try lanes.readers.start(named: "sqlite reader")

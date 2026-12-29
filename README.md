@@ -297,6 +297,10 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   file, with every value and the words that it has then, and `errorOfAnOpen(extendedCode: 14, ofDatabaseAt: path)` that of an open. An
   open whose files changed is `errorOfAnOpen(whoseFilesChanged:besides:ofDatabaseAt:)`. A code that no such call can throw is refused.
   `refusingTheLookForLostFiles(on: db) { … }` has `db.lostFiles()` and `tx.lostFiles()` fail in its body, as where the system refuses the look.
+- A test that takes a file of an open database away, or has SQLite find damage, ends the database by `db.closeGivingUpLostFiles()`:
+  one that is let go stays open until the test's process ends, with its files. OneSQLiteTesting's `whyDatabasesStayOpen(at: path)`
+  gives why, for each at that path, so a test wants none of it at its end: `#expect(await whyDatabasesStayOpen(at: path) == [])`.
+  It waits for each that was let go before, and does not see one that something still holds.
 - That a foreign key refused a statement or a commit is told by `SQLiteFailure.isForeignKeyRefusal`, and not by a code:
   it is 1811, a trigger's, where a key with RESTRICT refuses the change of the row referred to, and 787 everywhere else, also
   where a row under the same key refers to nothing.

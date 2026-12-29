@@ -40,6 +40,8 @@ final class Lane: Sendable {
     var withoutAThread: [Connection]
     /// Of the connections that a thread has ended, one each.
     var ends: [EndOfAConnection] = []
+    /// Of the lane of the connection that writes, once it is closed and until its end is over: its number in `EndsOfDatabases`.
+    var numberOfItsEnd: UInt64?
     /// Set by a close whose caller is told what became of each connection, so that nothing is said on the standard error.
     var isTheEndToldToACaller = false
     var awaitingClose: [CheckedContinuation<Void, Never>] = []
@@ -50,10 +52,15 @@ final class Lane: Sendable {
   // one-owner: outside-the-process: a connection of SQLite's takes one user at a time, its thread, which stands outside Swift's tasks and can await nothing: it sleeps here until a call comes, or the end
   private let ready = DispatchSemaphore(value: 0)
   let threadCount: Int
+  /// Given to the lane of the connection that writes, the only one that can stay open, so that a test can ask for it after the program let it go.
+  private let placeOfTheDatabase: EndsOfDatabases.Place?
 
   /// The connections are its own from here on. Nothing touches one before a thread has it, and `takeBack()` gives them back
   /// until the first call.
-  init(_ connections: sending [Connection]) {
+  init(
+    _ connections: sending [Connection], notingTheEndOf database: EndsOfDatabases.Place? = nil
+  ) {
+    placeOfTheDatabase = database
     threadCount = connections.count
     queue = Mutex(State(openConnections: connections.count, withoutAThread: connections))
   }
@@ -144,6 +151,8 @@ final class Lane: Sendable {
     let isFirstClose = queue.withLock { state in
       guard !state.isClosed else { return false }
       (state.isClosed, state.takesCalls, state.isTheEndToldToACaller) = (true, false, isTold)
+      // in this lock, as its thread can close the connection as soon as it is free
+      state.numberOfItsEnd = placeOfTheDatabase.map(EndsOfDatabases.ofThisProcess.begin(at:))
       return true
     }
     if isFirstClose { for _ in 0..<threadCount { ready.signal() } }
@@ -286,6 +295,9 @@ final class Lane: Sendable {
   }
 
   private func tellThatAConnectionHasEnded(_ end: EndOfAConnection) {
+    if let number = queue.withLock({ $0.numberOfItsEnd.take() }) {
+      EndsOfDatabases.ofThisProcess.isOver(number, as: end)
+    }
     let waiting = queue.withLock { state in
       state.ends.append(end)
       state.openConnections -= 1

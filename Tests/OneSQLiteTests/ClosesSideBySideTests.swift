@@ -273,6 +273,7 @@ extension Closing {
             try #require(answers[1] == answers[0])
             try #require(await db.close() == answers[0])
             try #require(await db.closeGivingUpLostFiles() == why)
+            try #require(await whyDatabasesStayOpen(at: file) == [why])
             await #expect(throws: SQLiteError.closed) { try await db.write { _ in } }
             try #require([file, log].map { FileManager.default.contents(atPath: $0) } == there)
             try #require(try Self.openFiles(in: folder, of: "-wal") == 1, "the writer has it open")
