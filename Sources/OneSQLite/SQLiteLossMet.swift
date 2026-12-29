@@ -74,8 +74,8 @@ public struct SQLiteLossMet: Hashable, Sendable, CustomStringConvertible {
       "a file of this open database was lost\(since). This program may be the last to have the rows, as long as it runs: while it does, do not end it before a step says so\(copy), delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(Self.steps) in their order. What was lost: \(whatWasFound)"
   }
 
-  /// In the order in which the looks found it, with what the system did not say in which of them, for the words of an error that says itself what is
-  /// safe.
+  /// In the order in which the looks found it, with what the system did not say in which of them, for the words of an error that says
+  /// itself what is safe.
   var whatWasFound: String {
     looks.map(\.whatWasFound).joined(separator: ", then ")
   }

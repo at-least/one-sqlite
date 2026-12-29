@@ -349,7 +349,9 @@ import Testing
       }
       #expect(past.caught == ["11"])
       guard case .failure(.failed(let failure)) = past.result else {
-        Issue.record("it gave \(past.result), wanted the .failed of the commit")
+        Issue.record(
+          "\(isAWrite ? "db.write" : "db.read") gave \(past.result), wanted the .failed of the commit"
+        )
         return
       }
       #expect(failure.extendedCode == 11)

@@ -67,11 +67,11 @@ public final class SQLiteDatabase: Sendable {
   /// The database has a thread for each of its five connections, each with a stack of 8 MB of address space, until it is
   /// closed. Where the system gives one of them no thread, the open throws `SQLiteError.cannotOpen` with its reason.
   ///
-  /// `busyTimeout` is how long this open, and each later call, waits for a lock that another connection holds:
-  /// the package's own `busyTimeoutLeftOut` where it is left out, which `busyTimeout` of the open database then reads, and
-  /// zero or less waits for none. Past it the open throws `SQLiteError.cannotOpen` with a failure of the code SQLITE_BUSY
-  /// (5), and a call `SQLiteError.busy`; the words of both name the wait. For `emptyWriteAheadLog()` each read of this
-  /// database that has begun counts as such a lock, also one that takes its rows from the file alone. SQLite's own tries for the log's index, some ten seconds, heed no `busyTimeout` (README, "Use").
+  /// `busyTimeout` is how long this open, and each later call, waits for a lock that another connection holds: the package's own
+  /// `busyTimeoutLeftOut` where it is left out, which `busyTimeout` of the open database then reads, and zero or less waits for none. Past
+  /// it the open throws `SQLiteError.cannotOpen` with a failure of the code SQLITE_BUSY (5), and a call `SQLiteError.busy`; the words of
+  /// both name the wait. For `emptyWriteAheadLog()` each read of this database that has begun counts as such a lock, also one that takes
+  /// its rows from the file alone. SQLite's own tries for the log's index, some ten seconds, heed no `busyTimeout` (README, "Use").
   public convenience init(
     path: String, file: SQLiteFile, busyTimeout: Duration = SQLiteDatabase.busyTimeoutLeftOut
   ) throws(SQLiteError) {
@@ -237,9 +237,9 @@ public final class SQLiteDatabase: Sendable {
   /// **It waits for the calls made before for as long as they take**, and refuses every other one meanwhile, a `writeCopy(to:)` too.
   /// `close(waitingAtMost:)` waits no longer than it is told.
   ///
-  /// **A later call on a database that is closed returns `closed` again.** One after a close that left it open looks anew, and answers by what
-  /// is known then: the losses that were met until then, whatever it finds, and that the system did not answer only for as long as it does not. So a test that
-  /// wants to know whether a database is closed asks by this call, which closes it where nothing is against that.
+  /// **A later call on a database that is closed returns `closed` again.** One after a close that left it open looks anew, and answers by
+  /// what is known then: the losses that were met until then, whatever it finds, and that the system did not answer only for as long as it
+  /// does not. So a test that wants to know whether a database is closed asks by this call, which closes it where nothing is against that.
   ///
   /// **Nor does it close anything where a call has met a damaged file**, one that it waited for too: it returns
   /// `SQLiteClose.stillOpenAsAFileIsDamaged`, with nothing copied or deleted. `emptyWriteAheadLog()` says what counts as that and how long it
@@ -262,20 +262,21 @@ public final class SQLiteDatabase: Sendable {
   ///   with its files until the process ends, as of a database that is let go. Damage that is met then, and a look that the system
   ///   does not answer, do the same.
   ///
-  /// **A database that is let go without a call of this closes itself**, some time after its last reference goes. Where a file is
-  /// lost then, or a look has found one lost before, or a call has met a damaged one, nothing is copied or deleted, and the connection that writes stays open until the
-  /// process ends, so that a file or a log that was deleted is not gone before: on Linux it stands under `/proc/<pid>/fd`. No call
-  /// reaches that connection, so what stood in the memory of the database alone is gone. A line on the standard error of the process says so, with the files and
-  /// the address of the steps, as no caller is there to be told. **It says nothing where the last close that looked gave its caller all that is
-  /// known by then**, the losses, the damage, or that the system did not answer: the program has its own words for it then, and what stays
-  /// open stays so all the same. A loss that is met after that close, or a file that is found back, is said. Each such database keeps a few files open: a test that deletes
-  /// its files closes it first, or calls `closeGivingUpLostFiles()`.
+  /// **A database that is let go without a call of this closes itself**, some time after its last reference goes. Where a file is lost
+  /// then, or a look has found one lost before, or a call has met a damaged one, nothing is copied or deleted, and the connection that
+  /// writes stays open until the process ends, so that a file or a log that was deleted is not gone before: on Linux it stands under
+  /// `/proc/<pid>/fd`. No call reaches that connection, so what stood in the memory of the database alone is gone. A line on the standard
+  /// error of the process says so, with the files and the address of the steps, as no caller is there to be told. **It says nothing where
+  /// the last close that looked gave its caller all that is known by then**, the losses, the damage, or that the system did not answer: the
+  /// program has its own words for it then, and what stays open stays so all the same. A loss that is met after that close, or a file that
+  /// is found back, is said. Each such database keeps a few files open: a test that deletes its files closes it first, or calls
+  /// `closeGivingUpLostFiles()`.
   ///
-  /// **A file that was written over in its place, as by `cp` of a backup, no close can tell.** By what the file itself holds it
-  /// cannot be told: an older copy of a database often has the same first page, with the same counters, and the same length. By its
-  /// time neither: another program's SQLite that copies the log into the file changes it as well. So where no call has come upon the damage
-  /// the close writes the log into such a file, and a row that the memory of this database alone still had is gone. A program that copies a backup over a
-  /// database ends each program that has it open before.
+  /// **A file that was written over in its place, as by `cp` of a backup, no close can tell.** By what the file itself holds it cannot be
+  /// told: an older copy of a database often has the same first page, with the same counters, and the same length. By its time neither:
+  /// another program's SQLite that copies the log into the file changes it as well. So where no call has come upon the damage the close
+  /// writes the log into such a file, and a row that the memory of this database alone still had is gone. A program that copies a backup
+  /// over a database ends each program that has it open before.
   ///
   /// **Several closes at once are one**: a call that finds another under way joins it, and is given its answer.
   public func close() async -> SQLiteClose { await closing.close(within: nil) }
@@ -294,10 +295,10 @@ public final class SQLiteDatabase: Sendable {
     await closing.close(within: ReadLimit(bound))
   }
 
-  /// Closes the database also where a file of it is or was lost or a call has met a damaged one, and copies and deletes nothing then: what is at its paths stays as it
-  /// is, a log beside its file too, which the next open reads with it. **What only this program had is gone**: the rows in a file
-  /// or a log that was deleted, and those in its memory alone. So it is for a database whose rows were saved, by the steps that
-  /// `SQLiteClose.stillOpen` names, or are not wanted, as in a test. Where nothing was lost or damaged it is what `close()` is.
+  /// Closes the database also where a file of it is or was lost or a call has met a damaged one, and copies and deletes nothing then: what
+  /// is at its paths stays as it is, a log beside its file too, which the next open reads with it. **What only this program had is gone**:
+  /// the rows in a file or a log that was deleted, and those in its memory alone. So it is for a database whose rows were saved, by the
+  /// steps that `SQLiteClose.stillOpen` names, or are not wanted, as in a test. Where nothing was lost or damaged it is what `close()` is.
   ///
   /// **It returns what it gave up**: why the log was neither copied nor deleted, as the connection that writes found it last, and nil where
   /// nothing was against a `close()`. Who calls this has decided before, so the answer can be dropped. A later call returns the same again.
@@ -418,10 +419,10 @@ public final class SQLiteDatabase: Sendable {
   /// folder has to be there. It is a path as it stands, also where it begins with `file:` or has a `?` in it. The file is
   /// readable and writable for its owner alone, whatever the database's own file is.
   ///
-  /// It returns once the copy and its entry in the folder are synced, as a commit is. **A file at `path` is a copy only
-  /// once the call has returned**: a program killed meanwhile leaves a part of one there, which may open. Where the call throws
-  /// `SQLiteError.cannotWriteCopy` it has taken away what it made, but for a copy that SQLite wrote to its end and whose folder the
-  /// system could not sync: that one stays, and `SQLiteFailure.copyIsThereAlthoughTheCallThrew` is true. Some file systems, as of a network folder, sync no folder at all:
+  /// It returns once the copy and its entry in the folder are synced, as a commit is. **A file at `path` is a copy only once the call has
+  /// returned**: a program killed meanwhile leaves a part of one there, which may open. Where the call throws `SQLiteError.cannotWriteCopy`
+  /// it has taken away what it made, but for a copy that SQLite wrote to its end and whose folder the system could not sync: that one
+  /// stays, and `SQLiteFailure.copyIsThereAlthoughTheCallThrew` is true. Some file systems, as of a network folder, sync no folder at all:
   /// the call returns there, and when the entry is safe is the file system's own affair.
   ///
   /// Where the file was emptied, or cut short, and the log does not hold every page that is gone, there is no whole copy to
@@ -610,14 +611,14 @@ public final class SQLiteDatabase: Sendable {
   /// holds after it what the writes called before it deleted or replaced (a full-text index apart). It returns once
   /// that is done and synced, and throws where it is not.
   ///
-  /// It waits among the ordinary writes, so a `write` with the turn `.beforeOrdinaryWritesThatWait` goes before it until its
-  /// turn comes. Then it waits for the calls that the readers of this database have begun, a `writeCopy(to:)` too, and copies nothing before.
-  /// Each `read` that has begun counts, also one that takes its rows from the file alone, as where the log had been emptied before: it can
-  /// still meet damage. After them it waits for the reads and the writes of other connections, and for reads that began meanwhile out of the log. Every write waits behind
-  /// it, once it copies those of other connections too; reads go on. A read, or another connection's write, that lasts past the
-  /// `busyTimeout` of the open in either of the two waits ends it with `SQLiteError.busy`: call again. Cancelled until its turn comes, it throws `CancellationError` and empties
-  /// nothing. After that it goes on to its end, its waits included, and its caller waits for that: SQLite waits and copies in
-  /// one call.
+  /// It waits among the ordinary writes, so a `write` with the turn `.beforeOrdinaryWritesThatWait` goes before it until its turn comes.
+  /// Then it waits for the calls that the readers of this database have begun, a `writeCopy(to:)` too, and copies nothing before. Each
+  /// `read` that has begun counts, also one that takes its rows from the file alone, as where the log had been emptied before: it can still
+  /// meet damage. After them it waits for the reads and the writes of other connections, and for reads that began meanwhile out of the log.
+  /// Every write waits behind it, once it copies those of other connections too; reads go on. A read, or another connection's write, that
+  /// lasts past the `busyTimeout` of the open in either of the two waits ends it with `SQLiteError.busy`: call again. Cancelled until its
+  /// turn comes, it throws `CancellationError` and empties nothing. After that it goes on to its end, its waits included, and its caller
+  /// waits for that: SQLite waits and copies in one call.
   ///
   /// **Where a file of the database is lost, or a call has met a damaged one, it copies nothing, cuts nothing and throws.** So it does where a file
   /// was lost once and is at its path again, as `lossMet` says. For a lost file that is `SQLiteError.filesAreLost`. For a damaged one it is
@@ -633,12 +634,12 @@ public final class SQLiteDatabase: Sendable {
   /// - a loss that a look of another call has found in the same moment and not noted yet, where the file is back by the look made here;
   /// - damage that nothing has read, and damage that another program alone has met, is not known here.
   ///
-  /// **Once a look has found a file lost, and while a look is not answered of each file, no write begins the log anew.** By itself one does, over the first pages of the
-  /// log, once SQLite has copied the whole log into the file, and that file can be the one that is gone or emptied. So the log grows with each write.
-  /// SQLite goes on copying it into the file that it has open: once the log has 1000 pages, at each commit, which then lasts longer by that copy and
-  /// its syncs. That a file is found again changes neither: it can have come back with what another program wrote, and that is why the log is kept.
-  /// Only `forgetLossMetOnAPersonsWord(_:)` lets the log begin anew. Where a look was not answered and none has found a loss, it begins anew once the
-  /// system answers again.
+  /// **Once a look has found a file lost, and while a look is not answered of each file, no write begins the log anew.** By itself one
+  /// does, over the first pages of the log, once SQLite has copied the whole log into the file, and that file can be the one that is gone
+  /// or emptied. So the log grows with each write. SQLite goes on copying it into the file that it has open: once the log has 1000 pages,
+  /// at each commit, which then lasts longer by that copy and its syncs. That a file is found again changes neither: it can have come back
+  /// with what another program wrote, and that is why the log is kept. Only `forgetLossMetOnAPersonsWord(_:)` lets the log begin anew.
+  /// Where a look was not answered and none has found a loss, it begins anew once the system answers again.
   ///
   /// **Into a file that was emptied SQLite copies nothing**, at a commit or in `vacuum()`, also where that file was moved, and nothing while
   /// the system does not say how long the file is. It would write the pages of its last writes alone, and zeros for all others, and
@@ -786,7 +787,7 @@ extension SQLiteDatabase {
   /// What `work` gives on each connection of `lane`, once each was free for it: after the calls made before. `work` gives nil on a
   /// connection where it was done before. Nil where the lane was closed before all had it; a close that only waits stops nothing here,
   /// as it may leave the database open.
-  private func onEachConnection<T: Sendable>(
+  func onEachConnection<T: Sendable>(
     of lane: Lane, _ work: @escaping @Sendable (Connection) -> T?
   ) async -> [T]? {
     var given: [T] = []
@@ -968,9 +969,10 @@ public class SQLiteReadTx: ~Sendable {
   public func value(_ sql: SQL) throws(SQLiteError) -> Data? { try one(sql) }
   public func value(_ sql: SQL) throws(SQLiteError) -> Date? { try one(sql) }
 
-  /// The value of a statement that always gives one row, as `SELECT count(*)`, `PRAGMA user_version` and the RETURNING of an
-  /// INSERT of one row do: no row is `SQLiteError.noRow`, and a NULL is `SQLiteError.noValue`. Where either may come, `value`
-  /// gives nil for it: `max()`, `min()`, `avg()` and `sum()` give their one row over no rows too, with a NULL. A second row and a second column are refused as `value` refuses them.
+  /// The value of a statement that always gives one row, as `SELECT count(*)`, `PRAGMA user_version` and the RETURNING of an INSERT of one
+  /// row do: no row is `SQLiteError.noRow`, and a NULL is `SQLiteError.noValue`. Where either may come, `value` gives nil for it: `max()`,
+  /// `min()`, `avg()` and `sum()` give their one row over no rows too, with a NULL. A second row and a second column are refused as `value`
+  /// refuses them.
   public func oneValue(_ sql: SQL) throws(SQLiteError) -> Int64 { try certain(sql) }
   public func oneValue(_ sql: SQL) throws(SQLiteError) -> Int { try certain(sql) }
   public func oneValue(_ sql: SQL) throws(SQLiteError) -> Double { try certain(sql) }

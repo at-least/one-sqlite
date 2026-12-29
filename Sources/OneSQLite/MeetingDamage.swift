@@ -45,38 +45,14 @@ extension SQLiteDatabase {
         return .begun
       }
       guard case .begun = begun else { return begun }
-      try await onEachReader { connection in
-        guard !Self.meetsDamage(connection) else { return false }
-        try Self.beginMeetingDamage(extendedCode, on: connection)
-        return true
+      let ofReaders = await onEachConnection(of: readers) { connection in
+        Self.meetsDamage(connection)
+          ? nil : Result { try Self.beginMeetingDamage(extendedCode, on: connection) }
       }
+      // nil where a close has ended meanwhile: nothing reads any more then
+      for one in ofReaders ?? [] { try one.get() }
       return begun
     }.value
-  }
-
-  /// `work` on each reader, which gives false on one where it was done before. A close that has ended meanwhile ends this too.
-  private func onEachReader(_ work: @escaping @Sendable (Connection) throws -> Bool) async throws {
-    let (readers, threadCount) = (readers, readers.threadCount)
-    var count = 0
-    while count < threadCount {
-      let turn = await withTaskGroup(of: Result<Bool, any Error>?.self) { group in
-        for _ in 0..<threadCount {
-          group.addTask {
-            await readers.afterTheCalls { connection in
-              let isDone = Result { try work(connection) }
-              // holds the thread, so that one that has another connection takes the next call
-              if case .success(false) = isDone { pause(.milliseconds(1)) }
-              return isDone
-            }
-          }
-        }
-        return await group.reduce(into: []) { $0.append($1) }
-      }
-      for one in turn {
-        guard let one else { return }
-        if try one.get() { count += 1 }
-      }
-    }
   }
 
   /// VACUUM writes each page of the database anew, and so into the log. SQLite copies none of them into the file meanwhile: a page that was

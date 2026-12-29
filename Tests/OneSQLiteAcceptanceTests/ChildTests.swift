@@ -144,9 +144,20 @@ import Testing
       }
     }
 
-    /// The threads that run the tests block SIGALRM, by which a program that a test left ends by itself.
+    /// SIGALRM is the one by which a program that a test left ends by itself. It is blocked here on the thread that starts the program,
+    /// which would hand that on: whether the threads that run the tests block it is not this test's to know.
     @Test func aProgramHasNoSignalBlocked() async throws {
-      let ended = try await toItsEnd("kill -ALRM $$; echo it goes on", within: patience)
+      let ended = try await onAThreadOfItsOwn {
+        var (alarm, before) = (sigset_t(), sigset_t())
+        unsafe sigemptyset(&alarm)
+        unsafe sigaddset(&alarm, SIGALRM)
+        let refusal = unsafe pthread_sigmask(SIG_BLOCK, &alarm, &before)
+        try #require(refusal == 0, "pthread_sigmask ended with \(refusal), want 0")
+        defer { unsafe pthread_sigmask(SIG_SETMASK, &before, nil) }
+        return try Child(
+          "/bin/sh", arguments: ["-c", "kill -ALRM $$; echo it goes on"], joiningErrors: true
+        ).toItsEnd(within: patience, awaiting: "the end of sh")
+      }
       #expect(ended.printed == "")
       #expect(ended.status == SIGALRM)
     }
@@ -367,7 +378,7 @@ import Testing
     /// For a program in perl that is given the path as its first argument: the pipe is open as `F` after it. The alarm is for a process of the
     /// test that is gone before the open, which would wait for good. A program that forks has this after the fork, as a child has no alarm of
     /// its parent's.
-    static let opened = "alarm \(patienceInSeconds); open(F, '<', $ARGV[0]) or die"
+    static let opened = "alarm \(patienceInSeconds); open(F, '<', $ARGV[0]) or die; alarm 0"
 
     let path: String
     private let descriptor: Int32
