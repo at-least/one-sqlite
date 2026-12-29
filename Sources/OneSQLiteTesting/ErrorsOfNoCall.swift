@@ -81,6 +81,8 @@ extension SQLiteFailingCall {
 ///
 /// Throws `SQLiteTestingError` where no such call throws the code. Every other case of `SQLiteError` a test makes by itself, as each value in it is
 /// public. The error of `db.emptyWriteAheadLog()` for a lost file is one of these, `SQLiteError.filesAreLost`.
+///
+/// No database meets anything by it, so `db.damageMet` stays nil: `letSQLiteFindDamage(extendedCode:in:)` brings an open database there.
 public func errorOfACall(
   _ call: SQLiteFailingCall, extendedCode: Int32, message: String? = nil,
   busyTimeout: Duration = .seconds(10), onDatabaseAt path: String
