@@ -1165,7 +1165,8 @@ func stopTheWorkAndEnd(
 }
 
 /// The way out where `db.close()` met `why` only as the connections closed: no read is answered any more, and what is left is in the
-/// files that the connection that writes has open. What was deleted of them is gone with the program, so it is taken out first.
+/// files that the connection that writes has open. What was deleted of them is gone with the program, so it is taken out first, and
+/// where one was moved to, only the program can say.
 /// `folders`: those of `end`.
 func endByTheOpenFiles(_ why: SQLiteReasonToKeepTheLog, into folders: [String]) async -> Never {
   let name = "ended-\(UUID().uuidString)"
@@ -1182,14 +1183,19 @@ func endByTheOpenFiles(_ why: SQLiteReasonToKeepTheLog, into folders: [String]) 
   )
   for folder in folders {
     do {
-      let taken = try takeOutTheDeletedFiles(into: "\(folder)/\(name)")
+      let (taken, others) = try takeOutTheDeletedFiles(into: folder, as: name)
+      func listed(_ files: [String]) -> String {
+        files.isEmpty ? "none" : files.joined(separator: "; ")
+      }
       await tellAPerson(
-        taken.isEmpty
-          ? "No file that it has open was deleted: what it wrote is in the files that are there."
-          : "The files that it had open and that were deleted are in \(folder)/\(name): \(taken). To see whether the last rows are there, go on in step 5 of https://github.com/at-least/one-sqlite#take-a-deleted-file-out-of-a-program-on-linux"
+        "What is left of its rows is in the files named here, all of them together. Deleted, and copied into \(folder)/\(name): \(listed(taken)). Not deleted, and not copied, each with the path where it is now, which can be another than it had: \(listed(others)). This program ends now, so there is nothing to stop, to compare or to continue. To see whether the last rows are there, begin at the words \"Then see that the last rows are in what you took out\" in step 5 of https://github.com/at-least/one-sqlite#take-a-deleted-file-out-of-a-program-on-linux"
       )
       exit(75)
-    } catch { await tellAPerson("Not all deleted files could be taken out: \(error)") }
+    } catch {
+      await tellAPerson(
+        "Not every deleted file is known to be saved in \(folder). A folder incomplete-\(name) there is not whole: a file in it can be cut, and another be missing. A folder \(name) there has them all, but a power cut can still undo it. The reason: \(error)"
+      )
+    }
   }
   // its end would be the end of what was deleted, so a person or a SIGKILL ends it, and not the program itself
   await tellAPerson(
@@ -1199,44 +1205,67 @@ func endByTheOpenFiles(_ why: SQLiteReasonToKeepTheLog, into folders: [String]) 
   unsafe await withUnsafeContinuation { (_: UnsafeContinuation<Never, Never>) in }
 }
 
-/// Copies each file that was deleted and that this program has open into the new `folder`, under the name that it had last, and
-/// returns the names. For a program whose database takes no call any more. Linux alone tells which they are: elsewhere it throws.
-func takeOutTheDeletedFiles(into folder: String) throws -> [String] {
-  let (open, deleted) = ("/proc/self/fd", " (deleted)")
-  let numbers = try FileManager.default.contentsOfDirectory(atPath: open).compactMap {
+/// Copies each file that was deleted and that this program has open into the new folder `name` in `folder`, which is called
+/// `incomplete-` and that name until every copy in it is whole. Returns their names there with the paths that they had, and the paths
+/// of the files that were not deleted and that it has open to read and to write. For a program whose database takes no call any
+/// more. Linux alone tells which they are: elsewhere it throws.
+func takeOutTheDeletedFiles(
+  into folder: String, as name: String
+) throws -> (taken: [String], others: [String]) {
+  let (links, deleted) = ("/proc/self/fd", " (deleted)")
+  let numbers = try FileManager.default.contentsOfDirectory(atPath: links).compactMap {
     Int32($0)
   }
-  try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
-  var (taken, files): ([String], Set<String>) = ([], [])
+  let part = "\(folder)/incomplete-\(name)"
+  try FileManager.default.createDirectory(atPath: part, withIntermediateDirectories: false)
+  var (taken, others): ([String], [String]) = ([], [])
+  var (names, files): (Set<String>, Set<String>) = ([], [])
   for number in numbers.sorted() {
-    // SQLite makes the `-shm` file anew from the log
     guard
-      let path = try? FileManager.default.destinationOfSymbolicLink(
-        atPath: "\(open)/\(number)"),
-      path.hasPrefix("/"), path.hasSuffix(deleted), !path.hasSuffix("-shm" + deleted)
+      let link = try? FileManager.default.destinationOfSymbolicLink(
+        atPath: "\(links)/\(number)"), link.hasPrefix("/")
     else { continue }
-    // SQLite has its files open to read and to write, some of them more than once. What is open to write alone, as a log of
-    // the program's own, gives no byte
+    let isDeleted = link.hasSuffix(deleted)
+    let path = isDeleted ? String(link.dropLast(deleted.count)) : link
+    // SQLite makes the `-shm` file anew from the log, and has its files open to read and to write, some of them more than once.
+    // What is open to write alone, as a log of the program's own, gives no byte
     var its = stat()
-    guard fcntl(number, F_GETFL) & O_ACCMODE == O_RDWR, unsafe fstat(number, &its) == 0,
-      its.st_mode & S_IFMT == S_IFREG,
+    guard !path.hasSuffix("-shm"), fcntl(number, F_GETFL) & O_ACCMODE == O_RDWR,
+      unsafe fstat(number, &its) == 0, its.st_mode & S_IFMT == S_IFREG,
       files.insert("\(its.st_dev) \(its.st_ino)").inserted
     else { continue }
-    var name = URL(filePath: String(path.dropLast(deleted.count))).lastPathComponent
-    if taken.contains(name) { name += "-of-descriptor-\(number)" }
+    guard isDeleted else {
+      others.append(path)
+      continue
+    }
+    var copy = URL(filePath: path).lastPathComponent
+    if !names.insert(copy).inserted { copy += "-of-descriptor-\(number)" }
     // by the open file itself, which is not closed: a file that is opened anew and closed takes this process's locks along
     let from = FileHandle(fileDescriptor: number, closeOnDealloc: false)
     try from.seek(toOffset: 0)
-    try Data().write(to: URL(filePath: "\(folder)/\(name)"), options: .withoutOverwriting)
-    let to = try FileHandle(forWritingTo: URL(filePath: "\(folder)/\(name)"))
+    try Data().write(to: URL(filePath: "\(part)/\(copy)"), options: .withoutOverwriting)
+    let to = try FileHandle(forWritingTo: URL(filePath: "\(part)/\(copy)"))
     defer { try? to.close() }
     while let piece = try from.read(upToCount: 1 << 20), !piece.isEmpty {
       try to.write(contentsOf: piece)
     }
     try to.synchronize()
-    taken.append(name)
+    taken.append("\(copy), which was at \(path)")
   }
-  return taken
+  // the names of the files in the folder and its own are kept by the folders, which a power cut can undo until they are synced
+  func sync(_ folder: String) throws {
+    let number = unsafe open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    guard number >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    defer { close(number) }
+    // a file system that syncs no folder answers with one of the two
+    guard fsync(number) == 0 || errno == EINVAL || errno == ENOTSUP else {
+      throw POSIXError(.init(rawValue: errno) ?? .EIO)
+    }
+  }
+  try sync(part)
+  try FileManager.default.moveItem(atPath: part, toPath: "\(folder)/\(name)")
+  try sync(folder)
+  return (taken, others)
 }
 
 /// The `within` of `end`: ten seconds are for its messages, and ten for `askEachReader`. Zero or less where nothing is left,
@@ -1281,8 +1310,14 @@ func timeForTheReads(
 - **Where `db.close()` returns `.takesNoCallsAndKeepsItsFilesOpen`, no call can give a row any more**, and `end` is not
   called: `endByTheOpenFiles` takes its place. A file was lost, or damage was met, in the moment between the look of the close
   and the end of its connections. Nothing was copied or deleted by that, so each row that was written is in the file and the
-  log, and what was deleted of them the function copies out of the program, on Linux, before it ends. Whoever takes the steps
-  below counts what it took out as a file or a log that was taken out by "Take a deleted file out of a program on Linux".
+  log, and what was deleted of them the function copies out of the program, on Linux, before it ends. **A file that was moved
+  away is not copied, and can be the log that has the last rows**: the message names each file that was copied, with the path
+  that it had, and each that was not deleted, with the path where it is now, and what is left of the rows is in all of them
+  together. Whoever takes the steps below counts what it took out as a file or a log that was taken out by "Take a deleted
+  file out of a program on Linux", and begins in step 5 there at the words "Then see that the last rows are in what you took
+  out": the program has ended, so there is nothing to stop, to compare or to continue. The folder of the copies is called
+  `incomplete-ended-…` until each of them is whole and on the disk. One that is called so still can lack a file, or have one
+  that is cut: keep it until the owner of the data has seen the last rows elsewhere, as it can be all that there is.
   Where another program has the same deleted files open and writes into them meanwhile, the copies may not fit each other:
   take them out of that one again, as it is said there, while it is stopped. Where nothing could be taken out, as on macOS or
   on full disks, the program does not end by itself.
@@ -1759,18 +1794,19 @@ How a program is told that nothing was lost, whoever wrote or runs it knows. Whe
 number, give it the number of the newest one, once you have read that one to its end too.
 
 **Where a program has ended by itself in the way above**, its messages and each file whose name begins with `do-not-open`
-name what it gave, in each of its folders. Several programs of the database can have ended so, each with a file of its
-own: what stands in such a file, and in its name after `do-not-open-`, is what the names of that program's files begin
-with. Leave each such file where it is until a step has you open the database again, and move them all away then, out of
-each folder: the program opens nothing before. A program that told of a copy, and whose messages do not say "This program
-was told to end", did not end so, but at once, as by `kill -9`. Count one that has ended and told that no copy was
-written, or told nothing, the same way. For both, take no point that stands before step 1 but the case "nothing is at" of
-all three, also not the one of a `.db` file with no `.sql` file: where that case does not hold, go on to step 1, and count
-the copy as an answer. Where a message says that the file could not be written into a folder, see first that it is in
-another one. Where it is in none, make one by hand in a folder where the program looks, under a name that begins with
-`do-not-open`: it can hold anything, or nothing, as a program goes by the name alone. Take step 1 here first, which finds
-the other programs that have the database open and keeps the rest out. Then go by the files of each program that has ended
-so.
+name what it gave, in each of its folders. Several programs of the database can have ended so, each with a file of its own:
+what stands in such a file, and in its name after `do-not-open-`, is what the names of that program's files begin with. A
+folder of that name, also with `incomplete-` before it, has files that the program took out as it ended: its message says
+which, where the others are, and where to go on. Leave each such file where it is until a step has you open the database
+again, and move them all away then, out of each folder: the program opens nothing before. A program that told of a copy, and
+whose messages do not say "This program was told to end", did not end so, but at once, as by `kill -9`. Count one that has
+ended and told that no copy was written, or told nothing, the same way. For both, take no point that stands before step 1
+but the case "nothing is at" of all three, also not the one of a `.db` file with no `.sql` file: where that case does not
+hold, go on to step 1, and count the copy as an answer. Where a message says that the file could not be written into a
+folder, see first that it is in another one. Where it is in none, make one by hand in a folder where the program looks,
+under a name that begins with `do-not-open`: it can hold anything, or nothing, as a program goes by the name alone. Take
+step 1 here first, which finds the other programs that have the database open and keeps the rest out. Then go by the files
+of each program that has ended so.
 
 But **where each of its messages says "nothing is at" of all three, `F`, `L`, and `F` with `-shm` after it, and
 `sudo ls -l` shows a file with bytes at `F`**, the program may only have been shut out of the folder, and its files be the
@@ -2912,7 +2948,8 @@ programs are ended or run on.
    `sudo cp /proc/<pid>/fd/<number> <new folder>/<name>`, with the name of `F` for the file, the name of `L` for the log, and
    for a journal that of `F` with `-journal` after it.
 5. Compare each copy, also a log alone, with `sudo cmp /proc/<pid>/fd/<number> <new folder>/<name>`, which prints nothing
-   where the two are the same. The originals may be gone with the programs.
+   where the two are the same. The originals may be gone with the programs. Where a program took its files out by itself and
+   has ended, begin after this: no program is there to stop, to compare with or to continue.
 
    **Then see that the last rows are in what you took out, while the programs are stopped still**, as the wrong file, or the
    log of another one, is copied just as well. Copy the file with its log, also one that was not deleted, from where it is

@@ -459,7 +459,8 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
     }
 
     /// The way out where `db.close()` met `why` only as the connections closed: no read is answered any more, and what is left is in the
-    /// files that the connection that writes has open. What was deleted of them is gone with the program, so it is taken out first.
+    /// files that the connection that writes has open. What was deleted of them is gone with the program, so it is taken out first, and
+    /// where one was moved to, only the program can say.
     /// `folders`: those of `end`.
     func endByTheOpenFiles(_ why: SQLiteReasonToKeepTheLog, into folders: [String]) async -> Never {
       let name = "ended-\(UUID().uuidString)"
@@ -476,14 +477,19 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       )
       for folder in folders {
         do {
-          let taken = try takeOutTheDeletedFiles(into: "\(folder)/\(name)")
+          let (taken, others) = try takeOutTheDeletedFiles(into: folder, as: name)
+          func listed(_ files: [String]) -> String {
+            files.isEmpty ? "none" : files.joined(separator: "; ")
+          }
           await tellAPerson(
-            taken.isEmpty
-              ? "No file that it has open was deleted: what it wrote is in the files that are there."
-              : "The files that it had open and that were deleted are in \(folder)/\(name): \(taken). To see whether the last rows are there, go on in step 5 of https://github.com/at-least/one-sqlite#take-a-deleted-file-out-of-a-program-on-linux"
+            "What is left of its rows is in the files named here, all of them together. Deleted, and copied into \(folder)/\(name): \(listed(taken)). Not deleted, and not copied, each with the path where it is now, which can be another than it had: \(listed(others)). This program ends now, so there is nothing to stop, to compare or to continue. To see whether the last rows are there, begin at the words \"Then see that the last rows are in what you took out\" in step 5 of https://github.com/at-least/one-sqlite#take-a-deleted-file-out-of-a-program-on-linux"
           )
           exit(75)
-        } catch { await tellAPerson("Not all deleted files could be taken out: \(error)") }
+        } catch {
+          await tellAPerson(
+            "Not every deleted file is known to be saved in \(folder). A folder incomplete-\(name) there is not whole: a file in it can be cut, and another be missing. A folder \(name) there has them all, but a power cut can still undo it. The reason: \(error)"
+          )
+        }
       }
       // its end would be the end of what was deleted, so a person or a SIGKILL ends it, and not the program itself
       await tellAPerson(
@@ -493,44 +499,67 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       unsafe await withUnsafeContinuation { (_: UnsafeContinuation<Never, Never>) in }
     }
 
-    /// Copies each file that was deleted and that this program has open into the new `folder`, under the name that it had last, and
-    /// returns the names. For a program whose database takes no call any more. Linux alone tells which they are: elsewhere it throws.
-    func takeOutTheDeletedFiles(into folder: String) throws -> [String] {
-      let (open, deleted) = ("/proc/self/fd", " (deleted)")
-      let numbers = try FileManager.default.contentsOfDirectory(atPath: open).compactMap {
+    /// Copies each file that was deleted and that this program has open into the new folder `name` in `folder`, which is called
+    /// `incomplete-` and that name until every copy in it is whole. Returns their names there with the paths that they had, and the paths
+    /// of the files that were not deleted and that it has open to read and to write. For a program whose database takes no call any
+    /// more. Linux alone tells which they are: elsewhere it throws.
+    func takeOutTheDeletedFiles(
+      into folder: String, as name: String
+    ) throws -> (taken: [String], others: [String]) {
+      let (links, deleted) = ("/proc/self/fd", " (deleted)")
+      let numbers = try FileManager.default.contentsOfDirectory(atPath: links).compactMap {
         Int32($0)
       }
-      try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
-      var (taken, files): ([String], Set<String>) = ([], [])
+      let part = "\(folder)/incomplete-\(name)"
+      try FileManager.default.createDirectory(atPath: part, withIntermediateDirectories: false)
+      var (taken, others): ([String], [String]) = ([], [])
+      var (names, files): (Set<String>, Set<String>) = ([], [])
       for number in numbers.sorted() {
-        // SQLite makes the `-shm` file anew from the log
         guard
-          let path = try? FileManager.default.destinationOfSymbolicLink(
-            atPath: "\(open)/\(number)"),
-          path.hasPrefix("/"), path.hasSuffix(deleted), !path.hasSuffix("-shm" + deleted)
+          let link = try? FileManager.default.destinationOfSymbolicLink(
+            atPath: "\(links)/\(number)"), link.hasPrefix("/")
         else { continue }
-        // SQLite has its files open to read and to write, some of them more than once. What is open to write alone, as a log of
-        // the program's own, gives no byte
+        let isDeleted = link.hasSuffix(deleted)
+        let path = isDeleted ? String(link.dropLast(deleted.count)) : link
+        // SQLite makes the `-shm` file anew from the log, and has its files open to read and to write, some of them more than once.
+        // What is open to write alone, as a log of the program's own, gives no byte
         var its = stat()
-        guard fcntl(number, F_GETFL) & O_ACCMODE == O_RDWR, unsafe fstat(number, &its) == 0,
-          its.st_mode & S_IFMT == S_IFREG,
+        guard !path.hasSuffix("-shm"), fcntl(number, F_GETFL) & O_ACCMODE == O_RDWR,
+          unsafe fstat(number, &its) == 0, its.st_mode & S_IFMT == S_IFREG,
           files.insert("\(its.st_dev) \(its.st_ino)").inserted
         else { continue }
-        var name = URL(filePath: String(path.dropLast(deleted.count))).lastPathComponent
-        if taken.contains(name) { name += "-of-descriptor-\(number)" }
+        guard isDeleted else {
+          others.append(path)
+          continue
+        }
+        var copy = URL(filePath: path).lastPathComponent
+        if !names.insert(copy).inserted { copy += "-of-descriptor-\(number)" }
         // by the open file itself, which is not closed: a file that is opened anew and closed takes this process's locks along
         let from = FileHandle(fileDescriptor: number, closeOnDealloc: false)
         try from.seek(toOffset: 0)
-        try Data().write(to: URL(filePath: "\(folder)/\(name)"), options: .withoutOverwriting)
-        let to = try FileHandle(forWritingTo: URL(filePath: "\(folder)/\(name)"))
+        try Data().write(to: URL(filePath: "\(part)/\(copy)"), options: .withoutOverwriting)
+        let to = try FileHandle(forWritingTo: URL(filePath: "\(part)/\(copy)"))
         defer { try? to.close() }
         while let piece = try from.read(upToCount: 1 << 20), !piece.isEmpty {
           try to.write(contentsOf: piece)
         }
         try to.synchronize()
-        taken.append(name)
+        taken.append("\(copy), which was at \(path)")
       }
-      return taken
+      // the names of the files in the folder and its own are kept by the folders, which a power cut can undo until they are synced
+      func sync(_ folder: String) throws {
+        let number = unsafe open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard number >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        defer { close(number) }
+        // a file system that syncs no folder answers with one of the two
+        guard fsync(number) == 0 || errno == EINVAL || errno == ENOTSUP else {
+          throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+      }
+      try sync(part)
+      try FileManager.default.moveItem(atPath: part, toPath: "\(folder)/\(name)")
+      try sync(folder)
+      return (taken, others)
     }
 
     /// The `within` of `end`: ten seconds are for its messages, and ten for `askEachReader`. Zero or less where nothing is left,
@@ -2080,17 +2109,23 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
     }
 
     /// What `db.close()` has told by `.takesNoCallsAndKeepsItsFilesOpen`: the connection that writes alone is open, with files that were
-    /// deleted, and the row 2 is in the log alone.
+    /// deleted, and the row 2 is in the log alone. `logIsMovedTo`: a folder in `folder`, where the log is not deleted.
     private static func aLossWithTheWriterLeftOpen(
-      in folder: URL
+      in folder: URL, deleting ends: [String] = ["", "-wal", "-shm"],
+      logIsMovedTo there: String? = nil
     ) async throws -> SQLiteReasonToKeepTheLog {
       func letGo() async throws -> SQLiteLossMet? {
         let db = try await freshDatabase(folder)
         try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (1)") }
         try await db.emptyWriteAheadLog()
         try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)") }
-        for end in ["", "-wal", "-shm"] {
+        for end in ends {
           try FileManager.default.removeItem(at: folder.appending(path: "test.db" + end))
+        }
+        if let there {
+          try FileManager.default.moveItem(
+            at: folder.appending(path: "test.db-wal"),
+            to: folder.appending(path: there + "/test.db-wal"))
         }
         _ = try await db.lostFiles()
         return db.lossMet
@@ -2098,7 +2133,9 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       let met = try #require(try await letGo())
       try await until(
         {
-          try openPaths().count { $0.contains(folder.lastPathComponent + "/test.db-wal") } == 1
+          try openPaths().count {
+            $0.contains(folder.lastPathComponent) && $0.contains("/test.db-wal")
+          } == 1
         }, awaiting: "the log to be open in the connection that writes alone")
       return .aFileWasLost(lossMet: met)
     }
@@ -2132,7 +2169,98 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           #expect(try await rows(ofDatabaseAt: taken.appending(path: "test.db").path) == [1, 2])
           let told = try String(contentsOf: folder.appending(path: "told"), encoding: .utf8)
           #expect(told.contains("As this program closed its database it met this: "), "\(told)")
-          #expect(told.contains("are in \(taken.path): "), "\(told)")
+          let itsPath = try realPath(folder) + "/test.db"
+          #expect(
+            told.contains(
+              "Deleted, and copied into \(taken.path): test.db, which was at \(itsPath); test.db-wal, which was at \(itsPath)-wal."
+            ), "\(told)")
+          #expect(
+            told.contains("\"Then see that the last rows are in what you took out\""), "\(told)")
+        }
+      }
+
+      /// By README's `endByTheOpenFiles`. The link of a file that was moved says nothing of it, and only the program knows where the last
+      /// rows are.
+      @Test(arguments: [["", "-shm"], []])
+      func aProgramWhoseLogWasMovedSaysWhereItIsBeforeItEnds(deleting ends: [String]) async throws {
+        try await withScratch { folder in
+          for name in ["saved", "moved", "joined"] {
+            try FileManager.default.createDirectory(
+              at: folder.appending(path: name), withIntermediateDirectories: false)
+          }
+          await #expect(processExitsWith: .exitCode(75)) {
+            [folder = folder as URL, ends = ends as [String]] in
+            alarm(UInt32(patienceInSeconds))
+            let why = try await Self.aLossWithTheWriterLeftOpen(
+              in: folder, deleting: ends, logIsMovedTo: "moved")
+            await Program(told: folder.appending(path: "told")).endByTheOpenFiles(
+              why, into: [folder.appending(path: "saved").path])
+          }
+          let saved = folder.appending(path: "saved")
+          let names = try FileManager.default.contentsOfDirectory(atPath: saved.path).sorted()
+          try #require(names.count == 2, "it left \(names)")
+          let taken = saved.appending(path: names[1])
+          let isDeleted = !ends.isEmpty
+          #expect(
+            try FileManager.default.contentsOfDirectory(atPath: taken.path)
+              == (isDeleted ? ["test.db"] : []))
+          let told = try String(contentsOf: folder.appending(path: "told"), encoding: .utf8)
+          let (file, log) = (
+            try realPath(folder) + "/test.db", try realPath(folder) + "/moved/test.db-wal"
+          )
+          let there = try #require(told.firstRange(of: "Not deleted, "), "\(told)")
+          #expect(told[there.upperBound...].contains(log), "\(told)")
+          #expect(told[there.upperBound...].contains(file) != isDeleted, "\(told)")
+          #expect(told.contains("test.db, which was at \(file)") == isDeleted, "\(told)")
+
+          let joined = folder.appending(path: "joined/test.db").path
+          try FileManager.default.copyItem(
+            atPath: isDeleted ? taken.path + "/test.db" : file, toPath: joined)
+          try FileManager.default.copyItem(atPath: log, toPath: joined + "-wal")
+          #expect(try await rows(ofDatabaseAt: joined) == [1, 2])
+        }
+      }
+
+      /// By README's `endByTheOpenFiles`. The path of the first folder is so long that the system takes that of the copy of the file, and
+      /// refuses that of the log, which has four bytes more. A disk that is full after the file leaves the same.
+      @Test func aFolderInWhichNotEveryDeletedFileIsHasANameThatSaysSo() async throws {
+        try await withScratch { folder in
+          let itsEnd = "/incomplete-ended-\(UUID().uuidString)/test.db"
+          // PATH_MAX counts the zero byte too
+          var long = folder.path
+          var left = Int(PATH_MAX) - 1 - itsEnd.utf8.count - long.utf8.count
+          while left > 0 {
+            // a name has 255 bytes at the most, and one that is left has one at least, behind its slash
+            let count = left > 257 ? 250 : min(left, 200)
+            long += "/" + String(repeating: "n", count: count - 1)
+            left -= count
+          }
+          let folders = [long, folder.appending(path: "saved").path]
+          for path in folders {
+            try FileManager.default.createDirectory(
+              atPath: path, withIntermediateDirectories: true)
+          }
+          await #expect(processExitsWith: .exitCode(75)) {
+            [folder = folder as URL, folders = folders as [String]] in
+            alarm(UInt32(patienceInSeconds))
+            let why = try await Self.aLossWithTheWriterLeftOpen(in: folder)
+            await Program(told: folder.appending(path: "told")).endByTheOpenFiles(
+              why, into: folders)
+          }
+          let names = try folders.map {
+            try FileManager.default.contentsOfDirectory(atPath: $0).sorted()
+          }
+          try #require(names.allSatisfy { $0.count == 2 }, "it left \(names)")
+          #expect(names[0][1] == "incomplete-" + names[1][1])
+          let parts = try zip(folders, names).map {
+            try FileManager.default.contentsOfDirectory(atPath: $0 + "/" + $1[1]).sorted()
+          }
+          #expect(parts == [["test.db"], ["test.db", "test.db-wal"]])
+          #expect(try await rows(ofDatabaseAt: "\(folders[1])/\(names[1][1])/test.db") == [1, 2])
+          let told = try String(contentsOf: folder.appending(path: "told"), encoding: .utf8)
+          #expect(
+            told.contains("in \(long). A folder \(names[0][1]) there is not whole"), "\(told)")
+          #expect(told.contains("copied into \(folders[1])/\(names[1][1]): "), "\(told)")
         }
       }
     #endif
