@@ -123,7 +123,9 @@ func lossMet(afterLooksThatNamed lost: [SQLiteLostFile]...) -> SQLiteLossMet {
         let (db, path) = try await database(folder)
         let met = try await loseAndPutBack(away, path, of: db, seenBy: look)
         let there = atThePath(path)
-        await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
+        await #expect(
+          throws: SQLiteError.filesAreLost(met, step: .emptyWriteAheadLog, log: path + "-wal")
+        ) {
           try await db.emptyWriteAheadLog()
         }
         #expect(atThePath(path) == there)
@@ -235,7 +237,9 @@ func lossMet(afterLooksThatNamed lost: [SQLiteLostFile]...) -> SQLiteLossMet {
         await #expect(throws: refusal) { try await db.forgetLossMetOnAPersonsWord(shown) }
         #expect(db.lossMet == met)
         // the loss counts before the failure
-        await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
+        await #expect(
+          throws: SQLiteError.filesAreLost(met, step: .emptyWriteAheadLog, log: path + "-wal")
+        ) {
           try await db.emptyWriteAheadLog()
         }
         #expect(await db.close() == .stillOpen(lossMet: met))

@@ -6,6 +6,8 @@ public enum SQLiteFailingCall: Hashable, Sendable {
   case statement(String)
   /// The start of a `read`, before its body.
   case beginRead
+  /// The end of a `read`, after its body: the refusal by damage that a call on the database has met.
+  case endRead
   /// The start of a `write`, before its body.
   case beginWrite
   /// The end of a `write`, after its body.
@@ -37,6 +39,7 @@ extension SQLiteFailingCall {
     switch self {
     case .statement: .statement
     case .beginRead: .beginRead
+    case .endRead: .endRead
     case .beginWrite: .beginWrite
     case .commit: .commit
     case .foreignKeyCheck: .foreignKeyCheck
@@ -62,7 +65,7 @@ extension SQLiteFailingCall {
     case .lostFiles: [10]
     // 21 of a path that is not taken
     case .writeCopy: codesOfTheFile.union([1, 5, 15, 21])
-    case .close: [10, 11, 26]
+    case .endRead, .close: [10, 11, 26]
     }
   }
 }
@@ -80,7 +83,7 @@ extension SQLiteFailingCall {
 /// full disk. No file is made or looked for at the path of the copy.
 ///
 /// Throws `SQLiteTestingError` where no such call throws the code. Every other case of `SQLiteError` a test makes by itself, as each value in it is
-/// public. The error of `db.emptyWriteAheadLog()` for a lost file is one of these, `SQLiteError.filesAreLost`.
+/// public. The error of a call for a lost file is one of these, `SQLiteError.filesAreLost`.
 ///
 /// No database meets anything by it, so `db.damageMet` stays nil: `letSQLiteFindDamage(extendedCode:in:)` brings an open database there.
 public func errorOfACall(
@@ -96,10 +99,10 @@ public func errorOfACall(
         "\(name) was asked for a commit that is refused with the code \(extendedCode), and SQLite refuses one for a foreign key alone: give 787, or give the statement that met the other constraint as .statement(sql)"
     )
   }
-  if call == .close, !DamageMet.isOfTheFile(extendedCode) {
+  if [.endRead, .close].contains(call), !DamageMet.isOfTheFile(extendedCode) {
     throw SQLiteTestingError(
       description:
-        "\(name) was asked for a close that names the code \(extendedCode), and one names damage of the file alone: give 11, 26 or 522"
+        "\(name) was asked for `\(call.step)` with the code \(extendedCode), and the package's own refusal there names damage of the file alone: give 11, 26 or 522"
     )
   }
   let (sql, copy): (String, String?) =

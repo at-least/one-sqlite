@@ -171,7 +171,7 @@ import Testing
       await #expect(
         throws: SQLiteError.filesAreLost(
           lossMet(afterLooksThatNamed: [SQLiteLostFile(.database, path: path, loss: .emptied)]),
-          log: path + "-wal")
+          step: .emptyWriteAheadLog, log: path + "-wal")
       ) { try await emptying.value }
       #expect(Self.atThePath(path) == there)
       await db.closeGivingUpLostFiles()
@@ -208,7 +208,9 @@ import Testing
         found = SQLiteLostFile(.log, path: path + "-wal", loss: .missing)
       }
       let met = lossMet(afterLooksThatNamed: [found])
-      await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
+      await #expect(
+        throws: SQLiteError.filesAreLost(met, step: .emptyWriteAheadLog, log: path + "-wal")
+      ) {
         try await emptying.value
       }
       #expect(try itsLog() == log)

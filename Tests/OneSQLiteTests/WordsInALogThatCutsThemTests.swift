@@ -383,7 +383,8 @@ import Testing
     }
     let lost = SQLiteLostFile(.database, path: "/app.db", loss: .missing)
     let met = lossMet(afterLooksThatNamed: [lost])
-    said.append(SQLiteError.filesAreLost(met, log: "/app.db-wal").description)
+    said.append(
+      SQLiteError.filesAreLost(met, step: .emptyWriteAheadLog, log: "/app.db-wal").description)
     said.append(lost.description)
     said.append(met.description)
     // on the standard error, and no error: LetGoWithLostFilesTests has these
@@ -450,6 +451,51 @@ import Testing
       "do not end it", "write no copy", "delete nothing", "put nothing at the path",
       "let no program start that opens it",
     ] { #expect(head.contains(prohibition), "\(words)") }
+  }
+
+  /// Of each call that is refused once a file was lost or a call has met damage.
+  @Test(arguments: [
+    (SQLiteStep.beginWrite, "the write was not begun"), (.beginRead, "the read was not begun"),
+    (.commit, "nothing of the write was kept"), (.endRead, "the answer of the read is not given"),
+    (.vacuum, "the file was not rebuilt"),
+    (.emptyWriteAheadLog, "the write-ahead log was not emptied"),
+  ])
+  func aRefusalByTheFilesSaysFirstWhatWasNotDoneAndThenWhatIsNotToBeDoneWithinTheFirst900Bytes(
+    _ step: SQLiteStep, _ notDone: String
+  ) throws {
+    let path = String(repeating: "p", count: Self.lengthOfThePath)
+    let met = lossMet(
+      afterLooksThatNamed: SQLiteLostFile.Kind.allCases.map {
+        SQLiteLostFile($0, path: path, loss: .replaced)
+      }, [])
+    let loss = SQLiteError.filesAreLost(met, step: step, log: path + "-wal")
+    #expect(loss.description.hasPrefix("\(notDone), as a file of this open database was lost."))
+    #expect(loss.openAgain == .notBeforeTheSteps)
+    #expect(loss.addressOfTheSteps == ReadmeSteps.watchTheFilesOfAnOpenDatabase.address)
+    let damage = DamageMet()
+    damage.note(522)
+    let damaged = try #require(
+      damage.error(
+        at: step, step.whatWasNotDone, busyTimeout: .seconds(10), log: path + "-wal"))
+    #expect(
+      damaged.description.hasPrefix(
+        "SQLite failed (522): \(notDone), as a call on this database has met a damaged file: "))
+    for (error, prohibitions) in [
+      (
+        loss,
+        [
+          "do not end it", "delete nothing", "put nothing at the path",
+          "let no program start that opens it",
+        ]
+      ), (damaged, Refusal.codeOfADamagedFile.prohibitions),
+    ] {
+      let words = error.description
+      let link = try #require(error.addressOfTheSteps)
+      let address = try #require(words.firstRange(of: link))
+      let head = words[..<address.upperBound]
+      #expect(head.utf8.count <= Self.bound)
+      for prohibition in prohibitions { #expect(head.contains(prohibition), "\(words)") }
+    }
   }
 
   /// The first link that the words have, of an error outside of an open too; and none where a caller's text or SQLite's has one.

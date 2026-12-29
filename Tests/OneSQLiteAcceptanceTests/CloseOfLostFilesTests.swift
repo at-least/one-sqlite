@@ -46,7 +46,9 @@ import Testing
       let lost = try fate.befall(path)
       let there = atThePath(path)
       let met = lossMet(afterLooksThatNamed: lost)
-      let refused = await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
+      let refused = await #expect(
+        throws: SQLiteError.filesAreLost(met, step: .emptyWriteAheadLog, log: path + "-wal")
+      ) {
         try await db.emptyWriteAheadLog()
       }
       #expect(atThePath(path) == there)

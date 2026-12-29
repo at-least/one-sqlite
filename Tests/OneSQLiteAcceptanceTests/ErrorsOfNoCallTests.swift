@@ -30,8 +30,10 @@ import Testing
         try emptied == errorOfACall(.emptyWriteAheadLog, extendedCode: 11, onDatabaseAt: path))
       let closing = try errorOfACall(.close, extendedCode: 11, onDatabaseAt: path)
       #expect(await db.close() == .stillOpenAsAFileIsDamaged(closing))
-      #expect(throws: SQLiteTestingError.self) {
-        try errorOfACall(.close, extendedCode: 267, onDatabaseAt: path)
+      for call in [SQLiteFailingCall.close, .endRead] {
+        #expect(throws: SQLiteTestingError.self) {
+          try errorOfACall(call, extendedCode: 267, onDatabaseAt: path)
+        }
       }
       await db.closeGivingUpLostFiles()
     }

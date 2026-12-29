@@ -2203,7 +2203,7 @@ struct ReadLimit: Sendable {
     switch whyItsLogIsKept(at: .emptyWriteAheadLog, whatOfTheLog) {
     case nil: nil
     case .aFileIsDamaged(let error), .theLookFailed(let error): error
-    case .aFileWasLost(let met): .filesAreLost(met, log: ownLog)
+    case .aFileWasLost(let met): .filesAreLost(met, step: .emptyWriteAheadLog, log: ownLog)
     }
   }
 

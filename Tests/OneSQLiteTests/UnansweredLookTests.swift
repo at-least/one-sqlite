@@ -184,7 +184,9 @@ private let reasonOfAFailure = Atomic<Int32>(0)
           lost: [SQLiteLostFile(.sharedMemory, path: index, loss: .missing)], notAnswered: [.log])
       ])
       _ = await FileNumbers.notAnswering(theNextLookAt: log, by: EIO) {
-        await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
+        await #expect(
+          throws: SQLiteError.filesAreLost(met, step: .emptyWriteAheadLog, log: path + "-wal")
+        ) {
           try await db.emptyWriteAheadLog()
         }
       }

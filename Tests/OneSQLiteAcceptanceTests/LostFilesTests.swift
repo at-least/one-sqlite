@@ -339,7 +339,9 @@ import Testing
         }
         let met = lossMet(afterLooksThatNamed: lost)
         #expect(await db.close() == .stillOpen(lossMet: met))
-        await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
+        await #expect(
+          throws: SQLiteError.filesAreLost(met, step: .emptyWriteAheadLog, log: path + "-wal")
+        ) {
           try await db.emptyWriteAheadLog()
         }
         #expect(try await rowCountOfT(in: db) == 2, "reads and writes go on")
