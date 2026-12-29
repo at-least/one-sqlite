@@ -321,15 +321,16 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       return canOneBeWritten
     }
 
-    /// The way of a program from a SIGTERM, or from a command to quit, to its end. Called once, for whichever comes first.
-    /// `watching`: the task that calls `saveIfAFileIsLost`, and after a loss `db.lostFiles()`, each second. `highestKeys`, asked
-    /// once the work has stopped: for each table whose highest rows are never deleted, and that no VACUUM can number anew as it has
+    /// The way of a program from a SIGTERM, or from a command to quit, to its end. Called once, for whichever comes first. `path`: the
+    /// one that `db` was opened at. `watching`: the task that calls `saveIfAFileIsLost`, and after a loss `db.lostFiles()`, each
+    /// second. `highestKeys`, asked once the work has stopped: for each table whose highest rows are never deleted, and that no VACUUM can number anew as it has
     /// a key, the statement that gives its highest key, and the highest that it ever gave. `rows`: what `end` is given as `rows`,
     /// and the message that says which keys these are and which were left out. It is given the time that one turn of `end` has for
     /// all of them, zero or less where there is none, and asks the database nothing. `theKill`: the moment of the SIGKILL.
     /// `copyLasts`: the longest that a copy took of the database at its size now. `folders`: those of `end`.
     func stopTheWorkAndEnd(
-      _ db: SQLiteDatabase, remembering check: DamageThatACheckFound, watching: Task<Void, Never>,
+      _ db: SQLiteDatabase, at path: String, remembering check: DamageThatACheckFound,
+      watching: Task<Void, Never>,
       highestKeys: @Sendable () async -> [(question: String, noted: Int)],
       rows: @Sendable (_ eachTurn: Duration) async -> (statements: [String], message: String),
       before theKill: ContinuousClock.Instant, copyLasts: Duration, into folders: [String]
@@ -339,9 +340,9 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       // only now, as that task can be in its own call of stopWork()
       await watching.value
 
-      // Before anything is read: a file can have been lost since the last look, and the check reads so many pages that a reader lets
-      // go of rows for them which its memory alone has by then. The look reads no page. What it finds is in `db.lossMet`. Where it
-      // throws nothing is asked of the file, and `end` looks again and tells the person.
+      // Before the path is opened anew: a file can have been lost since the last look, and what is at the path is then another file, or
+      // beside another log. What the look finds is in `db.lossMet`. Where it throws nothing is asked of the file, and `end` looks again
+      // and tells the person.
       var isSound = false
       if (try? await db.lostFiles()) != nil {
         isSound = await check.line == nil && db.damageMet == nil && db.lossMet == nil
@@ -350,17 +351,16 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       var toTell: [String] = []
       if isSound {
         // An older file that was copied over this one is no lost file: by it a key is lower, or, where rows were written since, the
-        // check finds pages that do not fit. An older copy with the same keys shows neither.
+        // check finds pages that do not fit. An older copy with the same keys shows neither. Both are asked by a second database at the
+        // same path, whose memory is empty: a reader of `db` can have in its own memory the newer pages, and would answer from there
+        // that all is well. So `db` is asked nothing here, and keeps what it has.
         let keys = await highestKeys()
+        var second: SQLiteDatabase?
         do {
-          let (lower, lines) = try await db.read { tx in
-            // SQLite can else call a sound full-text index wrong. The check tells of a broken one all the same
-            let virtual: [String] = try tx.values(
-              "SELECT \"name\" FROM pragma_table_list WHERE \"schema\" = 'main' AND \"type\" = 'virtual'"
-            )
-            for name in virtual {
-              _ = try? tx.rows("SELECT \"rowid\" FROM \(identifier: name) LIMIT 1")
-            }
+          // It writes nothing. An older copy that is not in WAL, as `writeCopy(to:)` makes it, is refused as locked, by `db` itself
+          let asked = try SQLiteDatabase(path: path, file: .mustExist, busyTimeout: db.busyTimeout)
+          second = asked
+          let (lower, lines) = try await asked.read { tx in
             var lower: [String] = []
             for key in keys {
               let highest: Int? = try tx.value(SQL(trusted: key.question))
@@ -382,7 +382,16 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           toTell = lines.filter { line in excused.contains { line.hasPrefix($0) } }
           let damage = lower + lines.filter { $0 != "ok" && !toTell.contains($0) }
           if !damage.isEmpty { await check.note(damage.joined(separator: "; ")) }
-        } catch { await check.note("the check before the close failed: \(error)") }
+        } catch {
+          // Whichever error it is: an open that is refused has not said that the file is whole. The look has a file that was lost since
+          // the last one noted in `db.lossMet`, as it can be back by the time that `end` looks
+          _ = try? await db.lostFiles()
+          await check.note(
+            "the file at \(path) could not be opened and checked before the close, as where an older copy was written over it: \(error)"
+          )
+        }
+        // it has no row that `db` has not, and by `close()` it would stay open where it met damage
+        await second?.closeGivingUpLostFiles()
       }
 
       if isSound, await check.line == nil {
@@ -1420,15 +1429,23 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
         "the log is deleted and the file written over as the work stops, and one reader alone has a row"
       case writtenOver =
         "an older copy was written over the file, and rows were added since, so that the highest key looks right"
+      case hiddenByTheMemory =
+        "an older copy of the same length was written over the file, and each reader has the newer pages in its memory"
+      case hiddenShorterCopy = "the same with an older copy of a shorter database"
+      case hiddenNotInWAL = "the same with an older copy that is not in WAL"
       case aLowerKey = "the highest key is lower than it was"
       case theCheckFails =
         "the question for a highest key fails, as its table is not there, and so the check is not asked"
       case lostBeforeTheClose =
-        "the file is moved away after the look, and is back after the close has found it lost"
+        "the file is moved away after the look, and is back after the open for the questions was refused"
+      case logLostBeforeTheClose = "the log is deleted after the look, and the close finds it lost"
       case theLookThrows = "the look for lost files throws"
       var testDescription: String { rawValue }
 
       var status: Int32 { [.aWrittenIndex, .aRowThatBreaksARule].contains(self) ? 0 : 75 }
+      var isHidden: Bool {
+        [.hiddenByTheMemory, .hiddenShorterCopy, .hiddenNotInWAL].contains(self)
+      }
       /// In what the person is told, each at the beginning of a message.
       var told: [String] {
         switch self {
@@ -1437,8 +1454,18 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           ["The database was closed, and its check says: CHECK constraint failed in ruled"]
         case .theLookThrows: ["Which files are lost could not be asked"]
         case .theCheckFails:
-          ["Until its end it has seen this: the check before the close failed"]
-        case .logLostAsTheWorkStops, .writtenOver, .aLowerKey, .lostBeforeTheClose:
+          ["Until its end it has seen this: the file at "]
+        case .hiddenNotInWAL: ["Until its end it has seen this: the file at "]
+        case .hiddenByTheMemory:
+          [
+            "Until its end it has seen this: SELECT max(\"id\") FROM \"long\" gives 300, and gave 301 before"
+          ]
+        case .hiddenShorterCopy:
+          [
+            "Until its end it has seen this: SELECT max(\"id\") FROM \"long\" gives 100, and gave 301 before"
+          ]
+        case .logLostAsTheWorkStops, .writtenOver, .aLowerKey, .lostBeforeTheClose,
+          .logLostBeforeTheClose:
           ["Until its end it has seen this: "]
         }
       }
@@ -1459,7 +1486,9 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           let (path, backup) = (
             folder.appending(path: "test.db").path, folder.appending(path: "old")
           )
-          let db = try await freshDatabase(folder)
+          // an older copy that is not in WAL is refused once the whole of it has passed
+          let db = try await freshDatabase(
+            folder, busyTimeout: met == .hiddenNotInWAL ? .seconds(1) : .seconds(10))
           let text = String(repeating: "n", count: 3500)
           func add(_ keys: ClosedRange<Int>) async throws {
             try await db.write { tx in
@@ -1473,7 +1502,12 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
               "CREATE TABLE \"long\" (\"id\" INTEGER PRIMARY KEY, \"note\" TEXT NOT NULL) STRICT")
             try tx.execute("CREATE TABLE \"ruled\" (\"x\" INTEGER CHECK (\"x\" > 0)) STRICT")
           }
-          try await add(1...1000)
+          if met.isHidden {
+            // so few that a reader has all of them in its memory at once
+            try await add(1...(met == .hiddenShorterCopy ? 100 : 300))
+          } else {
+            try await add(1...1000)
+          }
           try await db.writeCopy(to: backup.path)
           if met == .writtenOver { try await add(1001...1400) }
           try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (7)") }
@@ -1486,6 +1520,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           var program = Program(told: folder.appending(path: "told"))
           switch met {
           case .aLowerKey, .theCheckFails, .lostBeforeTheClose, .theLookThrows: break
+          case .logLostBeforeTheClose: try await db.emptyWriteAheadLog()
           case .aWrittenIndex:
             try await db.write { tx in
               try tx.execute("CREATE VIRTUAL TABLE \"words\" USING fts5(\"word\")")
@@ -1512,6 +1547,26 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
                 try writeTheOldCopyOverTheFile()
               } catch { Issue.record("the loss as the work stops failed with \(error)") }
             }
+          case .hiddenByTheMemory, .hiddenShorterCopy, .hiddenNotInWAL:
+            if met != .hiddenNotInWAL {
+              try #require(
+                try await shell("sqlite3 old 'PRAGMA journal_mode = WAL'", in: folder) == "wal\n")
+            }
+            if met == .hiddenShorterCopy { try await add(101...300) }
+            try await db.write { tx in
+              try tx.execute("UPDATE \"long\" SET \"id\" = 301 WHERE \"id\" = 300")
+            }
+            try await db.emptyWriteAheadLog()
+            let all: SQL = "SELECT \"x\" FROM \"t\""
+            let check: SQL = "SELECT \"quick_check\" FROM pragma_quick_check"
+            try await withReadersHeld(
+              db.readerCount, of: db,
+              eachAfter: { tx in
+                _ = try tx.values(all) as [Int]
+                _ = try tx.values(check) as [String]
+              }
+            ) {}
+            try writeTheOldCopyOverTheFile()
           case .writtenOver:
             try await db.emptyWriteAheadLog()
             try writeTheOldCopyOverTheFile()
@@ -1537,17 +1592,23 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
               - db.busyTimeout
             let end: () async -> Never = {
               await program.stopTheWorkAndEnd(
-                db, remembering: DamageThatACheckFound(), watching: Task {},
+                db, at: path, remembering: DamageThatACheckFound(), watching: Task {},
                 highestKeys: {
                   if met == .theLookThrows {
                     Issue.record("the two questions were asked, though the look threw")
+                  }
+                  if met == .logLostBeforeTheClose {
+                    do { try FileManager.default.removeItem(atPath: path + "-wal") } catch {
+                      Issue.record("the loss of the log before the close failed with \(error)")
+                    }
                   }
                   if met == .lostBeforeTheClose {
                     do {
                       try FileManager.default.moveItem(atPath: path, toPath: path + ".moved")
                     } catch { Issue.record("the loss before the close failed with \(error)") }
                   }
-                  let highest = [.aLowerKey: 1001, .writtenOver: 1430][met] ?? 1000
+                  let highest =
+                    met.isHidden ? 301 : [.aLowerKey: 1001, .writtenOver: 1430][met] ?? 1000
                   let table = met == .theCheckFails ? "gone" : "long"
                   return [("SELECT max(\"id\") FROM \"\(table)\"", highest)]
                 },
@@ -1591,18 +1652,21 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           return
         }
         #expect(told.contains("The keys: t 7"), "it told: \(told)")
-        // the one case in which a reader, and nothing else, has the row
-        if met == .logLostAsTheWorkStops {
+        // where readers have the row, and the file has it not
+        if met == .logLostAsTheWorkStops || met.isHidden {
           let given = try #require(
             names.first { $0.hasSuffix("-readers.sql") }, "it wrote \(names)")
           #expect(
             try String(contentsOf: saved.appending(path: given), encoding: .utf8)
               .contains("\nINSERT INTO \"t\" (\"x\") VALUES (7);\n"),
-            "the row that one reader alone has in its memory, which a read before the look would have taken out of there"
+            "the row that is in the memory of readers alone, out of which a read before the look, or a check by one of them, can take it"
           )
         }
         if met == .lostBeforeTheClose {
           #expect(told.contains { $0.contains("nothing is at") }, "it told: \(told)")
+        }
+        if met == .logLostBeforeTheClose {
+          #expect(told.contains { $0.contains("another file is at") }, "it told: \(told)")
         }
         if met == .theCheckFails {
           #expect(
@@ -1653,7 +1717,8 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           try await waitOffPool(
             for: first, awaiting: "the call of stopWork() by the task that watches")
           await program.stopTheWorkAndEnd(
-            db, remembering: DamageThatACheckFound(), watching: watching, highestKeys: { [] },
+            db, at: folder.appending(path: "test.db").path, remembering: DamageThatACheckFound(),
+            watching: watching, highestKeys: { [] },
             rows: { _ in ([], "none") }, before: .now + .seconds(patienceInSeconds),
             copyLasts: .zero, into: [])
         }

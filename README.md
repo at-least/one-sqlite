@@ -1015,15 +1015,16 @@ stands below it:
 import Foundation
 import OneSQLite
 
-/// The way of a program from a SIGTERM, or from a command to quit, to its end. Called once, for whichever comes first.
-/// `watching`: the task that calls `saveIfAFileIsLost`, and after a loss `db.lostFiles()`, each second. `highestKeys`, asked
-/// once the work has stopped: for each table whose highest rows are never deleted, and that no VACUUM can number anew as it has
+/// The way of a program from a SIGTERM, or from a command to quit, to its end. Called once, for whichever comes first. `path`: the
+/// one that `db` was opened at. `watching`: the task that calls `saveIfAFileIsLost`, and after a loss `db.lostFiles()`, each
+/// second. `highestKeys`, asked once the work has stopped: for each table whose highest rows are never deleted, and that no VACUUM can number anew as it has
 /// a key, the statement that gives its highest key, and the highest that it ever gave. `rows`: what `end` is given as `rows`,
 /// and the message that says which keys these are and which were left out. It is given the time that one turn of `end` has for
 /// all of them, zero or less where there is none, and asks the database nothing. `theKill`: the moment of the SIGKILL.
 /// `copyLasts`: the longest that a copy took of the database at its size now. `folders`: those of `end`.
 func stopTheWorkAndEnd(
-  _ db: SQLiteDatabase, remembering check: DamageThatACheckFound, watching: Task<Void, Never>,
+  _ db: SQLiteDatabase, at path: String, remembering check: DamageThatACheckFound,
+  watching: Task<Void, Never>,
   highestKeys: @Sendable () async -> [(question: String, noted: Int)],
   rows: @Sendable (_ eachTurn: Duration) async -> (statements: [String], message: String),
   before theKill: ContinuousClock.Instant, copyLasts: Duration, into folders: [String]
@@ -1033,9 +1034,9 @@ func stopTheWorkAndEnd(
   // only now, as that task can be in its own call of stopWork()
   await watching.value
 
-  // Before anything is read: a file can have been lost since the last look, and the check reads so many pages that a reader lets
-  // go of rows for them which its memory alone has by then. The look reads no page. What it finds is in `db.lossMet`. Where it
-  // throws nothing is asked of the file, and `end` looks again and tells the person.
+  // Before the path is opened anew: a file can have been lost since the last look, and what is at the path is then another file, or
+  // beside another log. What the look finds is in `db.lossMet`. Where it throws nothing is asked of the file, and `end` looks again
+  // and tells the person.
   var isSound = false
   if (try? await db.lostFiles()) != nil {
     isSound = await check.line == nil && db.damageMet == nil && db.lossMet == nil
@@ -1044,17 +1045,16 @@ func stopTheWorkAndEnd(
   var toTell: [String] = []
   if isSound {
     // An older file that was copied over this one is no lost file: by it a key is lower, or, where rows were written since, the
-    // check finds pages that do not fit. An older copy with the same keys shows neither.
+    // check finds pages that do not fit. An older copy with the same keys shows neither. Both are asked by a second database at the
+    // same path, whose memory is empty: a reader of `db` can have in its own memory the newer pages, and would answer from there
+    // that all is well. So `db` is asked nothing here, and keeps what it has.
     let keys = await highestKeys()
+    var second: SQLiteDatabase?
     do {
-      let (lower, lines) = try await db.read { tx in
-        // SQLite can else call a sound full-text index wrong. The check tells of a broken one all the same
-        let virtual: [String] = try tx.values(
-          "SELECT \"name\" FROM pragma_table_list WHERE \"schema\" = 'main' AND \"type\" = 'virtual'"
-        )
-        for name in virtual {
-          _ = try? tx.rows("SELECT \"rowid\" FROM \(identifier: name) LIMIT 1")
-        }
+      // It writes nothing. An older copy that is not in WAL, as `writeCopy(to:)` makes it, is refused as locked, by `db` itself
+      let asked = try SQLiteDatabase(path: path, file: .mustExist, busyTimeout: db.busyTimeout)
+      second = asked
+      let (lower, lines) = try await asked.read { tx in
         var lower: [String] = []
         for key in keys {
           let highest: Int? = try tx.value(SQL(trusted: key.question))
@@ -1076,7 +1076,16 @@ func stopTheWorkAndEnd(
       toTell = lines.filter { line in excused.contains { line.hasPrefix($0) } }
       let damage = lower + lines.filter { $0 != "ok" && !toTell.contains($0) }
       if !damage.isEmpty { await check.note(damage.joined(separator: "; ")) }
-    } catch { await check.note("the check before the close failed: \(error)") }
+    } catch {
+      // Whichever error it is: an open that is refused has not said that the file is whole. The look has a file that was lost since
+      // the last one noted in `db.lossMet`, as it can be back by the time that `end` looks
+      _ = try? await db.lostFiles()
+      await check.note(
+        "the file at \(path) could not be opened and checked before the close, as where an older copy was written over it: \(error)"
+      )
+    }
+    // it has no row that `db` has not, and by `close()` it would stay open where it met damage
+    await second?.closeGivingUpLostFiles()
   }
 
   if isSound, await check.line == nil {
@@ -1127,7 +1136,11 @@ func timeForTheReads(
   of the command and the same time after it.
 - **`.closed` does not show that no file was written over by `cp`**, for which the function asks before it: where no read or
   write has failed by that, the close writes the log into that file, and rows that the memory alone had are gone. A read can
-  give the older rows of that file with no error.
+  give the older rows of that file with no error, or the newer ones out of the memory of its reader, also as the answer of a
+  check. So the function opens the path a second time for its questions. That open, the questions and the close after them write
+  nothing into the file, the log or the `-shm` file, and take no lock away from the first: SQLite keeps one list of locks for a
+  file and a process, and no program can end the log while the first has it open. Do not read the file by anything else in this
+  process, as by `FileHandle` or `Data(contentsOf:)`: the system takes every lock on a file from a process that closes it once.
 - Where the message after the close names a full-text index, the program writes that one anew at its next start: it learns of
   it there by a person, or by the same check. Step 5 of "A file that was replaced during the open" below says how, and what
   is done about a row that breaks a rule of its table.
@@ -1225,9 +1238,10 @@ to the person: the one of `end` stands in its place.
   writes alone has in its memory is not read, and the readers have a turn for sure only where `within` is more than four
   times the `busyTimeout`.
 - **The stop time of the unit is the sum of these**, in seconds, each as long as it can last:
-  - What the two questions before `db.close()` take, of which the check reads the whole file, so try it, and once the
-    `busyTimeout` more, as their `db.read` can wait for the lock of a program that reads the log anew after another one was
-    killed.
+  - What the two questions before `db.close()` take, of which the check reads the whole file, so try it, and twice the
+    `busyTimeout` more: the second database can wait for the lock of a program that reads the log anew after another one was
+    killed, and the open of an older copy that is not in WAL waits the whole of it before it is refused. Meanwhile the program has
+    ten files more open.
   - What `stopWork()` waits for. The connection that writes and the readers work side by side, so **take the longer of these
     two, and not both**:
     - *The connection that writes*: the longest of the calls that the program makes there. A `vacuum()` counts as long as it
@@ -1247,7 +1261,7 @@ to the person: the one of `end` stands in its place.
     `end`.
 
   With a `busyTimeout` of 10, two questions that take 4, no `vacuum()` and no `emptyWriteAheadLog()`, a copy of 5 and those
-  `rows` read in 1, that is 160 seconds: 4 + 10, 5 + 50, 10, 2, 40 + 4, 10, 5 and 20. A shorter `busyTimeout` needs less.
+  `rows` read in 1, that is 170 seconds: 4 + 20, 5 + 50, 10, 2, 40 + 4, 10, 5 and 20. A shorter `busyTimeout` needs less.
 - `into` has two folders at least, on two disks, each there and writable: where one fails, the next is taken. Give a folder
   that was made inside the disk, and never the one that the disk is mounted at: that one is there, and empty, also while the
   disk is not mounted, and a start would then find no mark in it. **Where none can be written nothing is saved**, so the
