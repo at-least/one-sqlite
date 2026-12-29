@@ -193,9 +193,9 @@ private func log(ofDatabaseAt path: String, for name: String) throws(SQLiteTesti
 /// with the extended code 1802. Here it is the database's own file of which nothing is known. The system is asked of the other two, and a loss of
 /// one of them is found and noted in `db.lossMet` as ever, though the look throws.
 ///
-/// Where no look has found a file lost, and no call has met a damaged one, `db.emptyWriteAheadLog()` throws that error too, and `db.close()`
-/// returns `SQLiteClose.stillOpenAsTheLookFailed`. Where a look has, before the body or in it, `db.lossMet` is what counts: the one throws
-/// `SQLiteError.filesAreLost`, the other returns `SQLiteClose.stillOpen`, and among the looks of `db.lossMet` is one with the database's own file
+/// Where no look has found a file lost, and no call has met a damaged one, `db.emptyWriteAheadLog()` and `db.vacuum()` throw that error too, and `db.close()`
+/// returns `SQLiteClose.stillOpenAsTheLookFailed`. Where a look has, before the body or in it, `db.lossMet` is what counts: the two throw
+/// `SQLiteError.filesAreLost`, the close returns `SQLiteClose.stillOpen`, and among the looks of `db.lossMet` is one with the database's own file
 /// in `notAnswered`.
 ///
 /// Each `read` and each `write` throws in `body` too, once its own body has run, and nothing that a write did is kept: that same error, or

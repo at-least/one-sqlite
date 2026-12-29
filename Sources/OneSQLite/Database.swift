@@ -414,9 +414,7 @@ public final class SQLiteDatabase: Sendable {
     commit: committing, undo: writing.undo, end: { $0.enforceForeignKeys() })
 
   /// Rebuilds the file to the size its rows need, with SQLite's VACUUM. Returns whether the file has its new size
-  /// already: not while a read under way still needs the log, and then a later write brings it. Nor where the file was
-  /// emptied, or the system does not say how long it is: SQLite copies nothing into it then, as `emptyWriteAheadLog()` says, and the rebuilt
-  /// database stands in the log alone. No later write brings it to an emptied file, which `lostFiles()` names. Needs free disk
+  /// already: not while a read under way still needs the log, and then a later write brings it. Needs free disk
   /// space of about the file's size; the `-wal` file keeps its size until `emptyWriteAheadLog()` cuts it or `close()` removes it,
   /// which neither does once a loss or damage was met.
   ///
@@ -427,9 +425,18 @@ public final class SQLiteDatabase: Sendable {
   /// waits. Cancelled until its turn comes, it throws `CancellationError` and rebuilds nothing. After that it runs to its
   /// end, its wait for another program's lock included, and its caller waits for that: SQLite waits and rebuilds in one call.
   ///
-  /// Once a call has met a damaged file, as `emptyWriteAheadLog()` says of it, this rebuilds nothing and throws an error of that damage: the
-  /// rebuilt file could not be copied out of the log. Where one meets it while this is under way, the step is `vacuumCheckpoint`, and the
-  /// rebuilt database stands in the log alone.
+  /// **Where a file of the database is lost, or a call has met a damaged one, it rebuilds nothing and throws**: it looks for both as its turn has
+  /// come, before it begins. For a lost file that is `SQLiteError.filesAreLost`, also where the file is back, as `lossMet` says, and for a
+  /// damaged one `SQLiteError.failed`, as `emptyWriteAheadLog()` says of it, each with the step `vacuum`. Where the system does not answer the
+  /// look it throws what `lostFiles()` throws.
+  ///
+  /// What happens after that look, as while this waits for another program's lock, does not keep it from rebuilding. Of a file that is deleted,
+  /// moved or replaced then it sees nothing: SQLite copies the rebuilt database into the file that it has open, this returns as ever, and the
+  /// next call is refused. Where the file is emptied then, or the system does not say how long it is, SQLite copies nothing into it, the
+  /// rebuilt database is in the log alone, and this returns false.
+  ///
+  /// Damage that the rebuild itself meets is thrown with the step `vacuum`, and nothing was rebuilt. Damage that is known only once the rebuilt
+  /// database is committed is thrown with the step `vacuumCheckpoint`: the log has that database, and a part of it can be in the file too.
   @discardableResult
   public func vacuum() async throws -> Bool {
     try await writer.perform { connection in try connection.vacuum() }
@@ -556,8 +563,7 @@ public final class SQLiteDatabase: Sendable {
 
   /// Which files of this database were found lost since its open, and nil where no look has found one. Each look notes what it finds before its
   /// call returns or throws, also where the caller was cancelled meanwhile: `lostFiles()`, `tx.lostFiles()`, the one as the body of a `read` or a
-  /// `write` ends, those that `close()` and
-  /// `emptyWriteAheadLog()` make, the one before SQLite begins the log anew, and that of each connection as it closes. So does a look that the
+  /// `write` ends, those that `close()`, `vacuum()` and `emptyWriteAheadLog()` make, the one before SQLite begins the log anew, and that of each connection as it closes. So does a look that the
   /// system did not answer for each file: where it found one lost, or a loss was remembered as it began, `SQLiteLossMet.looks` has it with what
   /// it did not learn. Where it found none and none was remembered, nothing is noted, as nothing was lost that anybody knows of.
   ///
@@ -569,10 +575,11 @@ public final class SQLiteDatabase: Sendable {
   /// - `emptyWriteAheadLog()` copies and cuts nothing, and throws `SQLiteError.filesAreLost`;
   /// - `close()` closes, copies and deletes nothing, and returns `SQLiteClose.stillOpen(lossMet:)`; `closeGivingUpLostFiles()` closes the
   ///   database, and copies and deletes nothing either;
-  /// - `read`, `write` and `writeWithoutForeignKeys` throw it too, as said at `write`, none that is called from then on gives an answer or keeps a change;
+  /// - `vacuum()` rebuilds nothing and throws it too;
+  /// - so do `read`, `write` and `writeWithoutForeignKeys`: none that is called from then on runs its body, as said at `write`;
   /// - a database that is let go stays open, as said at `close()`.
   ///
-  /// `readToRescueRows(_:)`, `readToRescueRowsByTheWriter(_:)`, `writeCopy(to:)` and `vacuum()` go on. Whether a copy can lack rows by now is
+  /// `readToRescueRows(_:)`, `readToRescueRowsByTheWriter(_:)` and `writeCopy(to:)` go on. Whether a copy can lack rows by now is
   /// `SQLiteLossMet.aCopyCanLackRows`.
   ///
   /// Only `forgetLossMetOnAPersonsWord(_:)` takes it back.
@@ -667,9 +674,9 @@ public final class SQLiteDatabase: Sendable {
   ///
   /// **Once a look has found a file lost, and while a look is not answered of each file, no write begins the log anew.** By itself one does, over
   /// the first pages of the log, once SQLite has copied the whole log into the file, and that file can be the one that is gone or emptied. As a
-  /// `write` is refused by then, this is of the one whose loss was found after its own look, or in its commit. Once the log has 1000 pages SQLite
-  /// copies it into the file that it has open, at such a commit as at every other, which then lasts longer by that copy and its syncs. That a
-  /// file is found again changes neither: it can have come back with what another program wrote, and that is why the log is kept. Only
+  /// `write` is refused by then, this is of the one whose loss was found after its own look, or in its commit. Once the log has as many
+  /// pages as `PRAGMA wal_autocheckpoint` says, SQLite copies it into the file that it has open, at such a commit as at every other, which then
+  /// lasts longer by that copy and its syncs. That a file is found again changes neither: it can have come back with what another program wrote, and that is why the log is kept. Only
   /// `forgetLossMetOnAPersonsWord(_:)` lets the log begin anew. Where a look was not answered and none has found a loss, it begins anew once the
   /// system answers again.
   ///

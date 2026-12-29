@@ -2592,7 +2592,11 @@ struct ReadLimit: Sendable {
   }
 
   func vacuum() throws(SQLiteError) -> Bool {
-    if let met = refusalByDamage(at: .vacuum, "the file was not rebuilt") { throw met }
+    switch whyItsLogIsKept(at: .vacuum, SQLiteStep.vacuum.whatWasNotDone) {
+    case nil: break
+    case .aFileIsDamaged(let error), .theLookFailed(let error): throw error
+    case .aFileWasLost(let met): throw .filesAreLost(met, step: .vacuum, log: ownLog)
+    }
     do throws(SQLiteError) {
       try runOwn("VACUUM")
     } catch {

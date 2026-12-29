@@ -158,12 +158,12 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   (`WHERE "id" > \(last) ORDER BY "id" LIMIT 1000`) and write between two parts.
 - The schema's version is kept in `PRAGMA user_version`, read and written inside the write that makes the change:
   there is no migrator.
-- `db.vacuum()` rebuilds the file to the size its rows need, after a large deletion: SQLite runs VACUUM in no transaction,
-  so no body can. It returns whether the file has that size already: false while a read under way still needs the log, and
-  then a later write brings it. It is false too where the file was emptied, which `db.lostFiles()` names: nothing is copied
-  into that one, and no later write brings it. An error in that copy has the step `vacuumCheckpoint`: the rebuild was
-  committed. The log file beside it (`-wal`) keeps the size of the largest write, the vacuum's included, until
-  `db.emptyWriteAheadLog()` cuts it or `db.close()` removes it.
+- `db.vacuum()` rebuilds the file to the size its rows need, after a large deletion: SQLite runs VACUUM in no
+  transaction, so no body can. It returns whether the file has that size already: false while a read under way still
+  needs the log, and then a later write brings it. An error in that copy has the step `vacuumCheckpoint`: the rebuild
+  was committed. It looks for lost files before it begins, and rebuilds nothing and throws where one is or was lost, or
+  a call has met a damaged one. The log file beside it (`-wal`) keeps the size of the largest write, the vacuum's
+  included, until `db.emptyWriteAheadLog()` cuts it or `db.close()` removes it.
 - `db.writeCopy(to: path)` writes a copy of the whole database into a new file, with every write that returned before the
   call, and in one file with no log beside it. A reader makes it, so writes go on meanwhile. It is made by the connections
   that are open already, so a program can save its database with it when the file at the path was deleted, moved, replaced or
@@ -173,26 +173,38 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   not, but for one that SQLite wrote to its end and whose folder the system could not sync: that one stays, as the program can
   be the last to have the rows, and `copyIsThereAlthoughTheCallThrew` of the error's `SQLiteFailure` is true. A power cut may
   still take it away. Only its owner may read the file.
-- `db.lostFiles()` says which of the database's file, its log and its `-shm` file the path no longer leads to, and how each
-  was lost: nothing is at its path any more, another file is there, or it was emptied. It is empty where all is well, but
-  also where the file or its log was written over in its place, as by `cp`, where the log was cut, where the file was cut
-  and has bytes left, and where a file that was emptied has bytes again. No call of this package copies the log into an
-  emptied file. The ordinary write of another program can do so within a tenth of a second, where that uses SQLite by itself
-  or has the version 0.29.0 or an earlier one of this package. Reads and writes go on without an error after such a loss,
-  but for some of an emptied file, so a program that runs for long asks it. It reads no row and waits for no write, and
-  looks only when it is called. It waits where all four readers have a read under way. `tx.lostFiles()` says the same inside
-  a body, on the connection that the body has, and waits for nothing: it is for a program that looks before it confirms a
-  write ("Watch the files of an open database" below).
+- `db.lostFiles()` says which of the database's file, its log and its `-shm` file the path no longer leads to, and how
+  each was lost: nothing is at its path any more, another file is there, or it was emptied. It is empty where all is
+  well, but also where the file or its log was written over in its place, as by `cp`, where the log was cut, where the
+  file was cut and has bytes left, and where a file that was emptied has bytes again. No call of this package copies the
+  log into an emptied file. The ordinary write of another program can do so within a tenth of a second, where that uses
+  SQLite by itself or has the version 0.29.0 or an earlier one of this package. Each read and each write makes this look
+  by itself as its body ends, as the next point says, so a program calls this for the time in which it makes none. It
+  reads no row and waits for no write. It waits where all four readers have a read under way. `tx.lostFiles()` says the
+  same inside a body, on the connection that the body has, and waits for nothing: it is for a body that looks before it
+  does something that no rollback takes back ("Watch the files of an open database" below).
+- **Once a file of the database was lost, or a call has met a damaged one, every `read`, `write` and
+  `writeWithoutForeignKeys` is refused**, for every database and with no way to switch it off: by
+  `SQLiteError.filesAreLost`, whose `step` says what was not done, or by the error of the damage. The call in whose body
+  it happened gives no value and keeps nothing, also where that body caught the error of the damage. Where the body
+  threw an error of its own, as that a row is not there, the caller gets the loss or the damage in its place: what was
+  read in such a database is no answer. A call that is made after that does not begin, one that waits for its turn is
+  refused as its turn comes, and one that waits for another program's lock ends that wait. Where the system does not
+  answer the look, the call throws that, keeps nothing, and the next one is tried as ever. Left is a file that is lost
+  between the look and the commit, and damage that SQLite meets once the commit has begun: that write returns, and the
+  next call is refused. A file that is back at its path ends none of this: after a loss only a person's word does
+  (`db.forgetLossMetOnAPersonsWord(_:)`), and after damage only a new open. `db.readToRescueRows` and
+  `db.readToRescueRowsByTheWriter` go through all the same, and are for the steps alone by which rows are saved.
 - `db.damageMet` is the error of what a call on this database met first of a damaged file, and nil where none has met one: also
   where the body of a read or a write caught that error itself, and where the caller had gone by then and was told nothing. It
   waits for nothing and asks neither SQLite nor the system, so a program can ask it each second beside `db.lostFiles()`. Nil
   does not say that the files are whole: what no call has read is not known. Once it is not nil it stays so.
 - `db.lossMet` is what the looks on this database found of lost files, whichever call made them, and nil where none has
   found one. It waits for nothing either. Once it is not nil it stays so, also where every file is back at its path, as
-  another program can have written there meanwhile: `db.close()` and `db.emptyWriteAheadLog()` do nothing then. Its
-  `aCopyCanLackRows` says whether a copy that is written now can lack rows. Only `db.forgetLossMetOnAPersonsWord(_:)`
-  has the database forget it, which a program calls where a person says that nothing was lost, and never by itself
-  ("Watch the files of an open database" below).
+  another program can have written there meanwhile: reads and writes are refused then, and `db.close()`, `db.vacuum()`
+  and `db.emptyWriteAheadLog()` do nothing. Its `aCopyCanLackRows` says whether a copy that is written now can lack
+  rows. Only `db.forgetLossMetOnAPersonsWord(_:)` has the database forget it, which a program calls where a person says
+  that nothing was lost, and never by itself ("Watch the files of an open database" below).
 - `db.emptyWriteAheadLog()` copies the log into the file and cuts the log to no bytes, with the database open: what a program
   calls after a write that removed a text nobody is to read any more ("Remove a text from the file and its log" below). It
   waits for the reads that have begun, those that take their rows from the file alone too, and does neither where a file is
@@ -292,11 +304,13 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   person takes "A file that was replaced during the open" below. False says that the open saw no such change, and not that
   there was none: the property's documentation says what an open does not look for. A test has an open that loses its log or
   its `-shm` file by OneSQLiteTesting's `losing(_:duringTheOpenOf:)`.
-- What a program does by an error's values is tested without the failure itself, which often is hard to bring about: OneSQLiteTesting's
-  `errorOfACall(.statement("SELECT …"), extendedCode: 11, onDatabaseAt: path)` gives the `SQLiteError` that a statement throws on a damaged
-  file, with every value and the words that it has then, and `errorOfAnOpen(extendedCode: 14, ofDatabaseAt: path)` that of an open. An
-  open whose files changed is `errorOfAnOpen(whoseFilesChanged:besides:ofDatabaseAt:)`. A code that no such call can throw is refused.
-  `refusingTheLookForLostFiles(on: db) { … }` has `db.lostFiles()` and `tx.lostFiles()` fail in its body, as where the system refuses the look.
+- What a program does by an error's values is tested without the failure itself, which often is hard to bring about:
+  OneSQLiteTesting's `errorOfACall(.statement("SELECT …"), extendedCode: 11, onDatabaseAt: path)` gives the
+  `SQLiteError` that a statement throws on a damaged file, with every value and the words that it has then, and
+  `errorOfAnOpen(extendedCode: 14, ofDatabaseAt: path)` that of an open. An open whose files changed is
+  `errorOfAnOpen(whoseFilesChanged:besides:ofDatabaseAt:)`. A code that no such call can throw is refused.
+  `refusingTheLookForLostFiles(on: db) { … }` has `db.lostFiles()` and `tx.lostFiles()` fail in its body, as where the
+  system refuses the look, and with them each `read`, `write` and `vacuum()`.
 - A test that takes a file of an open database away, or has SQLite find damage, ends the database by `db.closeGivingUpLostFiles()`:
   one that is let go stays open until the test's process ends, with its files. OneSQLiteTesting's `whyDatabasesStayOpen(at: path)`
   gives why, for each at that path, so a test wants none of it at its end: `#expect(await whyDatabasesStayOpen(at: path) == [])`.
@@ -513,12 +527,13 @@ func trouble(of error: SQLiteError) -> Trouble {
 }
 ```
 
-- `.filesChangedDuringTheOpen`, `.lost`, `.noDatabase`, `.damaged` and `.notOpened`, **and every `SQLiteError.cannotOpen`
-  whatever its kind**: rows can be lost by a wrong step now, and a database that is open can lose its files with no error at
-  all, which `db.lostFiles()` tells. **Where the database cannot be made again from elsewhere, the app's words never tell the
-  person to delete anything, to install the app anew or to start it again before the steps were taken** that the error's words
-  name or link to. They say that the data cannot be opened now, that nothing is to be deleted, and whom to ask, who then reads
-  the log.
+- `.filesChangedDuringTheOpen`, `.lost`, `.noDatabase`, `.damaged` and `.notOpened`, **and every
+  `SQLiteError.cannotOpen` whatever its kind**: rows can be lost by a wrong step now. A database that is open can lose
+  its files too, and each read and write throws a `.lost` from then on, or once a call has met a damaged one a
+  `.damaged`, or a `.noDatabase` where the file's beginning is no longer that of a database. **Where the database cannot
+  be made again from elsewhere, the app's words never tell the person to delete anything, to install the app anew or to
+  start it again before the steps were taken** that the error's words name or link to. They say that the data cannot be
+  opened now, that nothing is to be deleted, and whom to ask, who then reads the log.
 - *A log that cuts a long message*, as macOS's unified log does after some 1,015 bytes, is given the words in several messages,
   each within what it takes and cut between two characters, as nothing of them may be lacking there. For a log that cuts them
   all the same, each refusal of an open that leads to steps begins with what was found, what is not to be done now and the link
@@ -662,14 +677,16 @@ of some only the end, until it is told not to, as said above.
 
 ## Watch the files of an open database
 
-Another program, a script or a person can delete, move, replace or empty the files of a database while a program has it open.
-That program's reads and writes go on without an error, but for some of an emptied file. Who opens the path then does not get
-this database, and what is written can be gone with the end of the last program that has the lost file or log open. The `-shm`
-file counts as well: it holds no rows, but by it alone the programs that have the database open know of each other. Where it is
-lost, one that opens the path makes another, and the two write over each other's rows in the one log. So a program that runs
-for long asks `db.lostFiles()`, each second for one, and saves its rows in a copy while it still has them. Where the copy
-could lack rows, and cost the program those that its memory alone has, it writes none, tells a person, and runs on until
-they have its rows read:
+Another program, a script or a person can delete, move, replace or empty the files of a database while a program has it
+open. That program's reads and writes throw from then on, as "Use" above says, so it confirms nothing more into a file
+that is gone, but for a write that had looked before the file went and commits just then. Who opens the path then does
+not get this database, and what was written before can be gone with the end of the last program that has the lost file
+or log open. The `-shm` file counts as well: it holds no rows, but by it alone the programs that have the database open
+know of each other. Where it is lost, one that opens the path makes another, and the two write over each other's rows in
+the one log. A program that makes no call for a while learns of a loss by `db.lostFiles()` alone, so one that runs for
+long asks that, each second for one. It saves its rows in a copy while it still has them. Where the copy could lack
+rows, and cost the program those that its memory alone has, it writes none, tells a person, and runs on until they have
+its rows read:
 
 ```swift
 import Foundation
@@ -683,12 +700,13 @@ actor DamageThatACheckFound {
   func note(_ line: String) { if self.line == nil { self.line = line } }
 }
 
-/// Called until it returns true, each time a second after the last call has returned, and never twice at once. A file is lost
+/// Called until it returns true, each time a second after the last call has returned, or at once where a call has thrown and
+/// `db.lossMet` or `db.damageMet` is not nil, and never twice at once. A file is lost
 /// or damaged then, the work has stopped, and a person was told, with a copy written where that costs no row.
 func saveIfAFileIsLost(
   from db: SQLiteDatabase, remembering check: DamageThatACheckFound, into folder: String
 ) async throws -> Bool {
-  // no look where damage or a loss is known, as a look waits for a reader, and the work goes on meanwhile
+  // no look where damage or a loss is known, as a look waits for a reader, which a long read can hold
   if db.damageMet == nil, db.lossMet == nil, await check.line == nil {
     do { _ = try await db.lostFiles() } catch {
       // it throws too where it found one file lost and was not told of another: `db.lossMet` has the loss then
@@ -696,7 +714,8 @@ func saveIfAFileIsLost(
     }
     if db.damageMet == nil, db.lossMet == nil { return false }
   }
-  // the program's own: it takes no more work, also no reads, and this returns when none is under way
+  // the program's own: it takes no more work, also no reads, and this returns when none is under way. The database refuses
+  // each new one by itself, but what is under way has still to end before a copy is written, and a line of a check it does not know
   await stopWork()
   let steps =
     "take the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database"
@@ -735,8 +754,15 @@ func saveIfAFileIsLost(
 }
 ```
 
-- The copy lacks what is written after the call, so the work stops first, and the reads too: each can take the place of rows
-  that the memory alone has.
+- **A program has this function called at once where a read or a write throws and `db.lossMet` or `db.damageMet` is not
+  nil**: its loop does not wait out the second then. The task whose call threw does not call it itself, as `stopWork()`
+  waits for that task's end. That call is not tried again, as each one throws until the steps are taken, and nothing of
+  it was kept. No call needs a question of the program's own before it, in its body or after it for this, but in the
+  body that does something which no rollback takes back, as the example of a server below says.
+- The work stops before the copy, though each new read and write is refused by then: those that have begun go on to the
+  end of their bodies, each such read can take the place of rows that the memory alone has, and a write that is
+  committing can end after the copy has begun, which then lacks it. After a line of a check the database refuses
+  nothing, and the program alone stops its work.
 - **No copy is written where a call or a check has met a damaged file, or where `aCopyCanLackRows` of `db.lossMet` is
   true**, as where the log or the `-shm` file is lost and the file is at its path still. **Nor is one once a look has
   named no file after one was lost**: the file can have come back with what another program wrote, also where it is gone
@@ -748,10 +774,10 @@ func saveIfAFileIsLost(
 - All of this is asked once more after `stopWork()` has returned: a read that ends during that wait can have met a
   damaged file, a write can have seen another loss, and another file can have come to the path. What was found before
   the wait counts on: the database keeps it.
-- The program notes no loss, as the database does, whichever of `db.lostFiles()`, `tx.lostFiles()`, `db.close()` and
-  `db.emptyWriteAheadLog()` finds it. **Once this function has returned true, the program goes on calling
-  `db.lostFiles()` each second**, as another file can come to the path and go again, and tells a person where
-  `db.lossMet` has more than they were shown, by `LossesShown` below.
+- The program notes no loss, as the database does, whichever call finds it: a read or a write as its body ends,
+  `db.lostFiles()`, `tx.lostFiles()`, `db.vacuum()`, `db.close()` or `db.emptyWriteAheadLog()`. **Once this function has
+  returned true, the program goes on calling `db.lostFiles()` each second**, as another file can come to the path and go
+  again, and tells a person where `db.lossMet` has more than they were shown, by `LossesShown` below.
 - `check` is one `DamageThatACheckFound` for each database, which the program makes as it opens it and gives to both
   functions, this one and `end` below. One thing alone is for the program to note there, at once, by `await
   check.note(line)`: a line of a check of its own that says that the file is damaged. A line of `PRAGMA integrity_check`
@@ -785,18 +811,19 @@ func saveIfAFileIsLost(
   `copyIsThereAlthoughTheCallThrew`, and the words of the error say so then. The program leaves that file there and tells the
   person of it, as the code does. The person keeps it, has the program write another copy to another disk, in the way that is
   said below, and does not count on the first alone.
-- The program runs on after that, and does not call `db.vacuum()`, which can write the log into a file that was cut
-  short, nor `db.closeGivingUpLostFiles()`, by which what it alone has is gone. `db.close()` and
-  `db.emptyWriteAheadLog()` look for a lost file first, and do nothing where one is, or was found lost before, also
-  where every file is at its path again. A program that meets a loss by either calls the function above at once, or lets
-  its loop do it. It does not end itself: a supervisor would start it again, and it would open what is at the path now.
-  What it does where it is told to end all the same stands below.
-- **The log only grows once `db.lostFiles()` has given a file, and while it throws**: no write begins it anew over what it
-  has, as that was copied into a file that can be the one that is gone. Once the log has 1000 pages each write lasts
-  longer too, as SQLite then copies it at each commit and waits for the disk. Into a file that was emptied it copies
-  nothing: that one stays empty, and `db.lostFiles()` goes on naming it, for as long as no other program writes into it.
-  So a program that runs on for long with a lost file needs room for its log. That the files are found again changes
-  nothing in this: only the call that the point on three files below names has the log begin anew.
+- The program runs on after that, and does not call `db.closeGivingUpLostFiles()`, by which what it alone has is gone.
+  After a line of a check it does not call `db.vacuum()` either, which can write the log into a file that was cut short.
+  `db.close()`, `db.vacuum()` and `db.emptyWriteAheadLog()` look for a lost file first, and do nothing where one is, or
+  was found lost before, also where every file is at its path again. A program that meets a loss by one of them has its
+  loop call the function above at once, as after a read or a write that threw. It does not end itself: a supervisor
+  would start it again, and it would open what is at the path now. What it does where it is told to end all the same
+  stands below.
+- **The log stays as it is once a look has found a file lost**: no write is begun that would add to it, and none begins
+  it anew over what it has, as that was copied into a file that can be the one that is gone. A write that was committing
+  as the file went can still have added its rows. Into a file that was emptied SQLite copies nothing: that one stays
+  empty, and `db.lostFiles()` goes on naming it, for as long as no other program writes into it. That the files are
+  found again changes nothing in this: only the call that the point on three files below names has the reads and the
+  writes go through again, and the log begin anew.
 - `db.lostFiles()` throws where the system does not answer what is at the path of one of the three files, or how long
   the database's file is that the program has open, as where the disk or the network fails for a moment. It throws so
   too where the same look found another file lost: `db.lossMet` has that loss by then, and the function above goes on
@@ -809,12 +836,13 @@ func saveIfAFileIsLost(
   look of that loop has answered and `db.lossMet` is nil. Where that is not nil, a file was lost before or since, and
   the code above has its turn. Until then its end can cost rows, as with a lost file.
 - **Three files that are told as `.missing` can stand at their paths unharmed**: the program may not search their folder
-  any more, or one above it, as after a `chmod`, and the system then shows it nothing there. It has the files open, so
-  its reads and writes go on. It cannot tell this from files that are gone, and so it does what the code above does, and
+  any more, or one above it, as after a `chmod`, and the system then shows it nothing there. It has the files open, but
+  cannot tell this from files that are gone. So its reads and writes are refused, it does what the code above does, and
   goes by all that is said here of a lost file: `db.close()` returns `.stillOpen(lossMet:)` with the three, and closes
   nothing. The person looks at the folder first, by step 1 below, before anything is moved or copied. Once they say that
-  nothing was lost, the program forgets the loss by `LossesShown` below, counts as one that never lost any, works again,
-  and ends by `db.close()`.
+  nothing was lost, the program forgets the loss by `LossesShown` below, which ends the refusal of its reads and writes
+  too, with nothing more to do for that. It counts as one that never lost any, begins the work again that `stopWork()`
+  stopped, as the comment at `forgetOnAPersonsWord` says, and ends by `db.close()`.
 - **`db.lostFiles()` does not see everything.** It stays empty where the file or its log was written over in its place, as by
   `cp`, where the log was cut or emptied, where the file was cut and has bytes left, and where a file that was emptied has
   bytes again, as the ordinary write of another program can copy the log into it within a tenth of a second: of one that uses
@@ -829,23 +857,23 @@ func saveIfAFileIsLost(
   open succeeds.
 - **Once a read, a write or `writeCopy(to:)` has failed so, the database keeps its log as it is by itself**, until it is
   closed, as the log can be the last place where rows are:
-  - `db.emptyWriteAheadLog()` copies nothing, cuts nothing and throws, and `db.vacuum()` rebuilds nothing and throws, each
-    with an error whose `isOfDamagedFiles` is true. `db.close()` returns `.stillOpenAsAFileIsDamaged(error)`, and closes
-    nothing. After a commit SQLite copies no log into the file any more, and no write begins the log anew over what it has: it
-    only grows.
+  - `db.emptyWriteAheadLog()` copies nothing, cuts nothing and throws, and `db.vacuum()` rebuilds nothing and throws,
+    each with an error whose `isOfDamagedFiles` is true. `db.close()` returns `.stillOpenAsAFileIsDamaged(error)`, and
+    closes nothing. SQLite copies no log into the file any more, and no write begins the log anew over what it has. Each
+    read and each write is refused.
   - `db.emptyWriteAheadLog()` waits for the reads of this database that have begun, for no longer than the `busyTimeout`, and
     looks at what they met before it copies, at each try of a wait for another program's lock, and right before it cuts the
     log. So a program does not hold back or gather its reads around that call or around `db.close()`, and does not ask them
     what they met.
-  - The code above does the rest at its next call, whichever call met the damage, also one whose body caught the error or
-    whose caller had gone. Reads go on until then, and each can let go of rows that the program's memory alone has. So **a
-    program asks `db.damageMet` after each call that threw, and once that is not nil it begins no new read and no new write**:
-    it is set before the call throws. The answer `.stillOpenAsAFileIsDamaged` says the same. A loop that waits for longer than
-    a second goes on at once then. Where `db.damageMet` is nil the program works on, also after an error for which
-    `isOfDamagedFiles` is true: that is so of a full-text index, as the last point here says, and where a temporary file of
-    SQLite's was cut, by the code 522. After damage the program does not end. It calls `db.closeGivingUpLostFiles()` only once
-    a person says that the rows are saved: that closes the database, and copies and deletes nothing. A program that ends by
-    `end` below, or that a person ends, needs no such call and no way to be told that.
+  - The code above does the rest at its next call, whichever call met the damage, also one whose body caught the error
+    or whose caller had gone. A read that had begun by then goes on to the end of its body, and can let go of rows that
+    the program's memory alone has, so the program's loop calls it at once then, as is said above: `db.damageMet` is set
+    before the call throws. The answer `.stillOpenAsAFileIsDamaged` says the same. Where `db.damageMet` and `db.lossMet`
+    are nil the program works on, also after an error for which `isOfDamagedFiles` is true: that is so of a full-text
+    index, as the last point here says, and where a temporary file of SQLite's was cut, by the code 522. After damage
+    the program does not end. It calls `db.closeGivingUpLostFiles()` only once a person says that the rows are saved:
+    that closes the database, and copies and deletes nothing. A program that ends by `end` below, or that a person ends,
+    needs no such call and no way to be told that.
   - The database does not know what another program alone has met, nor of damage that no call has come upon yet. Nor may
     it know by a line of `PRAGMA integrity_check` that says that the file is damaged, as that is an answer and no
     failure: a program that is given such a line notes it in `check`, as said above, and calls neither
@@ -1358,8 +1386,9 @@ func timeForTheReads(
   ends before the write has let go of its wait for a lock, about a tenth of a second later, or some ten seconds where SQLite
   makes its own tries for the log's index, as where another program was stopped in the middle of a commit. That call returns
   once every write called before it has ended, one that threw or was cancelled too. It waits for no read.
-- **None of the tasks that it cancels calls it**, also not the one whose read or write has met the damage: it would wait for
-  its own end. That one ends as after any other error, and the task that calls `saveIfAFileIsLost` stops the work.
+- **None of the tasks that it cancels calls it**, also not the one whose read or write threw for a loss or for damage:
+  it would wait for its own end. That one ends as after any other error, and the task that calls `saveIfAFileIsLost`
+  stops the work.
 - It can be called again while a call of it is under way, by that task and at the SIGTERM: each returns once the work has
   ended.
 
@@ -1379,10 +1408,10 @@ to the person: the one of `end` stands in its place.
   `db.lostFiles()` each second: it writes no row after that, and a read can take the place of rows that the memory alone
   has. The number is one of a write that has committed, as after a rollback a sound database would count as damaged by
   it at the end. **It keeps the highest number that it ever noted for a table, and never puts a lower one in its
-  place**: once another file was at the path, the question can give the highest key of an older state, with no error. A
-  program that has these numbers in its memory alone no longer knows at its next start what the last backup lacks: it
-  makes one then, or, where that takes too long, counts as one that has no backup, for which the first kind of `rows`
-  below says what to give.
+  place**: once the file was written over in its place, or another was at the path between two looks, the question can
+  give the highest key of an older state, with no error. A program that has these numbers in its memory alone no longer
+  knows at its next start what the last backup lacks: it makes one then, or, where that takes too long, counts as one
+  that has no backup, for which the first kind of `rows` below says what to give.
 - `rows` makes the statement of step 3 of "Have a running program give its rows" below for each key of its step 4, each
   written on one line, in this order:
   1. *The keys that the last backup lacks*, which are those above the number that was noted right before it, of all tables,
@@ -1429,12 +1458,12 @@ to the person: the one of `end` stands in its place.
       `busyTimeout` more: it begins up to five reads one after the other, and each can wait for a lock as the two questions
       can.
   - Ten, for the tries of SQLite's own that a cancelled call can be in.
-  - What `db.close()` takes, but only where that is longer than all the points below together, and then in their place: once
-    it has begun to copy, nothing comes after it. It copies the log into the file, which lasts the longer the more pages
-    the log has. The log grows with a large write, for as long as a read lasts, as it begins anew only once no read uses it,
-    and from the moment in which a file was lost to a person's word that forgets the loss. Look how large the `-wal` file ever
-    gets, write as much in a trial, and take the time of `db.close()` there, on the disk of the database. A program that calls
-    `db.emptyWriteAheadLog()` as the last of `stopWork()` has that time in that call, and counts it there.
+  - What `db.close()` takes, but only where that is longer than all the points below together, and then in their place:
+    once it has begun to copy, nothing comes after it. It copies the log into the file, which lasts the longer the more
+    pages the log has. The log grows with a large write, and for as long as a read lasts, as it begins anew only once no
+    read uses it. Look how large the `-wal` file ever gets, write as much in a trial, and take the time of `db.close()`
+    there, on the disk of the database. A program that calls `db.emptyWriteAheadLog()` as the last of `stopWork()` has
+    that time in that call, and counts it there.
   - Two, for the message right before `end`.
   - `within`: four times the `busyTimeout`, and four times what it takes to read the first two kinds of `rows` and as many of
     the third as you want, as a turn can be as short as a quarter of it less one `busyTimeout`.
@@ -1740,27 +1769,32 @@ func mayOpenTheDatabase(whoseEndWritesInto folders: [String]) async -> Bool {
 }
 ```
 
-A program that confirms its writes to others, as a server does, looks in each write too, so that it confirms none into a file
-that is gone. It asks `tx.lostFiles()`, which waits for no reader, as the last thing in the body, and a body that throws
-writes nothing:
+Each write looks for lost files as its body ends, before its commit, so a program that confirms its writes to others, as
+a server does, confirms none that a loss before that look concerns, and needs no line for it. **A body asks by itself,
+with `db.damageMet` and `tx.lostFiles()`, before it does something that no rollback takes back**, as where it writes a
+file: what is found later rolls the rows back, and not the file.
 
 ```swift
+import Foundation
 import OneSQLite
 
 struct FilesAreLost: Error { let files: [SQLiteLostFile] }
 
 try await db.write { tx in
   try tx.execute("UPDATE \"stories\" SET \"name\" = \(name) WHERE \"id\" = \(id)")
+  if let damage = db.damageMet { throw damage }
   let lost = try tx.lostFiles()
   if !lost.isEmpty { throw FilesAreLost(files: lost) }
+  try Data(name.utf8).write(to: page, options: .atomic)
 }
 ```
 
-Nothing has to be noted where a body threw so: `db.lossMet` has the loss from then on, also where the next look no
-longer shows it, and `saveIfAFileIsLost` above goes by that at its next call.
+The caller gets `SQLiteError.filesAreLost` for a loss, and not the error that the body threw. Nothing has to be noted:
+`db.lossMet` has the loss from then on, also where the next look no longer shows it, and `saveIfAFileIsLost` above goes
+by that at its next call.
 
-It goes on asking `db.lostFiles()` each second beside that: a file can be lost right after the look, and while nothing is
-written.
+The program goes on asking `db.lostFiles()` each second beside that: a file can be lost right after the look, and while
+nothing is read or written.
 
 These steps are for the person who is told. They are also for one who finds that a program says "malformed", "not a
 database" or a disk I/O error of the code 522, as it runs or as it opens the database, or that something emptied, cut or
@@ -2604,19 +2638,22 @@ An empty file is one of these, and nothing in the folder tells which:
 Where no file is, no database was there yet, or one was, and its file was renamed or deleted. Nothing in the folder tells that
 either.
 
-**Do not try the open again until the steps are taken**, and end each program that goes on trying it by itself and does not
-have the database open, as step 1 of "A log without its database" says. `lsof` seldom shows such a program, which has the
-file open for a moment at a time: look for it with `ps -ef`. A refusal can end by itself, and an open that goes through then
-is no sign that the rows are safe. It is so where a program still has the database open whose file was emptied. Its next
-write makes a log, and an open is refused as `SQLiteError.logWithoutDatabase`. Once that log is copied into the file, an
-open can go through. A program with this package does not copy it there, but one that uses SQLite by itself does, and so
-does one that has the version 0.29.0 or an earlier one of this package. The open finds what was written since. The rest may
-be in the memory of the program that ran before alone, which is not ended for that. The one that came in reads "malformed"
-at such a row, or a long value of it with zeros in the place of a part, with no error and with an `ok` of `PRAGMA
-integrity_check`: step 2 of "Write copied rows into a backup" below says how these are found. Where the file was deleted, an
-open as `.madeIfMissing` is refused as long as the log has bytes, and goes through once the running program has copied the
-log into the deleted file and emptied it, as by `db.emptyWriteAheadLog()`. It makes a new database without a table then, in
-whose log the running program reads from there on: it can answer "no such table", though the deleted file has the rows.
+**Do not try the open again until the steps are taken**, and end each program that goes on trying it by itself and does
+not have the database open, as step 1 of "A log without its database" says. `lsof` seldom shows such a program, which
+has the file open for a moment at a time: look for it with `ps -ef`. A refusal can end by itself, and an open that goes
+through then is no sign that the rows are safe. It is so where a program still has the database open whose file was
+emptied, and writes on. Its next write makes a log, and an open is refused as `SQLiteError.logWithoutDatabase`. Once
+that log is copied into the file, an open can go through. One that uses SQLite by itself writes on and copies it there,
+and so does one that has the version 0.29.0 or an earlier one of this package. One with a later version before 0.33.0
+writes on, and does not copy it. One with a version from 0.33.0 on writes nothing more, as its writes are refused. The
+open finds what was written since. The rest may be in the memory of the program that ran before alone, which is not
+ended for that. The one that came in reads "malformed" at such a row, or a long value of it with zeros in the place of a
+part, with no error and with an `ok` of `PRAGMA integrity_check`: step 2 of "Write copied rows into a backup" below says
+how these are found. Where the file was deleted, an open as `.madeIfMissing` is refused as long as the log has bytes,
+and goes through once the running program has copied the log into the deleted file and emptied it, as one that uses
+SQLite by itself can by `PRAGMA wal_checkpoint(TRUNCATE)`. A program with this package does not do so once it has found
+the loss, as `db.emptyWriteAheadLog()` is refused then. The open makes a new database without a table then, in whose log
+the running program reads from there on: it can answer "no such table", though the deleted file has the rows.
 
 `L`, `F`, the three rules, and what counts as an emptied file, are those of "A log without its database" above. Where a step
 here sends you to a step of that section, take it as it stands there, with what is said here for it.
@@ -2695,9 +2732,9 @@ The disk of the database can have gone away, or another one been mounted over it
 of "See that the disk of a database is there" below. Where it finds that this is so, take that section to its end, in place of
 the steps here. Otherwise look with `ls -l 'F'` what is there now:
 
-- *No file is at `F`.* Take the steps of "An empty file without a log" above from its step 2 on: they hold here too. A file
-  that was moved away goes back only where they say so, when every program is ended. Under a program that runs on, its return
-  makes the program's reads fail, and what the program writes then is lost.
+- *No file is at `F`.* Take the steps of "An empty file without a log" above from its step 2 on: they hold here too. A
+  file that was moved away goes back only where they say so, when every program is ended. Under a program that runs on,
+  its return makes the program's reads fail, and what it writes then is lost, where it is one that goes on writing.
 - *A file is there.* Take these steps, whatever the error says was met, and whoever's the log is.
 
 1. **Keep every program out.** Let none open the database before step 6 says so, by this path or another, and see that
@@ -3920,6 +3957,8 @@ one place to look when asking where SQL could come from outside a literal.
 
 At run time, before SQLite runs anything, a call is refused when
 
+- it is a `read`, a `write`, a `writeWithoutForeignKeys` or a `vacuum()`, and a file of the database was lost or a call
+  has met a damaged one: no body runs, and nothing is rebuilt ("Use" above says what ends that);
 - it holds no statement, or more than one;
 - it would begin or end a transaction, change its connection (a `PRAGMA` that sets, `ATTACH`, a temporary table, view or
   trigger), or copy the log (`PRAGMA wal_checkpoint`);
@@ -3947,6 +3986,11 @@ At run time, before SQLite runs anything, a call is refused when
   `rowid`, `_rowid_` and `oid` (rename one);
 - its text holds a NUL, an interpolated `Double` is NaN, or an interpolated `Date` lies outside the years 1601 to
   9999.
+
+As the body of a `read`, a `write` or a `writeWithoutForeignKeys` ends, before the commit, the call is refused where a
+file of the database is lost by then or damage was met, whether the body returned or threw, and where the system does
+not say whether a file is lost. All is rolled back, no value reaches the caller, and a body that caught an error changes
+nothing in it.
 
 After the statement ran, a call is refused as below. A statement that writes has changed its rows by then. Where the
 error leaves the body, all is rolled back, and a body that catches it and goes on commits the rows, so let it leave: the

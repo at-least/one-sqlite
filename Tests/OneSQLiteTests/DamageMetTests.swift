@@ -674,6 +674,29 @@ import Testing
     }
   }
 
+  /// The connection that rebuilds has every page in its memory, so it does not meet the damage itself: a reader does, while it waits.
+  @Test func aVacuumDuringWhichDamageIsMetLeavesTheRebuiltDatabaseInTheLogAndThrows() async throws {
+    try await withScratch { folder in
+      try await withHolds { holds in
+        let (db, path) = try await Self.database(folder)
+        let other = try SQLiteDatabase(path: path, file: .mustExist)
+        let held = try await holds.write(of: other)
+        let waiting = holds.keep(try await callWaitingForALock { try await db.vacuum() })
+        try Self.cut(path)
+        try await Self.readMeetsTheDamage(of: db)
+        let before = Self.atThePath(path)
+        try await held.end()
+        let refused = await #expect(throws: SQLiteError.self) { try await waiting.value }
+        #expect(Self.isOfADamagedFile(refused, at: .vacuumCheckpoint), "\(refused as Any)")
+        let after = Self.atThePath(path)
+        #expect(after[0] == before[0], "nothing is copied into the file")
+        #expect(try #require(after[1]).count > #require(before[1]).count)
+        await other.closeGivingUpLostFiles()
+        await db.closeGivingUpLostFiles()
+      }
+    }
+  }
+
   // iOS starts no other program.
   #if !os(iOS)
     /// In a process of its own, for its standard error.

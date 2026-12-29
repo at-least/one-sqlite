@@ -159,12 +159,13 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       }
     }
 
-    /// Called until it returns true, each time a second after the last call has returned, and never twice at once. A file is lost
+    /// Called until it returns true, each time a second after the last call has returned, or at once where a call has thrown and
+    /// `db.lossMet` or `db.damageMet` is not nil, and never twice at once. A file is lost
     /// or damaged then, the work has stopped, and a person was told, with a copy written where that costs no row.
     func saveIfAFileIsLost(
       from db: SQLiteDatabase, remembering check: DamageThatACheckFound, into folder: String
     ) async throws -> Bool {
-      // no look where damage or a loss is known, as a look waits for a reader, and the work goes on meanwhile
+      // no look where damage or a loss is known, as a look waits for a reader, which a long read can hold
       if db.damageMet == nil, db.lossMet == nil, await check.line == nil {
         do { _ = try await db.lostFiles() } catch {
           // it throws too where it found one file lost and was not told of another: `db.lossMet` has the loss then
@@ -172,7 +173,8 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
         }
         if db.damageMet == nil, db.lossMet == nil { return false }
       }
-      // the program's own: it takes no more work, also no reads, and this returns when none is under way
+      // the program's own: it takes no more work, also no reads, and this returns when none is under way. The database refuses
+      // each new one by itself, but what is under way has still to end before a copy is written, and a line of a check it does not know
       await stopWork()
       let steps =
         "take the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database"

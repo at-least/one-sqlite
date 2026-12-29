@@ -567,8 +567,9 @@ public enum SQLiteError: Error, Hashable, Sendable, CustomStringConvertible, Loc
   /// through a file or through a folder that this process may not search.
   case cannotOpen(path: String, log: String?, SQLiteFailure)
 
-  /// `db.writeCopy(to:)` wrote no copy that a program may count on, and the database goes on as before. What was at the path
-  /// before is as it was: the call refuses a path where anything is.
+  /// `db.writeCopy(to:)` wrote no copy that a program may count on. What was at the path before is as it was: the call
+  /// refuses a path where anything is. The database goes on as before, but where the copy met a damaged file of it: `db.damageMet` has that
+  /// then, and each read, each write and `db.vacuum()` is refused from then on.
   ///
   /// Where `copyIsThereAlthoughTheCallThrew` of the failure is true **SQLite wrote the copy at `path` to its end, and it stays**: the system
   /// could not sync its folder, so a power cut may take the file away. The program may be the last to have the rows, so the package does not
