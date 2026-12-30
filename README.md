@@ -1248,6 +1248,8 @@ func takeOutTheDeletedFiles(
   try FileManager.default.createDirectory(atPath: part, withIntermediateDirectories: false)
   var (taken, others): ([String], [String]) = ([], [])
   var (names, files): (Set<String>, Set<String>) = ([], [])
+  // by the numbers of their descriptors, an order that says nothing of the rows: this program writes nothing once the database takes no
+  // call, and each copy is whole
   for number in numbers.sorted() {
     guard
       let link = try? FileManager.default.destinationOfSymbolicLink(

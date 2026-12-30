@@ -526,6 +526,8 @@ private struct FilesAreLostOrDamaged: Error {}
       try FileManager.default.createDirectory(atPath: part, withIntermediateDirectories: false)
       var (taken, others): ([String], [String]) = ([], [])
       var (names, files): (Set<String>, Set<String>) = ([], [])
+      // by the numbers of their descriptors, an order that says nothing of the rows: this program writes nothing once the database takes no
+      // call, and each copy is whole
       for number in numbers.sorted() {
         guard
           let link = try? FileManager.default.destinationOfSymbolicLink(
@@ -2164,22 +2166,77 @@ private struct FilesAreLostOrDamaged: Error {}
     }
 
     #if os(Linux)
-      /// By README's `endByTheOpenFiles`.
-      @Test func aProgramWhoseDatabaseTakesNoCallsTakesTheDeletedFilesOutBeforeItEnds()
+      /// Which of the two deleted files has the lower number of its descriptor, by which `takeOutTheDeletedFiles` names them first. Codable,
+      /// as an exit test encodes what its closure captures for the process it starts.
+      enum NamedFirst: CaseIterable, Codable, CustomTestStringConvertible {
+        case file, log
+        var testDescription: String {
+          self == .file ? "the file is named first" : "the log is named first"
+        }
+      }
+
+      /// By README's `endByTheOpenFiles`. The numbers of the descriptors are the system's to give, and `takeOutTheDeletedFiles` names the
+      /// files by them, so either can be named first (`namedFirst`). This test once asked for the file first, and one run of the gate
+      /// failed on that alone. That order is none of what was taken out, and is asked of nobody. The database takes no call, and the
+      /// threads of its connections touched SQLite for the last time, so nothing writes while the two are copied, and each is copied
+      /// whole: the two belong together whichever is named first. SQLite says the same of a copy made where no transaction is under way,
+      /// with the log copied together with the file (https://sqlite.org/howtocorrupt.html, 1.2), and README has the programs stopped
+      /// and goes by the pair in which the owner of the data misses none ("Take a deleted file out of a program on Linux"). So the test
+      /// asks for the two whole and together, and for each named with the path that it had. Where the log is to be named first, a
+      /// number is taken before the database is opened, below the file's, and the log's descriptor is given it once the readers are
+      /// gone.
+      @Test(arguments: NamedFirst.allCases)
+      func aProgramWhoseDatabaseTakesNoCallsTakesTheDeletedFilesOutBeforeItEnds(
+        namedFirst: NamedFirst
+      )
         async throws
       {
         try await withScratch { folder in
           let saved = folder.appending(path: "saved")
           try FileManager.default.createDirectory(at: saved, withIntermediateDirectories: false)
-          await #expect(processExitsWith: .exitCode(75)) { [folder = folder as URL] in
+          await #expect(processExitsWith: .exitCode(75)) {
+            [folder = folder as URL, namedFirst = namedFirst as NamedFirst] in
             // it stays where it cannot take them out
             alarm(UInt32(patienceInSeconds))
+            // a number below the file's, which the log's descriptor is given below where the log is to be named first
+            let kept = unsafe open("/dev/null", O_RDONLY | O_CLOEXEC)
+            try #require(
+              kept >= 0,
+              "open(\"/dev/null\") failed with errno \(errno), wanted a descriptor whose number is given to the log's"
+            )
             let ownLog = folder.appending(path: "program.log")
             try Data().write(to: ownLog)
             let writesIt = try FileHandle(forWritingTo: ownLog)
             try FileManager.default.removeItem(at: ownLog)
             defer { try? writesIt.close() }
             let why = try await Self.aLossWithTheWriterLeftOpen(in: folder)
+            if namedFirst == .log {
+              close(kept)
+              let (links, deleted) = ("/proc/self/fd", " (deleted)")
+              func lowest(to name: String) throws -> Int32 {
+                try #require(
+                  try FileManager.default.contentsOfDirectory(atPath: links).compactMap {
+                    Int32($0)
+                  }
+                  .sorted().first { number in
+                    (try? FileManager.default.destinationOfSymbolicLink(
+                      atPath: "\(links)/\(number)"))?
+                      .hasSuffix("/\(name)\(deleted)") == true
+                  },
+                  "no descriptor of this process leads to the deleted \(name)")
+              }
+              let (file, log) = (try lowest(to: "test.db"), try lowest(to: "test.db-wal"))
+              // into the lowest free number, which is the one kept from before the open, as nothing below it was closed since
+              let given = dup(log)
+              try #require(
+                given >= 0,
+                "dup() of the log's descriptor \(log) failed with errno \(errno), wanted a number below the file's \(file)"
+              )
+              try #require(
+                given < file,
+                "the descriptor of the log was duplicated into \(given), wanted a number below the file's \(file)"
+              )
+            }
             await Program(told: folder.appending(path: "told")).endByTheOpenFiles(
               why, into: ["missing", "saved"].map { folder.appending(path: $0).path })
           }
@@ -2193,10 +2250,17 @@ private struct FilesAreLostOrDamaged: Error {}
           let told = try String(contentsOf: folder.appending(path: "told"), encoding: .utf8)
           #expect(told.contains("As this program closed its database it met this: "), "\(told)")
           let itsPath = try realPath(folder) + "/test.db"
+          // the two, each with the path that it had, in whichever order the numbers of their descriptors give
+          let copied = try #require(
+            told.range(of: "Deleted, and copied into \(taken.path): "), "\(told)")
+          let notCopied = try #require(
+            told[copied.upperBound...].range(of: ". Not deleted, "), "\(told)")
+          let named = told[copied.upperBound..<notCopied.lowerBound].components(separatedBy: "; ")
           #expect(
-            told.contains(
-              "Deleted, and copied into \(taken.path): test.db, which was at \(itsPath); test.db-wal, which was at \(itsPath)-wal."
-            ), "\(told)")
+            Set(named) == [
+              "test.db, which was at \(itsPath)", "test.db-wal, which was at \(itsPath)-wal",
+            ],
+            "\(told)")
           #expect(
             told.contains("\"Then see that the last rows are in what you took out\""), "\(told)")
         }
