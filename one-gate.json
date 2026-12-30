@@ -68,19 +68,22 @@
           "check": "names",
           "swift-test": { "package": ".", "targets": ["RepositoryTests"], "suites": ["NameTests"] },
           "stops-after": 300,
-          "stops-when-silent": 60
+          "stops-when-silent": 240,
+          "why": "no test of it runs long, but one waits by patience (120 s), through filesGitLists, for git ls-files to end: stops-when-silent is above that wait by the patience that the steps before it may take, which is the limit of one test, testLimitInMinutes of TestSupport"
         },
         {
           "check": "places",
           "swift-test": { "package": ".", "targets": ["RepositoryTests"], "suites": ["PlaceTests"] },
           "stops-after": 300,
-          "stops-when-silent": 60
+          "stops-when-silent": 240,
+          "why": "no test of it runs long, but one waits by patience (120 s), through answer and filesGitLists, for git to end: stops-when-silent is above that wait by the patience that the steps before it may take, which is the limit of one test, testLimitInMinutes of TestSupport"
         },
         {
           "check": "exit-words",
           "swift-test": { "package": ".", "targets": ["RepositoryTests"], "suites": ["ExitTestWordsTests"] },
           "stops-after": 300,
-          "stops-when-silent": 60
+          "stops-when-silent": 240,
+          "why": "no test of it runs long, but one waits by patience (120 s), through answer and filesGitLists, for a program to end: stops-when-silent is above that wait by the patience that the steps before it may take, which is the limit of one test, testLimitInMinutes of TestSupport"
         },
         {
           "check": "bounds",
@@ -92,7 +95,8 @@
           "check": "vendored",
           "swift-test": { "package": ".", "targets": ["RepositoryTests"], "suites": ["VendoredTests"] },
           "stops-after": 300,
-          "stops-when-silent": 60
+          "stops-when-silent": 240,
+          "why": "no test of it runs long, but one waits by patience (120 s), through answer, runToItsEnd and filesGitLists, for a program to end: stops-when-silent is above that wait by the patience that the steps before it may take, which is the limit of one test, testLimitInMinutes of TestSupport"
         },
         {
           "check": "headings",
@@ -104,20 +108,21 @@
           "check": "scripts",
           "swift-test": { "package": ".", "targets": ["RepositoryTests"], "suites": ["ScriptTests"] },
           "stops-after": 300,
-          "stops-when-silent": 60
+          "stops-when-silent": 240,
+          "why": "no test of it runs long, but one waits by patience (120 s), through answer and runToItsEnd, for a script to end: stops-when-silent is above that wait by the patience that the steps before it may take, which is the limit of one test, testLimitInMinutes of TestSupport"
         }
       ],
       "steps": [
         {
           "step": "test",
-          "why": "it is stopped long after the limit of one test (testLimitInMinutes of TestSupport), on a machine that is slowed many times over too: a wait that never ends has then said what it waited for and where. Before that it is ended where no test began or ended for 120 s (stops-when-silent), above three times the longest test that one-gate times names, theKeyThatRefusedIsAmongThoseNamedInEachSchemaDrawn(_:_:): 32 s on GitHub's 4 cores, 16 s on 4 cores of a worker with the whole busy. So a test that hangs costs minutes and is named, not the whole of stops-after, and a sound one on a machine loaded by other work runs on. Not all of them run at once, as all at once they have more than 10,240 files open at times, and macOS then gives an exit test's program neither its standard error nor a way to report",
+          "why": "it is stopped long after the limit of one test (testLimitInMinutes of TestSupport), on a machine that is slowed many times over too: a wait that never ends has then said what it waited for and where. Before that it is ended where no test began or ended for 360 s (stops-when-silent): above each wait of TestSupport by the patience that the steps before it may take, which is 240 s of patienceForLongWork, within which a compiler (CompileTests) or the program of MeasuredRead has to end, and of longerThanPatience, the busy timeout of a call that waits for another's lock; and above three times the longest test that one-gate times names, theKeyThatRefusedIsAmongThoseNamedInEachSchemaDrawn(_:_:): 32 s on GitHub's 4 cores, 16 s on 4 cores of a worker with the whole busy. So a test that hangs costs minutes and is named, not the whole of stops-after, and a sound one on a machine loaded by other work runs on. Not all of them run at once, as all at once they have more than 10,240 files open at times, and macOS then gives an exit test's program neither its standard error nor a way to report",
           "swift-test": {
             "package": ".",
             "targets": ["OneSQLiteAcceptanceTests", "OneSQLiteTests"],
             "tests-per-core": 4
           },
           "stops-after": 900,
-          "stops-when-silent": 120,
+          "stops-when-silent": 360,
           "reads": ["Package.swift", "README.md", "Sources", "Tests"],
           "fix": "when the run was stopped past its bound: a test that waits does so through TestSupport (withHolds, until, waitOffPool, waitFor), bounded by patience, so give such a wait to each test named above as started and not ended"
         },
