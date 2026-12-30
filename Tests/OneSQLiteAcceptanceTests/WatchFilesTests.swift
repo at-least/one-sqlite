@@ -392,8 +392,8 @@ private struct FilesAreLostOrDamaged: Error {}
       let noCheckFoundDamage = await check.line == nil
       // What a look finds is in `db.lossMet`. Where it throws nothing is known, and `end` looks again and tells the person
       func noFileIsLost() async -> Bool { (try? await db.lostFiles()) != nil && db.lossMet == nil }
-      // The path is opened anew right after it, with nothing in between: where another file was moved there, that open would share no
-      // lock with `db`, and its close would copy the log of `db` into the other file and delete it
+      // The path is opened anew right after it, with nothing in between: where a file is lost there is nothing to ask at the path, and
+      // the close of another file that is there would still write into it
       var isSound = await noFileIsLost() && noCheckFoundDamage && db.damageMet == nil
 
       var toTell: [String] = []
@@ -407,14 +407,15 @@ private struct FilesAreLostOrDamaged: Error {}
           // It writes nothing into the file that `db` has open. An older copy that is not in WAL, as `writeCopy(to:)` makes it, is
           // refused as locked, by `db` itself
           let asked = try SQLiteDatabase(path: path, file: .mustExist, busyTimeout: db.busyTimeout)
-          // Another file can have come to the path between the look and the open. Then `asked` is asked nothing, and is neither closed
-          // nor let go before the process ends, as its close is what deletes the log: this keeps it for good
+          second = asked
+          // A file can have been lost since the look. An open beside the log or the `-shm` file of `db` on another file is refused.
+          // So `asked` has the file and the log of `db`, and its close leaves both as long as `db` is open, or it has no file of `db`,
+          // and its close copies the other file's own log, if any, into that file. Where a file is lost by now it is asked nothing, and
+          // closed below
           guard await noFileIsLost() else {
-            _ = unsafe Unmanaged.passRetained(asked)
             isSound = false
             break questions
           }
-          second = asked
           let (lower, answer) = try await asked.read { tx in
             var lower: [String] = []
             for key in keys {
@@ -2034,8 +2035,8 @@ private struct FilesAreLostOrDamaged: Error {}
 
     /// By README's `stopTheWorkAndEnd`, whose first look finds every file, and whose second one, right after the open for the
     /// questions, finds the log lost. To have a moment between the two, the path that it is given is that of another database, which a
-    /// program holds locked until the log is deleted: so the open waits. A log is left beside a database that was not closed.
-    @Test func aLossAsThePathIsOpenedForTheQuestionsLeavesThemUnaskedAndTheSecondDatabaseOpen()
+    /// program holds locked until the log is deleted: so the open waits. That database is closed, with what its log had.
+    @Test func aLossAsThePathIsOpenedForTheQuestionsLeavesThemUnaskedAndClosesTheSecondDatabase()
       async throws
     {
       try await withScratch { folder in
@@ -2076,8 +2077,11 @@ private struct FilesAreLostOrDamaged: Error {}
         #expect(!told.contains("and gave 1001 before"), "a question was asked: \(told)")
         #expect(!told.contains("could not be opened and checked before the close"), "\(told)")
         #expect(
-          Self.contents(at: folder.appending(path: "held.db").path)[1]?.isEmpty == false,
-          "the close of the second database would have deleted its log")
+          Self.contents(at: folder.appending(path: "held.db").path)[1] == nil,
+          "a database that is closed leaves no log")
+        #expect(
+          try await shell("sqlite3 held.db 'SELECT count(*) FROM \"h\"'", in: folder) == "0\n",
+          "the table was in the log alone")
         let saved = folder.appending(path: "saved")
         let given = try FileManager.default.contentsOfDirectory(atPath: saved.path)
           .filter { $0.hasSuffix("-writer.sql") }

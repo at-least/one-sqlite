@@ -847,6 +847,9 @@ struct ReadLimit: Sendable {
     try Self.refuseLogWithoutDatabase(at: path)
     try Self.refuseNameTooLongForANewFile(path, file: file, busyTimeout: busyTimeout)
     try Self.refuseWhatHindersAFileToBeMade(at: path, file: file, busyTimeout: busyTimeout)
+    if file != .mustExist {
+      try Self.refuseANewFileBesideAnotherDatabase(at: path, busyTimeout: busyTimeout)
+    }
     // never removed where the open then fails: another process may have opened it and written by then
     if file == .mustBeNew { try Self.makeFile(at: path, busyTimeout: busyTimeout) }
     try self.init(path: path, writer: true, file: file, busyTimeout: busyTimeout)
@@ -975,6 +978,8 @@ struct ReadLimit: Sendable {
     let isStillThere: Bool
     /// False where that the system did not say is all that is known against the file.
     let isAnswered: Bool
+    /// Of what is at the path, and nil where the system did not say it.
+    let foundThere: FileIdentity?
 
     /// Of one that is not still there.
     var unlike: Unlike { Unlike(.database, isAnswered: isAnswered) }
@@ -989,6 +994,66 @@ struct ReadLimit: Sendable {
     guard !hasItsFileMoved else { return }
     let found = FileIdentity(at: pathOfItsFile)
     itsFileOnceOpened = hasItsFileMoved ? nil : found
+  }
+
+  /// Its number in `ConnectionsOfThisProcess`, from right after SQLite has opened its file until SQLite has closed it.
+  private var numberInThisProcess: UInt64?
+
+  /// Where this process has the very file open at this very path, by another log than the one there: why the open is refused, once
+  /// `lacksPagesOfItsLog()` has nothing against that log. Where it has, SQLite's own code for a short read is told, as beside another program whose
+  /// log is gone.
+  private var refusalForASecondLog: SQLiteError?
+
+  /// For the connection that writes, before its first statement, by which SQLite would open what is beside the file, and cut it: refuses the open
+  /// where that is of another database that this process has open, and where the file is of one that has another log. For the latter at one path
+  /// it notes `refusalForASecondLog` alone.
+  private func refuseBesideAnotherDatabase(at path: String) throws(SQLiteError) {
+    guard
+      let other = ConnectionsOfThisProcess.ofThisProcess.first(
+        before: numberInThisProcess, inTheWayOfTheFileAt: pathOfItsFile, of: itsFileOnceOpened)
+    else { return }
+    // the file that this open found was at the path for a moment alone, and the other database's is there again
+    if itsFileOnceOpened == nil, other.look.lost.isEmpty {
+      throw refusalAsItsFileWasReplaced(path, as: .database, log: .isNotOpen)
+    }
+    let refusal = Self.refusedBeside(other, path, log: ownLog, busyTimeout: busyTimeout)
+    guard other.isOnTheSameFile, other.files.path == pathOfItsFile else { throw refusal }
+    refusalForASecondLog = refusal
+  }
+
+  /// The same before a file is made: it would stand at the path of the one that was lost, where another program can write into it, and a copy
+  /// that could lack no row before can lack some then (`SQLiteLossMet.aCopyCanLackRows`).
+  private static func refuseANewFileBesideAnotherDatabase(at path: String, busyTimeout: Duration)
+    throws(SQLiteError)
+  {
+    guard let resolved = FileLayer.resolved(path),
+      let other = ConnectionsOfThisProcess.ofThisProcess.first(
+        before: nil, inTheWayOfTheFileAt: resolved, of: nil),
+      // asked last: where a database is open there by then that made its file since, the file is there
+      FileIdentity.beside(resolved) == .nothing
+    else { return }
+    throw refusedBeside(
+      other, path, log: FileLayer.text(of: FileLayer.path("-wal", beside: resolved)),
+      busyTimeout: busyTimeout)
+  }
+
+  private static func refusedBeside(
+    _ other: ConnectionsOfThisProcess.Found, _ path: String, log: String, busyTimeout: Duration
+  ) -> SQLiteError {
+    if !other.look.lost.isEmpty {
+      return .filesAreLost(
+        SQLiteLossMet(looks: [other.look]), step: .open,
+        log: FileLayer.text(of: other.files.pathOfTheLog))
+    }
+    let itsPath = "`\(FileLayer.text(of: other.files.path))`"
+    let words: Words =
+      other.isOnTheSameFile
+      ? "this process has the file open already, by another name of it or with another log than the one beside this path: SQLite would write into two logs by one -shm file, and rows would be lost. Delete none of these files. It is open at \(itsPath): open it by that path, or close that one first with db.close()"
+      : "what is beside the file is the log or the -shm file of another database that this process has open, by a link or a second name of it, or was so a moment ago: SQLite would copy the rows of that log into this file and delete it. Delete none of these files. The other database is at \(itsPath): close it with db.close(), and open this one only once no file of that one is beside it"
+    return refusedToOpen(
+      path, log: log,
+      saying: words,
+      openAgain: .notBeforeSomethingIsMended, busyTimeout: busyTimeout)
   }
 
   /// By the number alone.
@@ -1020,7 +1085,16 @@ struct ReadLimit: Sendable {
     let isIts = found != nil && (itsFileOnceOpened == nil || itsFileOnceOpened == found)
     return ItsFile(
       path: path, isStillThere: !hasMoved && isIts,
-      isAnswered: isSaidToHaveMoved || look != nil && !isIts)
+      isAnswered: isSaidToHaveMoved || look != nil && !isIts, foundThere: found)
+  }
+
+  /// Once the open has found that all its connections have the file at the path. Another file can have been there for a moment as this one looked
+  /// which it has, and without its number a later open of the same file would take it for one on another.
+  func noteItsFileIsKnown(as its: ItsFile) {
+    guard itsFileOnceOpened == nil, let numberInThisProcess, let number = its.foundThere else {
+      return
+    }
+    ConnectionsOfThisProcess.ofThisProcess.note(numberInThisProcess, database: number)
   }
 
   /// Its bytes and the 0 that ends them, as in the two after it.
@@ -1049,7 +1123,7 @@ struct ReadLimit: Sendable {
   ///   makes the header anew from the log for the other, in the read that is asked of it before the next look.
   ///
   /// It cannot tell where the header tells of no page, as after `emptyWriteAheadLog()`: every row is in the file at that time, and what
-  /// the programs write later goes into two logs.
+  /// the programs write later goes into two logs. Of a database that this process has open itself `refusalForASecondLog` tells it.
   private func lacksPagesOfItsLog() throws(SQLiteError) -> Bool {
     // as often as SQLite itself looks before it gives up (`WAL_RETRY_PROTOCOL_LIMIT`)
     for _ in 0..<100 {
@@ -1120,6 +1194,13 @@ struct ReadLimit: Sendable {
     hasNotedWhatIsBesideIt = true
     itsLog = noted(.log, at: pathOfItsLog)
     itsSharedMemory = noted(.sharedMemory, at: pathOfItsSharedMemory)
+    guard let numberInThisProcess else { return }
+    // where the system does not say on which volume it is, the number can change
+    let isOfOneNumber = (try? FileIdentity.changesWithTheFirstByte(at: pathOfItsLog)) == false
+    ConnectionsOfThisProcess.ofThisProcess.note(
+      numberInThisProcess,
+      log: itsLog.map { isOfOneNumber ? .file($0) : .fileThatCanChangeItsNumber($0) } ?? .notKnown,
+      sharedMemory: itsSharedMemory.map { .file($0) } ?? .notKnown)
   }
 
   private func noted(_ kind: SQLiteLostFile.Kind, at path: [CChar]) -> FileIdentity? {
@@ -1867,6 +1948,8 @@ struct ReadLimit: Sendable {
       let isADatabase = found.st_size >= start.count && start == Self.startOfADatabase
       guard isADatabase || mayBeAFirstStart else { throw notADatabase }
     }
+    // for the writer alone: a reader has the file of the writer, or the open is refused before it reads
+    try refuseBesideAnotherDatabase(at: path)
     // SQLite opens a file it may not write for reading alone, and says so only at the first write. Asked before it makes a log or a
     // `-shm` file beside it: they get the permissions of the file, and would refuse the next open once this one was mended
     guard unsafe sqlite3_db_readonly(handle, "main") == 0 else {
@@ -2025,6 +2108,8 @@ struct ReadLimit: Sendable {
     }
     unsafe handle = unsafe opened
     noteItsFile()
+    numberInThisProcess = ConnectionsOfThisProcess.ofThisProcess.add(
+      ConnectionsOfThisProcess.Files(path: pathOfItsFile, database: itsFileOnceOpened))
     let box = unsafe Unmanaged.passUnretained(authorizer).toOpaque()
     unsafe sqlite3_set_authorizer(handle, authorize, box)
     waitForLocks()
@@ -2056,6 +2141,7 @@ struct ReadLimit: Sendable {
         try refuseWhereNothingCanBeWritten(to: path)
         // of a -shm file that it may only read SQLite may keep a copy of its own, and that open is refused by now
         if try lacksPagesOfItsLog() { throw refusalOfTheFile(Self.shortRead, during: .open) }
+        if let refusalForASecondLog { throw refusalForASecondLog }
       }
       if !writer { try control("PRAGMA query_only = ON", during: .open) }
     } catch {
@@ -2259,7 +2345,14 @@ struct ReadLimit: Sendable {
     kept = [:]
     for statement in ownKept.values { unsafe statement.finalize() }
     ownKept = [:]
-    unsafe sqlite3_close_v2(handle)
+    if let numberInThisProcess {
+      ConnectionsOfThisProcess.ofThisProcess.remove(numberInThisProcess) {
+        unsafe sqlite3_close_v2(handle)
+      }
+      self.numberInThisProcess = nil
+    } else {
+      unsafe sqlite3_close_v2(handle)
+    }
     unsafe watch?.deallocate()
     unsafe watch = nil
   }

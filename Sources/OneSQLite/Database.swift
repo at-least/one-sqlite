@@ -65,6 +65,20 @@ public final class SQLiteDatabase: Sendable {
   /// Blocks the caller while it opens the file. One that throws after `.mustBeNew` or `.madeIfMissing` made the file
   /// leaves it there, empty or as a database with no table. What stands beside the path is looked at before the file is made.
   ///
+  /// Two databases of one process can be open on one file. The open is refused in two cases:
+  /// - The log or the `-shm` file beside the path is of a database that this process has open on **another** file, as where that one's was moved
+  ///   away and a new one put at its path: SQLite would write the rows of that log into the file at the path.
+  /// - This process has the very file open, and its log is not the one beside the path, as where the log was deleted: SQLite would write into two
+  ///   logs, and neither would have every row.
+  ///
+  /// The error is `SQLiteError.filesAreLost` with the step `.open`, or `SQLiteError.cannotOpen` where the database that is open has lost no file. What
+  /// is wrong with the file at the path itself is said first, by the errors that an open has for it without another database: `logWithoutDatabase`,
+  /// `emptyFile`, `noFile`, that the file is no database, and the code 522 of SQLite where the deleted log had rows. The open changes no file. It can
+  /// leave one that is empty: a log at the path of a deleted one, and a file at a path from which the file was taken while it looked. It does not see
+  /// what another program has open.
+  ///
+  /// Where a `SQLiteDatabase` with files beside the path is being closed, the open waits for the end of that, also longer than `busyTimeout`.
+  ///
   /// The database has a thread for each of its five connections, each with a stack of 8 MB of address space, until it is
   /// closed. Where the system gives one of them no thread, the open throws `SQLiteError.cannotOpen` with its reason.
   ///
@@ -138,6 +152,8 @@ public final class SQLiteDatabase: Sendable {
           sharedMemories, but: notAnswered.map { $0.contains(.sharedMemory) })
         throw .asItWasReplaced(Connection.Unlike(.sharedMemory, isAnswered: isAnswered))
       }
+      writing.noteItsFileIsKnown(as: files[0])
+      for (reader, its) in zip(reading, files.dropFirst()) { reader.noteItsFileIsKnown(as: its) }
     } catch {
       throw Self.refusal(path, for: error, closing: writing, and: reading)
     }

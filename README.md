@@ -321,6 +321,25 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   `errorOfAnOpen(whoseFilesChanged:besides:ofDatabaseAt:)`. A code that no such call can throw is refused.
   `refusingTheLookForLostFiles(on: db) { … }` has `db.lostFiles()` and `tx.lostFiles()` fail in its body, as where the
   system refuses the look, and with them each `read`, `write` and `vacuum()`.
+- **A second open is refused where it would mix two databases, or two logs of one, in this process.** Where a program has a
+  database open, and another file is moved to its path while the `-wal` and the `-shm` file stay, SQLite takes the two for the
+  other file's: at a second open of the path it cuts the `-shm` file, and as that one closes it copies the log over the rows of
+  the other file and deletes it. Where the log alone was deleted, a second open makes a new one, and each of the two databases
+  writes into its own, which no later open puts together. So both are refused by `SQLiteError.filesAreLost` with the step
+  `.open`, or, where the deleted log had rows, by the code 522 of SQLite. No file is changed. In place of a deleted log the open
+  leaves an empty one, which holds no row.
+  - Its `looks` have one look, which names each lost file of the database that is open, and `log` is that one's. `db.lossMet` of
+    that database has the loss from its own next look on, as by `db.lostFiles()`.
+  - The rows are in the database that is open, so it is no reason to make one anew: they are read from there, by the steps of
+    "Watch the files of an open database" below. The steps also hold where no call reaches that database any more, as where it
+    was let go after a loss, or its `close()` answered `.takesNoCallsAndKeepsItsFilesOpen`: the process has its files open until
+    it ends, and the path is refused as long.
+  - Two databases of one process on the same file with the same log open as ever, and so does another file at the path where
+    neither the log nor the `-shm` file of the open one is beside it any more.
+  - Where no file of the open database is lost, as where a second name of its file or of its log was made, the refusal is a
+    `cannotOpen` that names the path of the open one and says what to do.
+  - It knows what this process has open through this package: not what another program has, nor what another copy of SQLite in
+    this process has. A file that is put there in the moment between the look and SQLite's first statement is not seen either.
 - A test that takes a file of an open database away, or has SQLite find damage, ends the database by `db.closeGivingUpLostFiles()`:
   one that is let go stays open until the test's process ends, with its files. OneSQLiteTesting's `whyDatabasesStayOpen(at: path)`
   gives why, for each at that path, so a test wants none of it at its end: `#expect(await whyDatabasesStayOpen(at: path) == [])`.
@@ -1125,8 +1144,8 @@ func stopTheWorkAndEnd(
   let noCheckFoundDamage = await check.line == nil
   // What a look finds is in `db.lossMet`. Where it throws nothing is known, and `end` looks again and tells the person
   func noFileIsLost() async -> Bool { (try? await db.lostFiles()) != nil && db.lossMet == nil }
-  // The path is opened anew right after it, with nothing in between: where another file was moved there, that open would share no
-  // lock with `db`, and its close would copy the log of `db` into the other file and delete it
+  // The path is opened anew right after it, with nothing in between: where a file is lost there is nothing to ask at the path, and
+  // the close of another file that is there would still write into it
   var isSound = await noFileIsLost() && noCheckFoundDamage && db.damageMet == nil
 
   var toTell: [String] = []
@@ -1140,14 +1159,15 @@ func stopTheWorkAndEnd(
       // It writes nothing into the file that `db` has open. An older copy that is not in WAL, as `writeCopy(to:)` makes it, is
       // refused as locked, by `db` itself
       let asked = try SQLiteDatabase(path: path, file: .mustExist, busyTimeout: db.busyTimeout)
-      // Another file can have come to the path between the look and the open. Then `asked` is asked nothing, and is neither closed
-      // nor let go before the process ends, as its close is what deletes the log: this keeps it for good
+      second = asked
+      // A file can have been lost since the look. An open beside the log or the `-shm` file of `db` on another file is refused.
+      // So `asked` has the file and the log of `db`, and its close leaves both as long as `db` is open, or it has no file of `db`,
+      // and its close copies the other file's own log, if any, into that file. Where a file is lost by now it is asked nothing, and
+      // closed below
       guard await noFileIsLost() else {
-        _ = unsafe Unmanaged.passRetained(asked)
         isSound = false
         break questions
       }
-      second = asked
       let (lower, answer) = try await asked.read { tx in
         var lower: [String] = []
         for key in keys {
@@ -1339,12 +1359,16 @@ func timeForTheReads(
   lock away from the first: SQLite keeps one list of locks for a file and a process, and no program can end the log while the
   first has it open. Do not read the file by anything else in this process, as by `FileHandle` or `Data(contentsOf:)`: the
   system takes every lock on a file from a process that closes it once.
-- **Where another file was moved to the path, a second open shares no lock with the first**, and its close copies the log of
-  `db` over the rows of that other file and deletes it. So the function looks for lost files right before that open, after all
-  that it waits for, and opens nothing where one is lost. It looks again right after it: where one is lost by then, it asks
-  nothing, and keeps the second database open until the process ends, which closes nothing of it. What stays is a file that is
-  put there between the first of the two looks and the open: the open can make the `-shm` file anew then, and the log is kept
-  and `end` gives the rows all the same.
+- **Where another file was moved to the path and the log or the `-shm` file of `db` is still beside it, or where the log of
+  `db` was deleted, the second open is refused**, by `SQLiteError.filesAreLost` with the step `.open`, or by the code 522 where
+  the deleted log had rows. No file that has rows is changed, and an empty log can be left in place of the deleted one: `end`
+  gives the rows then. The function's own looks are there for what that does not hold:
+  - By the one right before it, after all that it waits for, it opens nothing where a file is lost already. With the log and
+    the `-shm` file moved away too the open of another file goes through. It takes no row of `db`, but it can put that file into
+    WAL, and its close copies the log of that file into it.
+  - By the one right after it, it asks nothing where a file was lost in between, as the answers can be those of another file. It
+    closes the second database then. Where that has the file of `db`, its close copies and deletes nothing, as `db` has the
+    file open still. Where it has another, it has no file of `db`.
 - Where the message after the close names a full-text index, the program writes that one anew at its next start: it learns of
   it there by a person, or by the same check. Step 5 of "A file that was replaced during the open" below says how, and what
   is done about a row that breaks a rule of its table.
@@ -2001,7 +2025,8 @@ In every other case:
      This step's own words, and those that come by your own doing, are the same as there, with the path of this link in the
      place of `F`. In every other case that file counts as lost: go on with the cases below.
 
-   An open that was refused with the code 522 can have left two files that hold no row: a log of no bytes at `L`, and at `F`
+   An open that was refused with the code 522, or because "a database that this process has open already" had lost a file, can
+   have left two files that hold no row: a log of no bytes at `L`, of which a program says "another file is at" `L`, and at `F`
    a new file of 4096 bytes, in a copy of which, in a new folder, `sqlite3` shows no table by `.tables`.
    - Look at `L` first. **Where a log with bytes is there, move neither away for this**: a young database looks the same by
      its file alone, as its tables and rows are all in its log still. A program that opened the path after the files were

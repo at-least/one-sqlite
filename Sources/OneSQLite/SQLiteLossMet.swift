@@ -1,6 +1,7 @@
 /// What the looks for lost files found on one database, from its open on: which files were lost, and whether they were found again since. It is
 /// what `db.lossMet` gives, and by what reads, writes, `db.vacuum()`, `db.close()` and `db.emptyWriteAheadLog()` are refused, also where every
-/// file is at its path again.
+/// file is at its path again. An open that is refused for the lost files of a database that is open already (`SQLiteError.filesAreLost` with the
+/// step `.open`) has the one look that it made itself.
 public struct SQLiteLossMet: Hashable, Sendable, CustomStringConvertible {
   /// Each different look once, in the order in which it first came. The first names a lost file. A later one that names none was made once a
   /// file had been lost: with nothing in `notAnswered` either it says that a file was back at its path by then, or had bytes again.

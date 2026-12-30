@@ -385,6 +385,7 @@ import Testing
     let met = lossMet(afterLooksThatNamed: [lost])
     said.append(
       SQLiteError.filesAreLost(met, step: .emptyWriteAheadLog, log: "/app.db-wal").description)
+    said.append(SQLiteError.filesAreLost(met, step: .open, log: "/app.db-wal").description)
     said.append(lost.description)
     said.append(met.description)
     // on the standard error, and no error: LetGoWithLostFilesTests has these
@@ -449,6 +450,33 @@ import Testing
     #expect(met.addressOfTheSteps == ReadmeSteps.watchTheFilesOfAnOpenDatabase.address)
     for prohibition in [
       "do not end it", "write no copy", "delete nothing", "put nothing at the path",
+      "let no program start that opens it",
+    ] { #expect(head.contains(prohibition), "\(words)") }
+  }
+
+  /// Of an open that is refused beside a log of another database of this process, which names no step of a call on that one.
+  @Test func anOpenThatIsRefusedForAnotherDatabaseSaysWhatIsNotToBeDoneWithinTheFirst900Bytes()
+    throws
+  {
+    let path = String(repeating: "p", count: Self.lengthOfThePath)
+    let met = lossMet(
+      afterLooksThatNamed: SQLiteLostFile.Kind.allCases.map {
+        SQLiteLostFile($0, path: path, loss: .replaced)
+      }, [])
+    let refused = SQLiteError.filesAreLost(met, step: .open, log: path + "-wal")
+    let words = refused.description
+    #expect(
+      words.hasPrefix(
+        "the database was not opened, as a file of a database that this process has open already was lost, and what is beside the path is of that one, or can be, or lacks its log: "
+      ))
+    #expect(refused.openAgain == .notBeforeTheSteps)
+    let link = try #require(refused.addressOfTheSteps)
+    #expect(link == ReadmeSteps.watchTheFilesOfAnOpenDatabase.address)
+    let address = try #require(words.firstRange(of: link))
+    let head = words[..<address.upperBound]
+    #expect(head.utf8.count <= Self.bound)
+    for prohibition in [
+      "do not end it", "delete nothing", "put nothing at the path",
       "let no program start that opens it",
     ] { #expect(head.contains(prohibition), "\(words)") }
   }
