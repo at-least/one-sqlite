@@ -1,0 +1,71 @@
+Check-in: https://sqlite.org/src/info/36e9fb5730
+Parent: https://sqlite.org/src/info/421d57a318
+Day: 2026-12-29
+Branch: trunk
+Changes: ext/fts3/fts3_write.c
+Bug: https://sqlite.org/bugs/info/2026-12-28T20:35:59Z
+CVE: CVE-2026-162307
+
+Three of the four hunks apply by themselves. The fourth does not: it has the lines that read the height of the root into iHeight,
+from aRoot and then from aCopy, which acc93279612b of 2026-12-18 wrote, a fix of an endless loop in a merge over a damaged
+segment that no release has and no patch here carries. With that one line left out of the hunk, the removed one and the added
+one, it applied: the release has no such read to move onto the copy, and the rest of the change is the same. The lines that this
+patch adds and removes are those of SQLite's diff but for that line, compared by a program.
+
+The code is not compiled here: Package.swift defines neither SQLITE_ENABLE_FTS3 nor SQLITE_ENABLE_FTS4, so no table of this
+build is FTS3 or FTS4, and no test of this package can meet the fault or hold the change. SQLite's own case is misc007.sql 2600
+to 2620 at 36e9fb5730.
+
+SQLite's words:
+  Fix a minor OOB write in fts3 when processing corrupt records. Report 2026-12-28T20:35:59Z.
+
+--- a/Sources/CSQLite/sqlite3.c
++++ b/Sources/CSQLite/sqlite3.c
+@@ -213733,6 +213733,10 @@ static void nodeReaderRelease(NodeReader *p){
+ ** If successful, SQLITE_OK is returned and the NodeReader object set to
+ ** point to the first entry on the node (if any). Otherwise, an SQLite
+ ** error code is returned.
++**
++** Buffer aNode[] must be followed by at least FTS3_NODE_PADDING bytes of
++** zeroed padding, so that a varint that is truncated by the end of a corrupt
++** node may be safely decoded.
+ */
+ static int nodeReaderInit(NodeReader *p, const char *aNode, int nNode){
+   memset(p, 0, sizeof(NodeReader));
+@@ -213743,6 +213747,7 @@ static int nodeReaderInit(NodeReader *p, const char *aNode, int nNode){
+   if( aNode && aNode[0] ){
+     /* An internal node. */
+     p->iOff = 1 + sqlite3Fts3GetVarint(&p->aNode[1], &p->iChild);
++    if( p->iOff>nNode ) return FTS_CORRUPT_VTAB;
+   }else{
+     p->iOff = 1;
+   }
+@@ -214534,7 +214539,7 @@ static void fts3StartNode(Blob *pNode, int iHeight, sqlite3_int64 iChild){
+ ** or greater than zTerm/nTerm (for internal nodes) from aNode/nNode.
+ */
+ static int fts3TruncateNode(
+-  const char *aNode,              /* Current node image */
++  const char *aNode,              /* Current node image (with padding) */
+   int nNode,                      /* Size of aNode in bytes */
+   Blob *pNew,                     /* OUT: Write new node image here */
+   const char *zTerm,              /* Omit all terms smaller than this */
+@@ -214614,8 +214619,18 @@ static int fts3TruncateSegment(
+     if( SQLITE_ROW==sqlite3_step(pFetch) ){
+       const char *aRoot = sqlite3_column_blob(pFetch, 4);
+       int nRoot = sqlite3_column_bytes(pFetch, 4);
++      char *aCopy;                /* Copy of aRoot[] with padding added */
++
+       iOldStart = sqlite3_column_int64(pFetch, 1);
+-      rc = fts3TruncateNode(aRoot, nRoot, &root, zTerm, nTerm, &iBlock);
++      aCopy = (char*)sqlite3_malloc64((i64)nRoot + FTS3_NODE_PADDING);
++      if( aCopy==0 ){
++        rc = SQLITE_NOMEM;
++      }else{
++        if( nRoot>0 ) memcpy(aCopy, aRoot, nRoot);
++        memset(&aCopy[nRoot], 0, FTS3_NODE_PADDING);
++        rc = fts3TruncateNode(aCopy, nRoot, &root, zTerm, nTerm, &iBlock);
++        sqlite3_free(aCopy);
++      }
+     }
+     rc2 = sqlite3_reset(pFetch);
+     if( rc==SQLITE_OK ) rc = rc2;
