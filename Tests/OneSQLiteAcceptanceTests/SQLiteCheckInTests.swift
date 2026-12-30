@@ -4,8 +4,8 @@ import TestSupport
 import Testing
 
 /// The statements by which SQLite's own tests show the faults of FTS5 that the patches of Sources/CSQLite/patches mend, and of
-/// the generated columns that one of them holds. Each test names the check-in and the case of that check-in's test file. One
-/// of them fails where sqlite3.c has not the change of the check-in, in a patch or in the release.
+/// the two other places that the patches of SQLite's own check-ins hold. Each test names the check-in and the case of that
+/// check-in's test file. One of them fails where sqlite3.c has not the change of the check-in, in a patch or in the release.
 /// OverloadedOperatorTests has the test for 72c47a9d75, as the package has no way to add a function, and with it the one for the
 /// check of c4b3ee0d69, which the test here does not hold. Where a change has a place that no test holds, the head of its patch
 /// says so. A fault that can only end a process is met by a child program, in a process of its own.
@@ -423,6 +423,30 @@ import Testing
       #expect(
         ended.printed.contains("generated columns nested too deep"),
         "OneSQLiteColumnChainChild printed \(ended.printed.debugDescription), want the words of the refusal"
+      )
+    }
+  }
+
+  /// 338ac7843fa075d3d: json_each() copies a root path longer than the 100 bytes its cursor keeps within itself into an
+  /// allocation. Where that fails, the statement is refused as out of memory; before, the failure went unseen and the `root`
+  /// column of the row read past the buffer. No SQL makes that allocation fail here, as Package.swift builds SQLite with
+  /// SQLITE_DEFAULT_MEMSTATUS=0, by which PRAGMA hard_heap_limit refuses nothing: OneSQLiteRefusingMemoryChild refuses it in a
+  /// process of its own, by an allocator of its own. SQLite's own case is json101.test 29.1, by its fault injection.
+  @Test func aRootPathWhoseCopyFailsIsRefusedAsNoMemory() async throws {
+    try await withScratch { folder in
+      let child = try Child(
+        try productsFolder().appending(path: "OneSQLiteRefusingMemoryChild").path,
+        arguments: [folder.appending(path: "memory.db").path], joiningErrors: true)
+      let ended = try await onAThreadOfItsOwn {
+        try child.toItsEnd(within: patience, awaiting: "the end of OneSQLiteRefusingMemoryChild")
+      }
+      #expect(
+        ended.status == 0,
+        "OneSQLiteRefusingMemoryChild ended with \(ended.status) and printed \(ended.printed.debugDescription), wanted 0 and the refusal as out of memory: where it gave the rows of the query, the root column read past the cursor's buffer"
+      )
+      #expect(
+        ended.printed.contains("out of memory"),
+        "OneSQLiteRefusingMemoryChild printed \(ended.printed.debugDescription), want the words of the refusal"
       )
     }
   }

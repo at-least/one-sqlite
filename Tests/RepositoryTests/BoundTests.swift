@@ -296,7 +296,7 @@ import Testing
     /// One that ends itself while its test still waits for it looks as one that a fault ended.
     @Test(arguments: [
       "OneSQLiteColumnChainChild", "OneSQLiteCrashChild", "OneSQLiteLetGoChild",
-      "OneSQLiteMemoryChild",
+      "OneSQLiteMemoryChild", "OneSQLiteRefusingMemoryChild",
     ])
     func aProgramThatEndsItselfDoesSoAfterItsTestHasGivenItUp(_ program: String) throws {
       let file = "Sources/\(program)/main.swift"
