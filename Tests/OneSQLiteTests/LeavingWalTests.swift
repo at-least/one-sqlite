@@ -1,0 +1,68 @@
+import CSQLite
+import Foundation
+import TestSupport
+import Testing
+
+/// SQLite's check-in de7c74860b, by the statements of the report that it mends, https://sqlite.org/bugs/forumpost/
+/// 2026-12-27T11:15:30Z: a connection that has pages of a WAL database in its cache, and has not read since another connection
+/// committed a change that wrote no page 1, keeps those pages when it leaves WAL mode, as the change counter is the same; its
+/// next write puts them over that commit. The committed row is gone, and the index that named it is wrong. No statement of the
+/// package leaves WAL mode, as each runs within a transaction, where SQLite refuses the change, so the connections here are
+/// SQLite's own, over the library as this package builds it. SQLite's own case is walmode.test at de7c74860b.
+@Suite struct LeavingWalTests {
+  @Test func aRowCommittedByAnotherConnectionStaysWhereAConnectionWithOlderPagesLeavesWalMode()
+    async throws
+  {
+    try await withScratch { folder in
+      let path = folder.appending(path: "wal.db").path
+      let writer = try unsafe otherConnection(
+        path, flags: SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE,
+        running: """
+          PRAGMA journal_mode=WAL;
+          CREATE TABLE t(v, p);
+          CREATE INDEX i ON t(p, v);
+          INSERT INTO t VALUES (1, 'a');
+          """)
+      unsafe sqlite3_close_v2(writer)
+      // a connection that has written nothing of the file: the pages it reads stay in its cache
+      let first = try unsafe otherConnection(path, flags: SQLITE_OPEN_READWRITE, running: "")
+      defer { unsafe sqlite3_close_v2(first) }
+      let before = try unsafe texts(first, "SELECT v FROM t NOT INDEXED")
+      #expect(before == ["1"])
+      let second = try unsafe otherConnection(
+        path, flags: SQLITE_OPEN_READWRITE, running: "INSERT INTO t VALUES (2, 'b')")
+      unsafe sqlite3_close_v2(second)
+      // leaves WAL mode without having read the other's commit
+      #expect(try unsafe texts(first, "PRAGMA journal_mode=DELETE") == ["delete"])
+      _ = try unsafe texts(first, "INSERT INTO t VALUES (3, 'c')")
+      let rows = try unsafe texts(first, "SELECT group_concat(v) FROM t NOT INDEXED")
+      #expect(rows == ["1,2,3"])
+      let check = try unsafe texts(first, "PRAGMA integrity_check")
+      #expect(check == ["ok"])
+    }
+  }
+
+  /// The text of the first column of each row of `sql`, or the refusal of SQLite's.
+  private func texts(_ db: OpaquePointer, _ sql: String) throws -> [String] {
+    var statement: OpaquePointer?
+    let prepared = unsafe sqlite3_prepare_v2(db, sql, -1, &statement, nil)
+    guard prepared == SQLITE_OK else {
+      throw TestSupportFailure(
+        "sqlite3_prepare_v2 of \(sql.debugDescription) gave \(prepared), \(unsafe String(cString: sqlite3_errmsg(db))), wanted SQLITE_OK (0)"
+      )
+    }
+    defer { unsafe sqlite3_finalize(statement) }
+    var found: [String] = []
+    while true {
+      let stepped = unsafe sqlite3_step(statement)
+      if stepped == SQLITE_DONE { return found }
+      guard stepped == SQLITE_ROW else {
+        throw TestSupportFailure(
+          "sqlite3_step of \(sql.debugDescription) gave \(stepped), \(unsafe String(cString: sqlite3_errmsg(db))), wanted SQLITE_ROW (100) or SQLITE_DONE (101)"
+        )
+      }
+      found.append(
+        unsafe statement.map { unsafe String(cString: sqlite3_column_text($0, 0)) } ?? "")
+    }
+  }
+}
