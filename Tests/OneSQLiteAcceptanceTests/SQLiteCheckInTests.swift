@@ -3,12 +3,12 @@ import OneSQLite
 import TestSupport
 import Testing
 
-/// The statements by which SQLite's own tests show the faults of FTS5 that the patches of Sources/CSQLite/patches mend. Each
-/// test names the check-in and the case of that check-in's test file. One of them fails where sqlite3.c has not the change of
-/// the check-in, in a patch or in the release.
+/// The statements by which SQLite's own tests show the faults of FTS5 that the patches of Sources/CSQLite/patches mend, and of
+/// the generated columns that one of them holds. Each test names the check-in and the case of that check-in's test file. One
+/// of them fails where sqlite3.c has not the change of the check-in, in a patch or in the release.
 /// OverloadedOperatorTests has the test for 72c47a9d75, as the package has no way to add a function, and with it the one for the
 /// check of c4b3ee0d69, which the test here does not hold. Where a change has a place that no test holds, the head of its patch
-/// says so.
+/// says so. A fault that can only end a process is met by a child program, in a process of its own.
 @Suite(.timeLimit(.minutes(testLimitInMinutes))) struct SQLiteCheckInTests {
   /// Runs `body` in a write of a new database, which is one connection from its first statement to its last.
   private func inANewDatabase(_ body: @Sendable (SQLiteWriteTx) throws -> Void) async throws {
@@ -400,6 +400,30 @@ import Testing
       try tx.execute("CREATE VIEW d(d) AS SELECT u FROM u")
       try tx.execute("CREATE VIRTUAL TABLE tv USING fts5vocab(d, row)")
       #expect(try tx.values("SELECT term FROM tv") == ["alpha", "beta"])
+    }
+  }
+
+  /// a920708e936e798a: a table of a chain of generated columns, each the one before within 100 nested abs(), is refused as
+  /// nested too deep, by the limit of the depth of expressions, within its own CREATE TABLE, which reads the table to find
+  /// loops among generated columns. Without the change coding that read recurses once per level of every column's expression,
+  /// and the process ends by a fault of its stack, which no test may bring on the tests' own process: OneSQLiteColumnChainChild
+  /// does it in a process of its own. SQLite's own case is misc005.sql 3100 to 3120 at a920708e936e, which lowers the limit.
+  @Test func aLongChainOfGeneratedColumnsIsRefusedAndTheProcessStaysWhole() async throws {
+    try await withScratch { folder in
+      let child = try Child(
+        try productsFolder().appending(path: "OneSQLiteColumnChainChild").path,
+        arguments: [folder.appending(path: "chain.db").path], joiningErrors: true)
+      let ended = try await onAThreadOfItsOwn {
+        try child.toItsEnd(within: patience, awaiting: "the end of OneSQLiteColumnChainChild")
+      }
+      #expect(
+        ended.status == 0,
+        "OneSQLiteColumnChainChild ended with \(ended.status) and printed \(ended.printed.debugDescription), wanted 0 and the refusal of the chain as nested too deep: where the process ended by a signal, coding the chain ran out of its stack"
+      )
+      #expect(
+        ended.printed.contains("generated columns nested too deep"),
+        "OneSQLiteColumnChainChild printed \(ended.printed.debugDescription), want the words of the refusal"
+      )
     }
   }
 }

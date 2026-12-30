@@ -294,7 +294,10 @@ import Testing
     }
 
     /// One that ends itself while its test still waits for it looks as one that a fault ended.
-    @Test(arguments: ["OneSQLiteCrashChild", "OneSQLiteLetGoChild", "OneSQLiteMemoryChild"])
+    @Test(arguments: [
+      "OneSQLiteColumnChainChild", "OneSQLiteCrashChild", "OneSQLiteLetGoChild",
+      "OneSQLiteMemoryChild",
+    ])
     func aProgramThatEndsItselfDoesSoAfterItsTestHasGivenItUp(_ program: String) throws {
       let file = "Sources/\(program)/main.swift"
       let alarms = try text(of: file, in: packageRoot).matches(of: #/(?m)^alarm\(([0-9]+)\)$/#)
