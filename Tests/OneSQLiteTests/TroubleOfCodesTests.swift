@@ -10,7 +10,9 @@ import Testing
   private func failure(_ extendedCode: Int32, filesChanged: Bool = false) -> SQLiteFailure {
     SQLiteFailure(
       code: extendedCode & 0xff, extendedCode: extendedCode, message: "M", sql: "", step: .open,
-      busyTimeout: .seconds(1), log: nil, filesChangedDuringTheOpen: filesChanged)
+      busyTimeout: .seconds(1), log: nil,
+      filesChangedDuringTheOpen: filesChanged
+        ? SQLiteFilesOfARefusedOpen(lost: [], backAgain: [.database]) : nil)
   }
 
   @Test func aCallThatFoundTheFilesLostIsOfALostDatabase() {

@@ -799,7 +799,7 @@ struct ReadLimit: Sendable {
   private static func refusedToOpen(
     _ path: String, log: String?, code: Int32 = SQLITE_MISUSE, saying words: Words,
     openAgain: SQLiteOpenAgain, busyTimeout: Duration, lostLog: SQLiteLostLog? = nil,
-    filesChangedDuringTheOpen: Bool = false
+    filesChangedDuringTheOpen: SQLiteFilesOfARefusedOpen? = nil
   ) -> SQLiteError {
     .cannotOpen(
       path: path, log: log,
@@ -970,8 +970,14 @@ struct ReadLimit: Sendable {
   struct ItsFile: Sendable {
     /// As SQLite opened it, every link in the caller's path followed: its bytes and the 0 that ends them.
     let path: [CChar]
-    /// False where it was moved or deleted since, or another file or a link put in its place, also one that leads to it.
+    /// False where it was moved or deleted since, or another file or a link put in its place, also one that leads to it, and where the
+    /// system did not say what is at the path.
     let isStillThere: Bool
+    /// False where that the system did not say is all that is known against the file.
+    let isAnswered: Bool
+
+    /// Of one that is not still there.
+    var unlike: Unlike { Unlike(.database, isAnswered: isAnswered) }
   }
 
   /// The file at its path right after SQLite had opened it: SQLite does not tell on which volume the file is that it has open.
@@ -1001,12 +1007,20 @@ struct ReadLimit: Sendable {
   /// that were made alike do, so the volume is asked for here, as it is for the log and the `-shm` file. Linux gives a volume its
   /// number as it is mounted, and keeps it for as long as a file there is open, also where the folder is mounted a second time.
   var itsFile: ItsFile {
+    // SQLite says of a file that it was moved also where the system did not answer it, and the reason stands in errno alone
+    errno = 0
     let hasMoved = hasItsFileMoved
     let path = pathOfItsFile
+    let reason = errno
+    let isSaidToHaveMoved =
+      hasMoved && (reason == 0 || FileIdentity.NotAnswered(reason, at: path) == nil)
     // SQLite follows a link that was put in the file's place, and finds the number behind it
-    let found = FileIdentity(at: path)
+    let look = try? FileIdentity.Look(at: path)
+    let found = look?.file
     let isIts = found != nil && (itsFileOnceOpened == nil || itsFileOnceOpened == found)
-    return ItsFile(path: path, isStillThere: !hasMoved && isIts)
+    return ItsFile(
+      path: path, isStillThere: !hasMoved && isIts,
+      isAnswered: isSaidToHaveMoved || look != nil && !isIts)
   }
 
   /// Its bytes and the 0 that ends them, as in the two after it.
@@ -1104,20 +1118,67 @@ struct ReadLimit: Sendable {
   private func noteWhatIsBesideIt() {
     guard !hasNotedWhatIsBesideIt, unsafe logThatIsOpen != nil else { return }
     hasNotedWhatIsBesideIt = true
-    itsLog = FileIdentity(at: pathOfItsLog)
-    itsSharedMemory = FileIdentity(at: pathOfItsSharedMemory)
+    itsLog = noted(.log, at: pathOfItsLog)
+    itsSharedMemory = noted(.sharedMemory, at: pathOfItsSharedMemory)
   }
 
-  /// Where this connection has a log open that is gone from its path, or another is there. One that has none open lost none, as
-  /// before its first read of a database, or of a file that is not in WAL. For an open, which is refused by it, also where the system does
-  /// not answer.
-  var hasLostItsLog: Bool {
-    guard unsafe logThatIsOpen != nil else { return false }
+  private func noted(_ kind: SQLiteLostFile.Kind, at path: [CChar]) -> FileIdentity? {
+    do throws(FileIdentity.NotAnswered) { return try FileIdentity.Look(at: path).file } catch {
+      notAnsweredAsItWasNoted.insert(kind)
+      return nil
+    }
+  }
+
+  /// Those beside the database's file of which the system did not say, as they were to be noted, what is at their paths. For an open, whose
+  /// connections then do not all have the same number of such a file though nothing may have happened to it.
+  private(set) var notAnsweredAsItWasNoted: Set<SQLiteLostFile.Kind> = []
+
+  /// What an open that is refused learns of a file by its last question.
+  enum FoundAtTheEnd: Equatable {
+    case isThere
+    case isLost(SQLiteLostFile.Loss)
+    case isNotKnown
+  }
+
+  /// Nil where this connection has no log open, and so can have lost none: before its first read of a database, or of a file that is not in WAL.
+  var itsLogAtTheEnd: FoundAtTheEnd? {
+    guard unsafe logThatIsOpen != nil else { return nil }
     let path = pathOfItsLog
-    do throws(FileIdentity.NotAnswered) {
-      return try lossOfItsLog(at: path) != nil
-    } catch {
-      return true
+    return Self.found { () throws(FileIdentity.NotAnswered) in
+      if itsLog != nil { return try lossOfItsLog(at: path).map(FoundAtTheEnd.isLost) }
+      // it was gone before its number was noted. What is there now is another where it holds something else, and can be either where not
+      let found = try FileIdentity.Look(at: path)
+      guard found.file != nil else { return .isLost(found.lossOfAnother) }
+      return try lossByWhatItsLogHolds(at: path).map(FoundAtTheEnd.isLost) ?? .isNotKnown
+    }
+  }
+
+  /// `areAllOpen`: whether every connection of the open has read, and so had the `-shm` file open. Where they have not, a file that was not noted
+  /// can be one that SQLite never opened.
+  private func itsSharedMemoryAtTheEnd(areAllOpen: Bool) -> FoundAtTheEnd {
+    let path = pathOfItsSharedMemory
+    return Self.found { () throws(FileIdentity.NotAnswered) in
+      if itsSharedMemory != nil {
+        return try lossOfItsSharedMemory(at: path).map(FoundAtTheEnd.isLost)
+      }
+      let isMissing = try FileIdentity.Look(at: path).lossOfAnother == .missing
+      return areAllOpen && isMissing ? .isLost(.missing) : .isNotKnown
+    }
+  }
+
+  private var itsFileAtTheEnd: FoundAtTheEnd {
+    let path = pathOfItsFile
+    return Self.found { () throws(FileIdentity.NotAnswered) in
+      try lossFromItsPath(path).map(FoundAtTheEnd.isLost)
+    }
+  }
+
+  /// `ask` gives nil where the file is there.
+  private static func found(
+    _ ask: () throws(FileIdentity.NotAnswered) -> FoundAtTheEnd?
+  ) -> FoundAtTheEnd {
+    do throws(FileIdentity.NotAnswered) { return try ask() ?? .isThere } catch {
+      return .isNotKnown
     }
   }
 
@@ -1140,14 +1201,15 @@ struct ReadLimit: Sendable {
   }
 
   /// For an open, which asks it of each connection where the numbers that they noted are not one: the first write of another program
-  /// can come between two of their looks, and give the log another number. False also where the system does not answer.
-  var hasTheLogAtThePathByAnotherNumber: Bool {
+  /// can come between two of their looks, and give the log another number. Nil where the system does not answer.
+  var hasTheLogAtThePathByAnotherNumber: Bool? {
     let path = pathOfItsLog
-    guard itsLog != nil, FileIdentity(at: path) != nil else { return false }
+    if itsLog == nil { return notAnsweredAsItWasNoted.contains(.log) ? nil : false }
     do throws(FileIdentity.NotAnswered) {
+      guard try FileIdentity.Look(at: path).file != nil else { return false }
       return try lossOfItsLogByAnotherNumber(at: path) == nil
     } catch {
-      return false
+      return nil
     }
   }
 
@@ -1181,9 +1243,28 @@ struct ReadLimit: Sendable {
   /// As `itsLog`. SQLite deletes the file as the last connection of all closes, and so none that this one has open.
   private(set) var itsSharedMemory: FileIdentity?
 
-  /// What of the files beside the database's own is not one for all connections of an open, or was gone before the writer had noted
-  /// which it is.
-  enum LostBeside { case log, sharedMemory }
+  /// What an open found not to be one and the same for all its connections, or gone from its path by one of its questions.
+  struct Unlike {
+    enum What {
+      case database
+      /// A link in the path: each connection's file is at its own path, and these paths are not one.
+      case link
+      case log
+      case sharedMemory
+    }
+    let what: What
+    /// False where nothing is against that file but a question that the system did not answer, so it can have been there all the time.
+    let isAnswered: Bool
+
+    init(_ what: What, isAnswered: Bool = true) {
+      (self.what, self.isAnswered) = (what, isAnswered)
+    }
+
+    static let database = Unlike(.database)
+    static let link = Unlike(.link)
+    static let log = Unlike(.log)
+    static let sharedMemory = Unlike(.sharedMemory)
+  }
 
   /// Of a test alone, as `statementNotes` is: whether the system is taken not to answer how long the database's file is. `lostFiles()` throws
   /// by it wherever the files are, and no loss of that file is noted.
@@ -1405,75 +1486,158 @@ struct ReadLimit: Sendable {
   /// Bytes (https://sqlite.org/fileformat2.html, 4.1).
   private static let headerOfALog = 32
 
-  /// For the writer of an open that is refused as its connections do not all have the file at `path`, or have it and not all one
-  /// `lost`, or found none. The words say what was met, by one more look at the path, and what is safe whatever that was; the steps are
-  /// README's alone. `other`: what refused the open beside that, whose code and step the refusal has then, and whose words come last.
+  /// For the writer of an open that is refused as `unlike` was not one and the same for all its connections. The words say what was met, by
+  /// one more look at the path, and what is safe whatever that was; the steps are README's alone. `other`: what refused the open beside
+  /// that, whose code and step the refusal has then, and whose words come last.
   func refusalAsItsFileWasReplaced(
-    _ path: String, orWhatIsBeside lost: LostBeside?, log: LogAtTheEnd,
+    _ path: String, as unlike: Unlike, log logAtTheEnd: LogAtTheEnd,
     besides other: SQLiteFailure? = nil
   ) -> SQLiteError {
     let resolved = FileLayer.resolved(path)
     var found = stat()
-    let isSomethingThere = unsafe stat(path, &found) == 0
-    let noFile = isSomethingThere ? FileLayer.whatIsNoFile(found)?.there : nil
-    let there = isSomethingThere ? noFile ?? "another file" : nil
+    let answer: Int32? = unsafe stat(path, &found) == 0 ? nil : errno
+    let noFile = answer == nil ? FileLayer.whatIsNoFile(found)?.there : nil
+    let there = answer == nil ? noFile ?? "another file" : nil
     // asked again, and after that look: a file that was away as the connections were asked can be back by now
-    let its = itsFile
+    let (its, ownPath) = (itsFileAtTheEnd, pathOfItsFile)
     let lostLog: SQLiteLostLog? =
-      switch log {
-      case .isThere: nil
-      case .isLost(let lostLog): lostLog
+      switch logAtTheEnd {
+      case .isNotOpen, .isThere: nil
+      case .isLost(let lostLog, _): lostLog
       // where the file is away still its log may have gone with it, which nothing tells
-      case .isLostAndTheFileWasAway: its.isStillThere ? lostLogCopiedNowhere : nil
+      case .isLostAndTheFileWasAway: its == .isThere ? lostLogCopiedNowhere : nil
       }
+    // the system failed as SQLite followed the path to its end, and so nobody knows where it leads
+    let isTheEndNotKnown =
+      resolved == nil && its == .isThere
+      && answer.map { FileIdentity.NotAnswered($0, at: ownPath) != nil } ?? true
     // SQLite's own path of the file has no link in it, so the caller's led to it by one where it leads elsewhere now, or to no
     // name of a file while that file is at its own path still. Asked first: the file can be whole, and none where the link leads
-    let isALinkChanged = resolved.map { $0 != its.path } ?? its.isStillThere
+    let isALinkChanged =
+      resolved.map { $0 != ownPath } ?? (its == .isThere && !isTheEndNotKnown)
+    // what is no file and has the path is no other file's loss where a link leads to it
+    let isNoFileAtItsPath = noFile != nil && !isALinkChanged
     let first = isALinkChanged ? "the file that the link led to before" : "the file"
-    let met: String? =
-      if isALinkChanged {
-        "a link in the path was pointed to \(there ?? "a path where none is")"
-      } else if there == nil {
-        Self.itsFileIsGone
-        // SQLite can have opened what is no file itself, as a device that came after the look before the open
-      } else if let there, !its.isStillThere || noFile != nil {
-        "\(there) was put at the path"
-      } else if lost == .log {
-        lostLog != nil
-          ? nil
-          : "another log or none was beside the file for a time, and the one from before is there again"
-      } else if lost == .sharedMemory {
-        "the -shm file beside the file was deleted, or another was put in its place: it holds no row, but by two of them two programs write over each other's rows"
-      } else {
-        "another file or none was at the path for a time, and the one from before is there again"
+    let beside: String? =
+      switch (unlike.what, unlike.isAnswered) {
+      case (.database, _), (.link, _): nil
+      // the loss is told after these words, of whichever log it is
+      case (.log, _) where lostLog != nil: nil
+      case (.log, true):
+        "another log or none was beside the file for a time, and the one from before is there again"
+      case (.log, false): Self.notAnswered("the log beside the file")
+      case (.sharedMemory, true): Self.itsSharedMemoryIsLost
+      case (.sharedMemory, false): Self.notAnswered("the -shm file beside the file")
       }
+    var met: [String] =
+      if isALinkChanged {
+        ["a link in the path was pointed to \(there ?? "a path where none is")"]
+      } else if its == .isNotKnown {
+        ["the system did not say whether the file is still at its path", beside].compactMap(\.self)
+      } else if isTheEndNotKnown {
+        ["the system did not say where the path leads", beside].compactMap(\.self)
+      } else if there == nil, its != .isThere {
+        [Self.itsFileIsGone]
+        // SQLite can have opened what is no file itself, as a device that came after the look before the open
+      } else if let there, its != .isThere || noFile != nil {
+        ["\(there) was put at the path"]
+      } else if unlike.what == .log || unlike.what == .sharedMemory {
+        [beside].compactMap(\.self)
+      } else if unlike.isAnswered {
+        ["another file or none was at the path for a time, and the one from before is there again"]
+      } else {
+        [
+          "the system did not say for a time what is at the path, and the file from before is there"
+        ]
+      }
+    if lostLog != nil {
+      if case .isLost(_, .isNotKnown) = logAtTheEnd {
+        met.append(Self.notAnswered("the log beside \(first)"))
+      } else {
+        met.append(SQLiteLostLog.met(beside: first))
+      }
+    }
+    let files = filesOfTheRefusedOpen(
+      its: isNoFileAtItsPath && its == .isThere
+        ? .isLost(.replaced) : isTheEndNotKnown ? .isNotKnown : its,
+      log: logAtTheEnd, unlike: unlike, aLinkLeadsElsewhere: isALinkChanged)
     // where a link was changed, README's `F` is the file that it leads to now, and the one that had the log is named by the
     // words. By a path that names no file any more `F` is the one that was there
-    let log = FileLayer.text(of: FileLayer.path("-wal", beside: resolved ?? its.path))
+    let log = FileLayer.text(of: FileLayer.path("-wal", beside: resolved ?? ownPath))
     let words = SQLiteLostLog.words(
-      ofWhatWasMet: [met, lostLog.map { _ in SQLiteLostLog.met(beside: first) }]
-        .compactMap(\.self).joined(separator: "; "),
-      log: log,
+      ofWhatWasMet: met.joined(separator: "; "), log: log,
       then: [
-        isALinkChanged ? "The link led to `\(FileLayer.text(of: its.path))` before" : nil,
+        isALinkChanged ? "The link led to `\(FileLayer.text(of: ownPath))` before" : nil,
         lostLog?.whatBecameOfTheWrites(of: first),
       ].compactMap(\.self))
     if let other {
       return .cannotOpen(
-        path: path, log: log, other.ofAnOpenWhoseFilesChanged(saying: words, lostLog: lostLog))
+        path: path, log: log,
+        other.ofAnOpenWhoseFilesChanged(saying: words, files: files, lostLog: lostLog))
     }
     return Self.refusedAsItsFilesChanged(
-      path, log: log, saying: words, busyTimeout: busyTimeout, lostLog: lostLog)
+      path, log: log, saying: words, files: files, busyTimeout: busyTimeout, lostLog: lostLog)
   }
 
   static let itsFileIsGone = "the file was moved or deleted, and none is at the path"
 
+  private static func notAnswered(_ file: String) -> String {
+    "the system did not say whether \(file) is still the one from before"
+  }
+
+  static let itsSharedMemoryIsLost =
+    "the -shm file beside the file was deleted, or another was put in its place: it holds no row, but by two of them two programs write over each other's rows"
+
+  /// `its` and `log`: what the last questions found of the database's own file and of the log. The `-shm` file is asked for here.
+  private func filesOfTheRefusedOpen(
+    its: FoundAtTheEnd, log: LogAtTheEnd, unlike: Unlike, aLinkLeadsElsewhere: Bool
+  ) -> SQLiteFilesOfARefusedOpen {
+    // a file that is there by the last question was not there by one before, or that one was not answered
+    func atLast(_ found: FoundAtTheEnd, wasAway: Bool) -> (FoundAtTheEnd, isBackAgain: Bool) {
+      guard found == .isThere, wasAway else { return (found, false) }
+      return unlike.isAnswered ? (found, true) : (.isNotKnown, false)
+    }
+    let (ofTheLog, isLogOpen, wasTheFileAway): (FoundAtTheEnd, Bool, Bool) =
+      switch log {
+      case .isNotOpen: (.isNotKnown, false, false)
+      case .isThere: (.isThere, true, false)
+      case .isLost(_, let found): (found, true, false)
+      case .isLostAndTheFileWasAway(let found): (found, true, true)
+      }
+    // where a link is back too, the path led for a time to another file than the one that is there
+    let wasUnlike = unlike.what == .database || unlike.what == .link && !aLinkLeadsElsewhere
+    let sharedMemory =
+      isLogOpen
+      ? itsSharedMemoryAtTheEnd(areAllOpen: unlike.what == .sharedMemory) : .isNotKnown
+    let files = [
+      (
+        SQLiteLostFile.Kind.database, pathOfItsFile,
+        wasTheFileAway && its == .isThere
+          ? (its, isBackAgain: true) : atLast(its, wasAway: wasUnlike)
+      ),
+      (.log, pathOfItsLog, atLast(ofTheLog, wasAway: unlike.what == .log)),
+      (
+        .sharedMemory, pathOfItsSharedMemory,
+        atLast(sharedMemory, wasAway: unlike.what == .sharedMemory)
+      ),
+    ]
+    return SQLiteFilesOfARefusedOpen(
+      lost: files.compactMap { kind, path, found in
+        guard case .isLost(let loss) = found.0 else { return nil }
+        return SQLiteLostFile(kind, path: FileLayer.text(of: path), loss: loss)
+      },
+      backAgain: files.compactMap { $2.isBackAgain ? $0 : nil },
+      notKnown: files.compactMap { $2.0 == .isNotKnown ? $0 : nil },
+      aLinkLeadsElsewhere: aLinkLeadsElsewhere)
+  }
+
   static func refusedAsItsFilesChanged(
-    _ path: String, log: String, saying words: Words, busyTimeout: Duration, lostLog: SQLiteLostLog?
+    _ path: String, log: String, saying words: Words, files: SQLiteFilesOfARefusedOpen,
+    busyTimeout: Duration, lostLog: SQLiteLostLog?
   ) -> SQLiteError {
     refusedToOpen(
       path, log: log, saying: words, openAgain: .notBeforeTheSteps, busyTimeout: busyTimeout,
-      lostLog: lostLog, filesChangedDuringTheOpen: true)
+      lostLog: lostLog, filesChangedDuringTheOpen: files)
   }
 
   /// The refusal of an open that `error` ended, for its writer: `error` itself, but where the open saw its files change. The words
@@ -1482,21 +1646,24 @@ struct ReadLimit: Sendable {
     guard case .cannotOpen(_, _, let failure) = error else {
       // a reader met no file or an empty one, and the one from before is there
       if case .isLost = log {
-        return refusalAsItsFileWasReplaced(path, orWhatIsBeside: nil, log: log)
+        return refusalAsItsFileWasReplaced(path, as: .database, log: log)
       }
       return error
     }
-    // told so alone already, and once more here for what became of the log
-    if failure.filesChangedDuringTheOpen {
-      return refusalAsItsFileWasReplaced(path, orWhatIsBeside: nil, log: log)
+    // told so alone already, by the path of the file and before the log was open, and once more here for what became of that
+    if let files = failure.filesChangedDuringTheOpen {
+      return refusalAsItsFileWasReplaced(
+        path, as: Unlike(.database, isAnswered: !files.notKnown.contains(.database)), log: log)
     }
     switch log {
     case .isLost:
-      return refusalAsItsFileWasReplaced(path, orWhatIsBeside: .log, log: log, besides: failure)
-    case .isThere where itsFile.isStillThere && failure.extendedCode != Self.fileWasMoved:
-      return error
-    case .isThere, .isLostAndTheFileWasAway:
-      return refusalAsItsFileWasReplaced(path, orWhatIsBeside: nil, log: log, besides: failure)
+      return refusalAsItsFileWasReplaced(path, as: .log, log: log, besides: failure)
+    case .isNotOpen, .isThere, .isLostAndTheFileWasAway:
+      let (its, didSQLiteFindItAway) = (itsFile, failure.extendedCode == Self.fileWasMoved)
+      if log.isNotLost, its.isStillThere, !didSQLiteFindItAway { return error }
+      let isAnswered = didSQLiteFindItAway || its.isStillThere || its.isAnswered
+      return refusalAsItsFileWasReplaced(
+        path, as: Unlike(.database, isAnswered: isAnswered), log: log, besides: failure)
     }
   }
 
@@ -1505,24 +1672,44 @@ struct ReadLimit: Sendable {
 
   /// The writer's log at the one look of an open that is refused.
   enum LogAtTheEnd {
+    /// The writer has none open, so nothing is known of the one at its path.
+    case isNotOpen
     case isThere
-    /// The file was at its path. What became of the writes is said there.
-    case isLost(SQLiteLostLog)
+    /// The file was at its path. What became of the writes is said there. A log that the system did not answer about counts as lost: its writes
+    /// are copied too.
+    case isLost(SQLiteLostLog, FoundAtTheEnd)
     /// Nothing was copied. The file can be back by the time the words are chosen.
-    case isLostAndTheFileWasAway
+    case isLostAndTheFileWasAway(FoundAtTheEnd)
+
+    /// Whether the open saw nothing happen to it. Of one that is not open that is all there is to say.
+    var isNotLost: Bool {
+      switch self {
+      case .isNotOpen, .isThere: true
+      case .isLost, .isLostAndTheFileWasAway: false
+      }
+    }
+  }
+
+  /// The one look at the writer's log of an open that is refused. Where it is lost its writes are saved, as `saveItsLostLog` says.
+  func logAtTheEnd(unless foundWrong: SQLiteFailure?) -> LogAtTheEnd {
+    guard let found = itsLogAtTheEnd else { return .isNotOpen }
+    if found == .isThere { return .isThere }
+    guard let saved = saveItsLostLog(unless: foundWrong) else {
+      return .isLostAndTheFileWasAway(found)
+    }
+    return .isLost(saved, found)
   }
 
   /// Copies the log that this connection has open, and that is gone from its path, into the file, and says what came of it: this
   /// connection may be the last to have it, and its writes would go with a close that copies none. But nothing is written into a
   /// file that this connection has read with that log and `foundWrong`, damaged or no database: the two may not go together, and
-  /// the file may be a sound one, with rows that are in no other.
-  func saveItsLostLog(unless foundWrong: SQLiteFailure?) -> LogAtTheEnd {
-    guard itsFile.isStillThere else { return .isLostAndTheFileWasAway }
+  /// the file may be a sound one, with rows that are in no other. Nil where the file is away from its path, and nothing was copied.
+  func saveItsLostLog(unless foundWrong: SQLiteFailure?) -> SQLiteLostLog? {
+    guard itsFile.isStillThere else { return nil }
     if let foundWrong {
-      return .isLost(
-        SQLiteLostLog(
-          path: FileLayer.text(of: pathOfItsLog),
-          writes: .notCopied(code: foundWrong.extendedCode, message: foundWrong.message)))
+      return SQLiteLostLog(
+        path: FileLayer.text(of: pathOfItsLog),
+        writes: .notCopied(code: foundWrong.extendedCode, message: foundWrong.message))
     }
     // SQLite would copy what stands in the log at the places of pages that this one never had. Where the look at the log fails nobody
     // knows whether it does, and nothing is copied either
@@ -1532,10 +1719,9 @@ struct ReadLimit: Sendable {
         try lacksPagesOfItsLog() ? refusalOfTheFile(Self.shortRead, during: .open) : nil
     } catch { whyNot = error }
     if let failure = whyNot.map(Self.failure) {
-      return .isLost(
-        SQLiteLostLog(
-          path: FileLayer.text(of: pathOfItsLog),
-          writes: .notCopied(code: failure.extendedCode, message: failure.message)))
+      return SQLiteLostLog(
+        path: FileLayer.text(of: pathOfItsLog),
+        writes: .notCopied(code: failure.extendedCode, message: failure.message))
     }
     var (pages, copied) = (Int32(0), Int32(0))
     let code = unsafe sqlite3_wal_checkpoint_v2(
@@ -1549,7 +1735,7 @@ struct ReadLimit: Sendable {
       } else {
         .copied
       }
-    return .isLost(SQLiteLostLog(path: FileLayer.text(of: pathOfItsLog), writes: writes))
+    return SQLiteLostLog(path: FileLayer.text(of: pathOfItsLog), writes: writes)
   }
 
   /// Of `isLostAndTheFileWasAway`, where the file is back.
@@ -1660,7 +1846,7 @@ struct ReadLimit: Sendable {
     }
     // put there since the look before the open
     if file != .mustBeNew, answer == 0, FileLayer.whatIsNoFile(found) != nil {
-      throw refusalAsItsFileWasReplaced(path, orWhatIsBeside: nil, log: .isThere)
+      throw refusalAsItsFileWasReplaced(path, as: .database, log: .isNotOpen)
     }
     // before any statement: at its first, SQLite deletes the log (`-wal`) and the journal beside a file with no pages
     if file == .mustExist, isEmpty { throw .emptyFile(path: path, log: ownLog) }
@@ -1954,8 +2140,9 @@ struct ReadLimit: Sendable {
     where cause.code == SQLITE_CANTOPEN || cause.extendedCode == SQLITE_READONLY | (6 << 8):
       let reason = unsafe sqlite3_system_errno(handle)
       // what hinders the file beside it is of no use to a person then, and a start by it would cost rows
-      guard itsFile.isStillThere else {
-        return refusalAsItsFileWasReplaced(path, orWhatIsBeside: nil, log: .isThere)
+      let its = itsFile
+      guard its.isStillThere else {
+        return refusalAsItsFileWasReplaced(path, as: its.unlike, log: .isNotOpen)
       }
       if reason == ENAMETOOLONG, let words = FileLayer.wordsOfANameTooLong(path) {
         return Self.refusedAsTooLong(path, log: ownLog, saying: words, busyTimeout: busyTimeout)

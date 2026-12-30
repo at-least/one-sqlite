@@ -111,7 +111,7 @@ import Testing
   /// Of an open that is refused as its connections do not all have the same files, as `act` comes between them, or, where it lost
   /// its log, for `other` beside that.
   private func refusal(
-    ofTheOpenOf path: String, lacking lost: Connection.LostBeside?, holding target: String? = nil,
+    ofTheOpenOf path: String, lacking lost: Connection.Unlike, holding target: String? = nil,
     besides other: SQLiteError? = nil, once act: () throws -> Void
   ) async throws -> SQLiteError {
     let folder = URL(filePath: path).deletingLastPathComponent()
@@ -123,7 +123,7 @@ import Testing
     try reader.openLog()
     try act()
     return SQLiteDatabase.refusal(
-      path, for: other.map(SQLiteDatabase.Refused.by) ?? .asItWasReplaced(orWhatIsBeside: lost),
+      path, for: other.map(SQLiteDatabase.Refused.by) ?? .asItWasReplaced(lost),
       closing: writer, and: [reader])
   }
 
@@ -156,7 +156,7 @@ import Testing
       _ writes: SQLiteLostLog.Writes = .copied
     ) -> (String, SQLiteError) {
       atTheOpen(
-        failure(code, message, step, at: path).adding(
+        failure(code, message, step, at: path).ofAnOpenThatLost(
           SQLiteLostLog(path: path + "-wal", writes: writes)))
     }
     switch refusal {
@@ -200,14 +200,14 @@ import Testing
       let new = try await killedDatabase("new.db", holding: 2, in: folder)
       return (
         path,
-        try await self.refusal(ofTheOpenOf: path, lacking: nil) {
+        try await self.refusal(ofTheOpenOf: path, lacking: .database) {
           _ = try files.replaceItemAt(URL(filePath: path), withItemAt: URL(filePath: new))
         }
       )
     case .fileGone:
       return (
         path,
-        try await self.refusal(ofTheOpenOf: path, lacking: nil) {
+        try await self.refusal(ofTheOpenOf: path, lacking: .database) {
           try files.removeItem(atPath: path)
         }
       )
@@ -227,12 +227,12 @@ import Testing
         }
       return (
         path,
-        try await self.refusal(ofTheOpenOf: path, lacking: nil, besides: other) {
+        try await self.refusal(ofTheOpenOf: path, lacking: .database, besides: other) {
           try files.removeItem(atPath: path)
         }
       )
     case .fileAwayForATime:
-      return (path, try await self.refusal(ofTheOpenOf: path, lacking: nil) {})
+      return (path, try await self.refusal(ofTheOpenOf: path, lacking: .database) {})
     case .linkToAnotherFile, .linkToNoFile, .logLostAndLinkToAnotherFile:
       try link(to: "app.db")
       _ = try await killedDatabase("new.db", holding: 2, in: folder)
@@ -240,7 +240,7 @@ import Testing
       return (
         path,
         try await self.refusal(
-          ofTheOpenOf: path, lacking: refusal == .logLostAndLinkToAnotherFile ? .log : nil,
+          ofTheOpenOf: path, lacking: refusal == .logLostAndLinkToAnotherFile ? .log : .link,
           holding: "app.db"
         ) {
           try files.removeItem(atPath: path)
@@ -271,13 +271,13 @@ import Testing
         path, reason: EAGAIN, threads: 5, busyTimeout: .seconds(10))
       guard case .cannotOpen(_, _, let failure) = noThread else { throw noThread }
       return atTheOpen(
-        failure.adding(SQLiteLostLog(path: path + "-wal", writes: .copied)))
+        failure.ofAnOpenThatLost(SQLiteLostLog(path: path + "-wal", writes: .copied)))
     case .logLostAndALock: return losingItsLog(SQLITE_BUSY, "database is locked")
     case .logLostAndTheIndexHeld: return losingItsLog(SQLITE_PROTOCOL, "locking protocol")
     case .logLostAndAFileBesideHinders:
       return atTheOpen(
         failure(SQLITE_CANTOPEN, Self.longWords, .open, at: path).withWordsThatSayWhatToDo()
-          .adding(SQLiteLostLog(path: path + "-wal", writes: .copied)))
+          .ofAnOpenThatLost(SQLiteLostLog(path: path + "-wal", writes: .copied)))
     case .logLostAndNotCopied:
       return losingItsLog(
         SQLITE_CANTOPEN, Self.longWords, .open,

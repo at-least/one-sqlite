@@ -63,7 +63,7 @@ import Testing
           )
           return
         }
-        #expect(failure.filesChangedDuringTheOpen)
+        #expect(failure.filesChangedDuringTheOpen?.writesCanBeLost == (end == "-wal"))
         #expect((failure.lostLog != nil) == (end == "-wal"))
       }
     }

@@ -139,26 +139,37 @@ private let codesOfAnOpen = codesOfTheFile.union([1, 5, 15])
 
 /// What an open saw happen to the files of the database, for `errorOfAnOpen(whoseFilesChanged:besides:busyTimeout:ofDatabaseAt:)`.
 public enum SQLiteChangeDuringAnOpen: Hashable, Sendable {
-  /// The database's own file was moved or deleted. The error's `lostLog` is nil.
+  /// The database's own file was moved or deleted, and nothing is at its path. The error's `lostLog` is nil.
   case fileIsGone
-  /// The log beside it was deleted or replaced, and this became of the writes in it, which `lostLog` says.
+  /// The log beside it was deleted, and another is at its path, as the open makes one there. This became of the writes in the one from before,
+  /// which `lostLog` says.
   case logIsLost(SQLiteLostLog.Writes)
+  /// The `-shm` file alone was deleted, which holds no row: `writesCanBeLost` of the error's `filesChangedDuringTheOpen` is false.
+  case sharedMemoryIsGone
 }
 
-/// The same of an open that saw the files change under it, whose `SQLiteFailure.filesChangedDuringTheOpen` is true. `besides` is the code of
+/// The same of an open that saw the files change under it, whose `SQLiteFailure.filesChangedDuringTheOpen` names the one that did. `besides` is the code of
 /// what else refused it, as 5 for a lock, and nil where the change alone did. `losing(_:duringTheOpenOf:)` has a real open lose its log.
 ///
-/// Throws `SQLiteTestingError` where no open is refused with the code, and for a lost log beside the codes 11 and 26: such an open is refused
-/// for the log alone, and what it read in the file is in `SQLiteLostLog.Writes.notCopied`.
+/// Throws `SQLiteTestingError` where no open is refused with the code, for a lost log beside the codes 11 and 26, as such an open is refused
+/// for the log alone, and what it read in the file is in `SQLiteLostLog.Writes.notCopied`, and for a lost `-shm` file beside any code: an open looks
+/// at that file last, and one that something else refused before has not looked at it.
 public func errorOfAnOpen(
   whoseFilesChanged change: SQLiteChangeDuringAnOpen, besides extendedCode: Int32? = nil,
   busyTimeout: Duration = .seconds(10), ofDatabaseAt path: String
 ) throws(SQLiteTestingError) -> SQLiteError {
   let name = "errorOfAnOpen(whoseFilesChanged:besides:busyTimeout:ofDatabaseAt:)"
+  let log = try log(ofDatabaseAt: path, for: name)
   let writes: SQLiteLostLog.Writes? =
     if case .logIsLost(let writes) = change { writes } else { nil }
   if let extendedCode {
     try refuse(extendedCode, byWhich: "an open", among: codesOfAnOpen, in: name)
+    if change == .sharedMemoryIsGone {
+      throw SQLiteTestingError(
+        description:
+          "\(name) was asked for a lost -shm file beside the code \(extendedCode), and an open that something else refused has not looked at that file: leave besides out, or call errorOfAnOpen(extendedCode: \(extendedCode), ofDatabaseAt: …)"
+      )
+    }
     if writes != nil, [11, 26].contains(extendedCode & 0xff) {
       throw SQLiteTestingError(
         description:
@@ -166,9 +177,15 @@ public func errorOfAnOpen(
       )
     }
   }
-  return .ofNoOpenWhoseFilesChanged(
-    path, lostLog: writes, besides: extendedCode, busyTimeout: busyTimeout,
-    log: try log(ofDatabaseAt: path, for: name))
+  let file = String(log.dropLast("-wal".count))
+  let lost =
+    switch change {
+    case .fileIsGone: SQLiteLostFile(.database, path: file, loss: .missing)
+    case .logIsLost: SQLiteLostFile(.log, path: log, loss: .replaced)
+    case .sharedMemoryIsGone: SQLiteLostFile(.sharedMemory, path: file + "-shm", loss: .missing)
+    }
+  return .ofNoOpen(
+    path, thatLost: lost, writes: writes, besides: extendedCode, busyTimeout: busyTimeout, log: log)
 }
 
 private func refuse(

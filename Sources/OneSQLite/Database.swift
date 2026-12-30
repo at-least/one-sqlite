@@ -107,9 +107,11 @@ public final class SQLiteDatabase: Sendable {
       // one that was there for a time only, is then another than some connection's
       let files = [writing.itsFile] + reading.map(\.itsFile)
       // no reader reads before that: beside another file SQLite could write a journal into it, or its log
-      guard files.allSatisfy({ $0.isStillThere && $0.path == files[0].path }) else {
-        throw .asItWasReplaced(orWhatIsBeside: nil)
+      let gone = files.filter { !$0.isStillThere }
+      if let one = gone.first(where: \.isAnswered) ?? gone.first {
+        throw .asItWasReplaced(one.unlike)
       }
+      guard files.allSatisfy({ $0.path == files[0].path }) else { throw .asItWasReplaced(.link) }
       for reader in reading {
         do throws(SQLiteError) { try reader.openLog() } catch {
           throw .byAFirstRead(reader.refusalToOpen(path, for: error))
@@ -118,21 +120,23 @@ public final class SQLiteDatabase: Sendable {
       // the file is in WAL by here, so the writer has both open, whatever journal the file had before. One that it did not find at
       // its path was gone before the look, and the `-shm` file, one for all connections of the process, was then found by none
       let logs = [writing.itsLog] + reading.map(\.itsLog)
-      var areAllOne = logs.allSatisfy { $0 != nil && $0 == logs[0] }
-      if !areAllOne {
+      let notAnswered = [writing.notAnsweredAsItWasNoted] + reading.map(\.notAnsweredAsItWasNoted)
+      if !logs.allSatisfy({ $0 != nil && $0 == logs[0] }) {
         // no `||` or `&&`, by which the compiler takes the connections of both lanes for used together
         let byAnotherNumber =
           [writing.hasTheLogAtThePathByAnotherNumber]
           + reading.map(\.hasTheLogAtThePathByAnotherNumber)
-        areAllOne = byAnotherNumber.allSatisfy(\.self)
+        if !byAnotherNumber.allSatisfy({ $0 == true }) {
+          let isAnswered = Self.areUnlike(logs, but: notAnswered.map { $0.contains(.log) })
+          throw .asItWasReplaced(
+            Connection.Unlike(.log, isAnswered: isAnswered && byAnotherNumber.contains(false)))
+        }
       }
-      guard areAllOne else {
-        throw .asItWasReplaced(orWhatIsBeside: .log)
-      }
-      guard let sharedMemory = writing.itsSharedMemory,
-        reading.allSatisfy({ $0.itsSharedMemory == sharedMemory })
-      else {
-        throw .asItWasReplaced(orWhatIsBeside: .sharedMemory)
+      let sharedMemories = [writing.itsSharedMemory] + reading.map(\.itsSharedMemory)
+      guard sharedMemories.allSatisfy({ $0 != nil && $0 == sharedMemories[0] }) else {
+        let isAnswered = Self.areUnlike(
+          sharedMemories, but: notAnswered.map { $0.contains(.sharedMemory) })
+        throw .asItWasReplaced(Connection.Unlike(.sharedMemory, isAnswered: isAnswered))
       }
     } catch {
       throw Self.refusal(path, for: error, closing: writing, and: reading)
@@ -161,6 +165,13 @@ public final class SQLiteDatabase: Sendable {
     closing = Closing(writer: lanes.writer, readers: lanes.readers)
   }
 
+  /// Whether the numbers that the connections of an open noted of a file are against it also without those for which the system did not
+  /// answer, `notAnswered`: one found none there, or two found two.
+  private static func areUnlike(_ found: [FileIdentity?], but notAnswered: [Bool]) -> Bool {
+    let answered = zip(found, notAnswered).filter { !$1 }.map(\.0)
+    return answered.contains(nil) || Set(answered).count > 1
+  }
+
   /// Why an open goes no further. Its words wait for what became of the writer's log, which is asked once, at its end.
   enum Refused: Error {
     /// Whatever became of the log: a reason that is not in what the file holds, as a connection reads that at its first read alone.
@@ -174,7 +185,7 @@ public final class SQLiteDatabase: Sendable {
     case byTheWritersFirstRead(SQLiteError, SQLiteFailure)
     /// Not all connections have the file at the path, or have it and not all one of what is beside it, or the writer did not find
     /// at its path what it has open there.
-    case asItWasReplaced(orWhatIsBeside: Connection.LostBeside?)
+    case asItWasReplaced(Connection.Unlike)
 
     /// What a connection's own checks found, before any other is asked.
     static func byTheOwnChecks(_ error: SQLiteError) -> Refused {
@@ -194,8 +205,7 @@ public final class SQLiteDatabase: Sendable {
     // gone from its path, and its close copies none
     let foundWrong: SQLiteFailure? =
       if case .byTheWritersFirstRead(_, let failure) = refused { failure } else { nil }
-    let log: Connection.LogAtTheEnd =
-      writer.hasLostItsLog ? writer.saveItsLostLog(unless: foundWrong) : .isThere
+    let log = writer.logAtTheEnd(unless: foundWrong)
     // its close would copy its log into the file and delete the log by its path, and what is there by now can be the log
     // of another file, with the only copy of its last writes. The readers close before it, and only the last one to close
     // does either
@@ -204,13 +214,13 @@ public final class SQLiteDatabase: Sendable {
       switch refused {
       case .by(let error): writer.refusal(path, by: error, log: log)
       case .byAFirstRead(let error), .byTheWritersFirstRead(let error, _):
-        if case .isThere = log {
+        if log.isNotLost {
           writer.refusal(path, by: error, log: log)
         } else {
-          writer.refusalAsItsFileWasReplaced(path, orWhatIsBeside: .log, log: log)
+          writer.refusalAsItsFileWasReplaced(path, as: .log, log: log)
         }
-      case .asItWasReplaced(let lost):
-        writer.refusalAsItsFileWasReplaced(path, orWhatIsBeside: lost, log: log)
+      case .asItWasReplaced(let unlike):
+        writer.refusalAsItsFileWasReplaced(path, as: unlike, log: log)
       }
     for reader in readers { reader.close() }
     writer.close()

@@ -3,7 +3,8 @@
 public enum SQLiteOpenAgain: Hashable, Sendable {
   /// No. The next open can succeed and cost rows that could still be saved, by another file, or without the last writes. A person
   /// takes the steps first that the error's words lead to (`SQLiteError.addressOfTheSteps`). A program that ends for such an error
-  /// does so in a way after which nothing starts it again: README says how under "Show an error to a person".
+  /// does so in a way after which nothing starts it again: README says how under "Show an error to a person". The one exception is a program
+  /// whose rows can be read again from elsewhere: `SQLiteFilesOfARefusedOpen.writesCanBeLost` says of a refused open what it does.
   case notBeforeTheSteps
   /// It costs no row and is of no use, as each open is refused until a person has mended something: a path that is wrong, or at which a
   /// folder is, a right that this process lacks, a disk that is full or fails. It stands also for an error that does not tell

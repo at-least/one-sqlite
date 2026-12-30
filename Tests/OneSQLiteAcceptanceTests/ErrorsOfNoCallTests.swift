@@ -178,6 +178,21 @@ import Testing
     }
   }
 
+  @Test func anOpenThatLosesItsSharedMemoryThrowsTheErrorMadeForIt() async throws {
+    try await withScratch { folder in
+      try await freshDatabase(folder).closeWithEveryFileThere()
+      let path = try realPath(folder) + "/test.db"
+      let thrown = await #expect(throws: SQLiteError.self) {
+        try await losing(.sharedMemory, duringTheOpenOf: path) {
+          _ = try SQLiteDatabase(path: path, file: .mustExist)
+        }
+      }
+      let made = try errorOfAnOpen(whoseFilesChanged: .sharedMemoryIsGone, ofDatabaseAt: path)
+      #expect(thrown == made)
+      #expect(thrown?.description == made.description)
+    }
+  }
+
   @Test func anOpenWhoseFileIsGoneBesideALockHasTheCodeOfTheLock() throws {
     let made = try errorOfAnOpen(
       whoseFilesChanged: .fileIsGone, besides: 5, ofDatabaseAt: "/none/app.db")
@@ -185,7 +200,10 @@ import Testing
       Issue.record("errorOfAnOpen gave \(made), want SQLiteError.cannotOpen with the two paths")
       return
     }
-    #expect(failure.filesChangedDuringTheOpen)
+    #expect(
+      failure.filesChangedDuringTheOpen
+        == SQLiteFilesOfARefusedOpen(
+          lost: [SQLiteLostFile(.database, path: "/none/app.db", loss: .missing)]))
     #expect(failure.lostLog == nil)
     #expect(failure.code == 5)
     #expect(made.openAgain == .notBeforeTheSteps)
@@ -215,6 +233,10 @@ import Testing
     #expect(throws: SQLiteTestingError.self) {
       try errorOfAnOpen(
         whoseFilesChanged: .logIsLost(.copied), besides: 26, ofDatabaseAt: "/app.db")
+    }
+    #expect(throws: SQLiteTestingError.self) {
+      try errorOfAnOpen(
+        whoseFilesChanged: .sharedMemoryIsGone, besides: 5, ofDatabaseAt: "/app.db")
     }
   }
 

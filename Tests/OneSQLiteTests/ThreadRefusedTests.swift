@@ -67,7 +67,7 @@ import Testing
             openAtTheLimit.list == ["5"], "connections that had the file open as the limit was set")
           #expect(refused?.openAgain == .canGoThroughByItself)
           if case .cannotOpen(_, _, let failure) = refused {
-            #expect(!failure.filesChangedDuringTheOpen)
+            #expect(failure.filesChangedDuringTheOpen == nil)
           }
           // by its folder, as this process also has what tests beside this one had open when it was started
           let stillOpen = try openPaths().filter { $0.contains(folder) }

@@ -294,16 +294,26 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   `failure.lostLog`, whose words say what became of the last writes and where the steps are: a program that has words of its
   own for a refused open says them too. No failure with `isNotADatabase` or `isCorrupt` has it, as what a reader of the open
   reads of a file without its log says nothing of the file: words of a program's own for one of the two need none for a lost
-  log beside it. `lostLog` is nil too where the file itself was moved, deleted or replaced meanwhile and is not back: its log
+  log beside it. Which files the open lost is in `failure.filesChangedDuringTheOpen`, and `lostLog` has only what became of the
+  writes. It is nil too where the file itself was moved, deleted or replaced meanwhile and is not back: its log
   may be lost with it, and the words of the failure name the file then.
-- `failure.filesChangedDuringTheOpen` is true of each `cannotOpen` whose open saw its files change under it: the file, its log
-  or its `-shm` file was moved, deleted or replaced meanwhile, or a link in the path was pointed elsewhere. It is true with
-  every `lostLog`, where the file itself was taken, and beside another reason for the refusal, as a lock: the words begin with
-  the change, with what is not to be done now and with the link to the steps, and that reason comes last, for once they are
-  taken. A program that starts again by itself asks this first: where it is true it opens nothing at the path again, and a
-  person takes "A file that was replaced during the open" below. False says that the open saw no such change, and not that
-  there was none: the property's documentation says what an open does not look for. A test has an open that loses its log or
-  its `-shm` file by OneSQLiteTesting's `losing(_:duringTheOpenOf:)`.
+- `failure.filesChangedDuringTheOpen` names, for each `cannotOpen` whose open saw its files change under it, which did, and how:
+  `lost` has each that is not at its path any more, as the `SQLiteLostFile` that `db.lostFiles()` gives for an open database,
+  `backAgain` each that was another or none for a time, and `notKnown` each of which the open could not tell;
+  `aLinkLeadsElsewhere` says that a link in the path was pointed elsewhere. It is there beside another reason for the refusal
+  too, as a lock: the words begin with the change, with what is not to be done now and with the link to the steps, and that
+  reason comes last, for once they are taken. A program that starts again by itself asks this first: where it is not nil it
+  opens nothing at the path again, and a person takes "A file that was replaced during the open" below; the one exception is
+  the cache of the next point. A test has an open that loses its log or its `-shm` file by OneSQLiteTesting's
+  `losing(_:duringTheOpenOf:)`. Nil says that the
+  open saw no such change, and not that there was none: the property's documentation says what an open does not look for.
+- **Which of them can have taken writes along, `writesCanBeLost` of that value says.** The database's own file and the log
+  can, as the rows are in these two: it is true where either is lost, was away for a time or is not known, and where a link
+  leads elsewhere. The `-shm` file cannot, as it holds no row: where it alone changed, this is false, and the next open reads
+  every row that is in the file and the log. A program whose rows can be read again from elsewhere, as a cache, so makes its
+  database anew at a new path where it is true, and keeps it where it is false. It opens the kept one again by itself only
+  where it knows that no other program has it open, and that it has not itself: by two `-shm` files two of them write over
+  each other's rows. A file that was written over in its place meanwhile, as by `cp`, is named by none of this.
 - What a program does by an error's values is tested without the failure itself, which often is hard to bring about:
   OneSQLiteTesting's `errorOfACall(.statement("SELECT …"), extendedCode: 11, onDatabaseAt: path)` gives the
   `SQLiteError` that a statement throws on a damaged file, with every value and the words that it has then, and
@@ -510,7 +520,7 @@ func trouble(of error: SQLiteError) -> Trouble {
   case .noFile, .emptyFile, .logWithoutDatabase, .filesAreLost: return .lost
   case .busy: return .heldByAnother
   case .cannotOpen(_, _, let failure), .failed(let failure), .cannotWriteCopy(_, let failure):
-    if failure.filesChangedDuringTheOpen { return .filesChangedDuringTheOpen }
+    if failure.filesChangedDuringTheOpen != nil { return .filesChangedDuringTheOpen }
     if failure.isNotADatabase { return .noDatabase }
     if failure.extendedCode == 267 { return .indexDoesNotFit }
     if failure.isOfDamagedFiles { return .damaged }
@@ -543,7 +553,8 @@ func trouble(of error: SQLiteError) -> Trouble {
   path, what became of a log that was lost, and SQLite's own words. The logger of Apple's systems also shows `<private>` in the
   place of a text that is put into a message as the program runs, unless it is marked: `\(part, privacy: .public)`.
 - *A store that can be made again*, as a cache, needs no steps for these: the program makes it anew by itself, at a new path,
-  where no file and no log of the old one is and no other program has it open, and the person needs no word of it.
+  where no file and no log of the old one is and no other program has it open, and the person needs no word of it. Of
+  `.filesChangedDuringTheOpen` it does so only where `writesCanBeLost` is true, as said above.
 - `.notOpened`: the path, the folder, a file beside the database or the system refused the open, as the log says: a folder
   that is not there, a file that this program may not write, too many open files, no thread. The database can be there all the
   same, and another program can have it open.
@@ -586,7 +597,7 @@ func words(of error: SQLiteError, setting: String, newOne: String) -> String? {
 - **Whether it may be started again, `error.openAgain` says**, for every error and with no look at the words. A server that its
   supervisor starts again and again goes by it as it ends:
   - `.notBeforeTheSteps`: a later start can go through and cost the rows that could still be saved, so nothing starts it before a
-    person has taken the steps. It ends with a status after which the supervisor leaves it, as with `RestartPreventExitStatus=75` in a
+    person has taken the steps, but for the store that can be made again, above. It ends with a status after which the supervisor leaves it, as with `RestartPreventExitStatus=75` in a
     unit of systemd, and is started by hand once the steps are taken. The next start of the machine starts it too, unless it leaves
     itself a mark: before it ends it writes the error's words into a file whose name begins with `do-not-open`, in one of the folders in
     which `mayOpenTheDatabase` of "Watch the files of an open database" below looks before each open. The steps say when a person
@@ -2733,7 +2744,7 @@ case take these steps. One that is taken wrong, or before its turn, can lose row
 ## A file that was replaced during the open
 
 An open throws `SQLiteError.cannotOpen` with the words "while this open was under way" where the file at the path, its log or
-its `-shm` file was not the same for all of its connections. A program tells it by `failure.filesChangedDuringTheOpen`. Where
+its `-shm` file was not the same for all of its connections. A program tells it by `failure.filesChangedDuringTheOpen`, which names each of them. Where
 the words end in another reason that refused the open too, as a lock or a file that this program may not write, take these
 steps first, and look at that reason once they are taken. `L`, `F` and the three rules are those of "A log without its
 database" above. Find first what put, moved or deleted the file, or changed the link, and see that it does not do so again.

@@ -13,7 +13,7 @@ public func trouble(of error: SQLiteError) -> Trouble {
   case .noFile, .emptyFile, .logWithoutDatabase, .filesAreLost: return .lost
   case .busy: return .heldByAnother
   case .cannotOpen(_, _, let failure), .failed(let failure), .cannotWriteCopy(_, let failure):
-    if failure.filesChangedDuringTheOpen { return .filesChangedDuringTheOpen }
+    if failure.filesChangedDuringTheOpen != nil { return .filesChangedDuringTheOpen }
     if failure.isNotADatabase { return .noDatabase }
     if failure.extendedCode == 267 { return .indexDoesNotFit }
     if failure.isOfDamagedFiles { return .damaged }

@@ -28,15 +28,7 @@ public struct SQLiteLookForLostFiles: Hashable, Sendable {
   /// For words that tell several looks.
   var whatWasFound: String {
     if foundEveryFile { return "no file was lost any more" }
-    let unanswered = notAnswered.map { kind in
-      let file =
-        switch kind {
-        case .database: "the database's own file"
-        case .log: "the log (`-wal`)"
-        case .sharedMemory: "the `-shm` file"
-        }
-      return "the system did not say whether \(file) is lost"
-    }
+    let unanswered = notAnswered.map { "the system did not say whether \($0.named) is lost" }
     return (lost.map(\.whatWasFound) + unanswered).joined(separator: "; ")
   }
 }

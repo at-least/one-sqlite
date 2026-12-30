@@ -60,14 +60,19 @@ enum FileNumbers {
     return try await body()
   }
 
-  private static let unanswered = Mutex<[String: Int32]>([:])
+  private struct Unanswered {
+    let reason: Int32
+    let isDue: @Sendable () -> Bool
+  }
+  private static let unanswered = Mutex<[String: Unanswered]>([:])
 
-  /// While `body` runs, the system does not answer the next `lstat` of `path`: that one fails with `reason`, and each after it has the
-  /// system's answer. An issue is recorded where nothing asked.
+  /// While `body` runs, the system does not answer the next `lstat` of `path`, or the first for which `isDue` is true: that one fails with
+  /// `reason`, and each other one has the system's answer. An issue is recorded where nothing asked.
   static func notAnswering<T>(
-    theNextLookAt path: String, by reason: Int32, while body: () async throws -> T
+    theNextLookAt path: String, by reason: Int32,
+    once isDue: @escaping @Sendable () -> Bool = { true }, while body: () async throws -> T
   ) async rethrows -> T {
-    unanswered.withLock { $0[path] = reason }
+    unanswered.withLock { $0[path] = Unanswered(reason: reason, isDue: isDue) }
     defer {
       if unanswered.withLock({ $0.removeValue(forKey: path) }) != nil {
         Issue.record("no lstat of \(path) came, so the answer of the system was withheld from none")
@@ -75,6 +80,35 @@ enum FileNumbers {
     }
     return try await body()
   }
+
+  #if os(Linux)
+    private static let unansweredOfSQLite = Mutex<[String: Int32]>([:])
+
+    /// As `notAnswering(theNextLookAt:by:while:)`, for the next `lstat` by SQLite, which follows the links of a path by it.
+    static func notAnsweringSQLite<T>(
+      theNextLookAt path: String, by reason: Int32, while body: () async throws -> T
+    ) async rethrows -> T {
+      unansweredOfSQLite.withLock { $0[path] = reason }
+      defer {
+        if unansweredOfSQLite.withLock({ $0.removeValue(forKey: path) }) != nil {
+          Issue.record("no lstat of \(path) by SQLite came, so no answer was withheld")
+        }
+      }
+      return try await body()
+    }
+
+    fileprivate static func answer(
+      ofSQLitesLstat path: UnsafePointer<CChar>, _ found: UnsafeMutablePointer<stat>
+    ) -> Int32 {
+      let reason = unansweredOfSQLite.withLock { unanswered in
+        unanswered.isEmpty
+          ? nil : unsafe unanswered.removeValue(forKey: String(cString: path))
+      }
+      guard let reason else { return unsafe systemsLstat(path, found) }
+      errno = reason
+      return -1
+    }
+  #endif
 
   private static let unansweredOfAnOpenFile = Mutex<[Numbers: Int32]>([:])
 
@@ -163,8 +197,11 @@ enum FileNumbers {
   fileprivate static func answer(
     ofLstat path: UnsafePointer<CChar>, _ found: UnsafeMutablePointer<stat>
   ) -> Int32 {
-    let reason = unanswered.withLock { unanswered in
-      unanswered.isEmpty ? nil : unsafe unanswered.removeValue(forKey: String(cString: path))
+    let reason = unanswered.withLock { unanswered -> Int32? in
+      guard !unanswered.isEmpty else { return nil }
+      let path = unsafe String(cString: path)
+      guard unanswered[path]?.isDue() == true else { return nil }
+      return unanswered.removeValue(forKey: path)?.reason
     }
     if let reason {
       errno = reason
@@ -220,6 +257,13 @@ func statOfThisTestProgram(
   @_cdecl("fstat64")
   func fstat64OfThisTestProgram(_ file: Int32, _ found: UnsafeMutablePointer<stat>) -> Int32 {
     unsafe FileNumbers.answer(ofFstat: file, found)
+  }
+
+  @_cdecl("lstat64")
+  func lstat64OfThisTestProgram(
+    _ path: UnsafePointer<CChar>, _ found: UnsafeMutablePointer<stat>
+  ) -> Int32 {
+    unsafe FileNumbers.answer(ofSQLitesLstat: path, found)
   }
 
   @_cdecl("stat64")

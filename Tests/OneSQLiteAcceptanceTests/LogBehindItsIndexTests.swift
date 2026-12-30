@@ -43,7 +43,7 @@ import Testing
     guard case .cannotOpen(let itsPath, _, let failure) = refused else { return false }
     return itsPath == path && failure.code == 10 && failure.extendedCode == 522
       && failure.message == "disk I/O error" && failure.step == .open && failure.lostLog == nil
-      && !failure.filesChangedDuringTheOpen
+      && failure.filesChangedDuringTheOpen == nil
       && refused?.description.contains("#watch-the-files-of-an-open-database") == true
   }
 
