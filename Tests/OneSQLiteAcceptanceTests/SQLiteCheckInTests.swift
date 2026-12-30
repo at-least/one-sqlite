@@ -1,12 +1,14 @@
+import Foundation
 import OneSQLite
 import TestSupport
 import Testing
 
 /// The statements by which SQLite's own tests show the faults of FTS5 that the patches of Sources/CSQLite/patches mend. Each
 /// test names the check-in and the case of that check-in's test file. One of them fails where sqlite3.c has not the change of
-/// the check-in, in a patch or in the release. OverloadedOperatorTests has the test for 72c47a9d75, as the package has no way to
-/// add a function, and with it the one for the check of c4b3ee0d69, which the test here does not hold. Where a change has a
-/// place that no test holds, the head of its patch says so.
+/// the check-in, in a patch or in the release.
+/// OverloadedOperatorTests has the test for 72c47a9d75, as the package has no way to add a function, and with it the one for the
+/// check of c4b3ee0d69, which the test here does not hold. Where a change has a place that no test holds, the head of its patch
+/// says so.
 @Suite(.timeLimit(.minutes(testLimitInMinutes))) struct SQLiteCheckInTests {
   /// Runs `body` in a write of a new database, which is one connection from its first statement to its last.
   private func inANewDatabase(_ body: @Sendable (SQLiteWriteTx) throws -> Void) async throws {
@@ -380,6 +382,24 @@ import Testing
       #expect(found == [1, 10, 11])
       try await write(["INSERT INTO u (u) VALUES ('integrity-check')"], into: db)
       try await db.closeWithEveryFileThere()
+    }
+  }
+
+  /// 3a2b8b0a09: the special query `'*id'` gives fts5vocab the table by a pointer, which SQL sees as NULL, where it gave the
+  /// number of the cursor before. By a number stored in a view an fts5vocab table was bound to the cursor of another table
+  /// (fts5vocab2.test 10.2, 10.3 and 10.4, which store it in a table of fts4, and no build here compiles fts4: nothing but an fts5
+  /// table answers MATCH, and the number that its `'*id'` gave was of the cursor of fts5vocab's own statement, so no test of
+  /// this package can meet the fault). This holds the change: the query gives NULL, and fts5vocab reads the table through a view.
+  @Test func theSpecialQueryForAnIdGivesNoNumberOfACursorAndAVocabTableReadsItsTableThroughAView()
+    async throws
+  {
+    try await inANewDatabase { tx in
+      try tx.execute("CREATE VIRTUAL TABLE u USING fts5(a)")
+      try tx.execute("INSERT INTO u VALUES ('alpha beta')")
+      #expect(try tx.values("SELECT typeof(u) FROM u WHERE u MATCH '*id'") == ["null"])
+      try tx.execute("CREATE VIEW d(d) AS SELECT u FROM u")
+      try tx.execute("CREATE VIRTUAL TABLE tv USING fts5vocab(d, row)")
+      #expect(try tx.values("SELECT term FROM tv") == ["alpha", "beta"])
     }
   }
 }

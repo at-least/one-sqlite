@@ -249157,7 +249157,11 @@ struct Fts5Table {
 
 static int sqlite3Fts5LoadTokenizer(Fts5Config *pConfig);
 
-static Fts5Table *sqlite3Fts5TableFromCsrid(Fts5Global*, i64);
+/*
+** Pointer type used with sqlite3_result_pointer() and sqlite3_value_pointer()
+** to pass an (Fts5Table*) to the fts5vocab module.
+*/
+#define FTS5_TABLE_PTR "fts5table"
 
 static int sqlite3Fts5FlushToDisk(Fts5Table*);
 
@@ -267318,7 +267322,6 @@ struct Fts5TransactionState {
 struct Fts5Global {
   fts5_api api;                   /* User visible part of object (see fts5.h) */
   sqlite3 *db;                    /* Associated database connection */
-  i64 iNextId;                    /* Used to allocate unique cursor ids */
   Fts5Auxiliary *pAux;            /* First in list of all aux. functions */
   Fts5TokenizerModule *pTok;      /* First in list of all tokenizer modules */
   Fts5TokenizerModule *pDfltTok;  /* Default tokenizer module */
@@ -267433,7 +267436,9 @@ struct Fts5Sorter {
 **
 ** iSpecial:
 **   If this is a 'special' query (refer to function fts5SpecialMatch()),
-**   then this variable contains the result of the query.
+**   then this variable contains the result of the query. Except, if the
+**   query is '*id', then this is set to -1 and the result is a pointer to
+**   the Fts5Table object, passed using sqlite3_result_pointer().
 **
 ** iFirstRowid, iLastRowid:
 **   These variables are only used for FTS5_PLAN_MATCH cursors. Assuming the
@@ -267451,7 +267456,6 @@ struct Fts5Cursor {
   sqlite3_vtab_cursor base;       /* Base class used by SQLite core */
   Fts5Cursor *pNext;              /* Next cursor in Fts5Cursor.pCsr list */
   int *aColumnSize;               /* Values for xColumnSize() */
-  i64 iCsrId;                     /* Cursor id */
 
   /* Zero from this point onwards on cursor reset */
   int ePlan;                      /* FTS5_PLAN_XXX value */
@@ -268051,7 +268055,6 @@ static int fts5OpenMethod(sqlite3_vtab *pVTab, sqlite3_vtab_cursor **ppCsr){
       pCsr->aColumnSize = (int*)&pCsr[1];
       pCsr->pNext = pGlobal->pCsr;
       pGlobal->pCsr = pCsr;
-      pCsr->iCsrId = ++pGlobal->iNextId;
     }else{
       rc = SQLITE_NOMEM;
     }
@@ -268424,7 +268427,7 @@ static int fts5SpecialMatch(
     pCsr->iSpecial = sqlite3Fts5IndexReads(pTab->p.pIndex);
   }
   else if( n==2 && 0==sqlite3_strnicmp("id", z, n) ){
-    pCsr->iSpecial = pCsr->iCsrId;
+    pCsr->iSpecial = -1;
   }
   else{
     /* An unrecognized directive. Return an error message. */
@@ -270203,14 +270206,6 @@ static void fts5ApiInvoke(
   pCsr->pAux = 0;
 }
 
-static Fts5Cursor *fts5CursorFromCsrid(Fts5Global *pGlobal, i64 iCsrId){
-  Fts5Cursor *pCsr;
-  for(pCsr=pGlobal->pCsr; pCsr; pCsr=pCsr->pNext){
-    if( pCsr->iCsrId==iCsrId ) break;
-  }
-  return pCsr;
-}
-
 /*
 ** Parameter zFmt is a printf() style formatting string. This function
 ** formats it using the trailing arguments and returns the result as
@@ -270267,22 +270262,6 @@ static void fts5ApiCallback(
   }
 }
 
-
-/*
-** Given cursor id iId, return a pointer to the corresponding Fts5Table
-** object. Or NULL If the cursor id does not exist.
-*/
-static Fts5Table *sqlite3Fts5TableFromCsrid(
-  Fts5Global *pGlobal,            /* FTS5 global context for db handle */
-  i64 iCsrId                      /* Id of cursor to find */
-){
-  Fts5Cursor *pCsr;
-  pCsr = fts5CursorFromCsrid(pGlobal, iCsrId);
-  if( pCsr ){
-    return (Fts5Table*)pCsr->base.pVtab;
-  }
-  return 0;
-}
 
 /*
 ** Return a "position-list blob" corresponding to the current position of
@@ -270375,7 +270354,13 @@ static int fts5ColumnMethod(
 
   if( pCsr->ePlan==FTS5_PLAN_SPECIAL ){
     if( iCol==pConfig->nCol ){
-      sqlite3_result_int64(pCtx, pCsr->iSpecial);
+      if( pCsr->iSpecial==-1 ){
+        /* Used by fts5vocab to find the Fts5Table object. A pointer is used
+        ** so that the value cannot be forged by some other type of table.  */
+        sqlite3_result_pointer(pCtx, (void*)&pTab->p, FTS5_TABLE_PTR, 0);
+      }else{
+        sqlite3_result_int64(pCtx, pCsr->iSpecial);
+      }
     }
   }else
 
@@ -275493,7 +275478,6 @@ struct Fts5VocabTable {
   char *zFts5Tbl;                 /* Name of fts5 table */
   char *zFts5Db;                  /* Db containing fts5 table */
   sqlite3 *db;                    /* Database handle */
-  Fts5Global *pGlobal;            /* FTS5 global object for this database */
   int eType;                      /* FTS5_VOCAB_COL, ROW or INSTANCE */
   unsigned bBusy;                 /* True if busy */
   int bUtf8;                      /* True if the database encoding is UTF-8 */
@@ -275639,7 +275623,7 @@ static int fts5VocabDestroyMethod(sqlite3_vtab *pVtab){
 */
 static int fts5VocabInitVtab(
   sqlite3 *db,                    /* The SQLite database connection */
-  void *pAux,                     /* Pointer to Fts5Global object */
+  void *pAux,                     /* Pointer to Fts5Global object (unused) */
   int argc,                       /* Number of elements in argv array */
   const char * const *argv,       /* xCreate/xConnect argument array */
   sqlite3_vtab **ppVTab,          /* Write the resulting vtab structure here */
@@ -275655,6 +275639,7 @@ static int fts5VocabInitVtab(
   int rc = SQLITE_OK;             /* Return code */
   int bDb;
 
+  UNUSED_PARAM(pAux);
   bDb = (argc==6 && strlen(argv[1])==4 && memcmp("temp", argv[1], 4)==0);
 
   if( argc!=5 && bDb==0 ){
@@ -275678,7 +275663,6 @@ static int fts5VocabInitVtab(
     nByte = sizeof(Fts5VocabTable) + nDb + nTab;
     pRet = sqlite3Fts5MallocZero(&rc, nByte);
     if( pRet ){
-      pRet->pGlobal = (Fts5Global*)pAux;
       pRet->eType = eType;
       pRet->db = db;
       pRet->bUtf8 = fts5VocabIsUtf8(db);
@@ -275839,8 +275823,12 @@ static int fts5VocabOpenMethod(
 
   pTab->bBusy = 1;
   if( pStmt && sqlite3_step(pStmt)==SQLITE_ROW ){
-    i64 iId = sqlite3_column_int64(pStmt, 0);
-    pFts5 = sqlite3Fts5TableFromCsrid(pTab->pGlobal, iId);
+    /* If zFts5Tbl is not really an fts5 table, then the value returned by the
+    ** query is not an FTS5_TABLE_PTR pointer and pFts5 is set to NULL. If it 
+    ** is, then pStmt holds a reference to the fts5 table.  */
+    pFts5 = (Fts5Table*)sqlite3_value_pointer(
+        sqlite3_column_value(pStmt, 0), FTS5_TABLE_PTR
+    );
   }
   pTab->bBusy = 0;
 
