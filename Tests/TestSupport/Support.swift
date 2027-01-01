@@ -62,6 +62,36 @@ public func rowCountOfT(in db: SQLiteDatabase) async throws -> Int64 {
   try await db.read { tx in try tx.oneValue("SELECT count(*) FROM \"t\"") }
 }
 
+/// What a reader has of it after a loss or damage too, by the call that README's steps read by.
+public func rescuedRowCountOfT(in db: SQLiteDatabase) async throws -> Int64 {
+  try await db.readToRescueRows { tx in try tx.oneValue("SELECT count(*) FROM \"t\"") }
+}
+
+/// Whether a call was refused as its database lost a file or met damage, and with which step.
+public enum RefusalOfACall: Equatable {
+  case byALoss(SQLiteStep)
+  /// Also of the error of the statement that met it, whose step is `statement`.
+  case byDamage(SQLiteStep, code: Int32)
+  case none
+}
+
+/// What `call` throws beside the two is thrown on.
+public func refusal(of call: () async throws -> Void) async throws -> RefusalOfACall {
+  do {
+    try await call()
+    return .none
+  } catch SQLiteError.filesAreLost(_, let step, _) {
+    return .byALoss(step)
+  } catch SQLiteError.failed(let failure) where failure.isOfDamagedFiles {
+    return .byDamage(failure.step, code: failure.extendedCode)
+  }
+}
+
+/// A write into the table of `freshDatabase(_:)` as a program makes it.
+public func insertIntoT(_ x: Int, in db: SQLiteDatabase) async throws {
+  try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (\(x))") }
+}
+
 /// The numbers in the table of `freshDatabase(_:)`, read by an open of its own as `.mustExist`, which is closed again.
 public func rows(ofDatabaseAt path: String) async throws -> [Int64] {
   let db = try SQLiteDatabase(path: path, file: .mustExist)
@@ -552,6 +582,23 @@ public final class Holds: Sendable {
     return task
   }
 
+  /// The connection of `db` that writes, held in a body that writes nothing, by the call that rescues rows: so it ends without an error
+  /// whatever became of the files meanwhile. Returns once it is.
+  public func theWriter(of db: SQLiteDatabase, file: String = #fileID, line: Int = #line)
+    async throws -> HeldCalls
+  {
+    let latch = latch()
+    let held = HeldCalls(
+      latches: [latch],
+      calls: [
+        call(holdingAt: latch) {
+          try await db.readToRescueRowsByTheWriter { _ in try latch.hold(file: file, line: line) }
+        }
+      ])
+    try await Self.untilHeld(held, file: file, line: line)
+    return held
+  }
+
   /// A write of `db` that has done `first` and is held in its body. Returns once it is.
   public func write(
     of db: SQLiteDatabase,
@@ -571,7 +618,7 @@ public final class Holds: Sendable {
   }
 
   /// `count` reads of `db`, each of which has done `first` and is held in its body, and so on a reader of its own. Returns
-  /// once all are.
+  /// once all are. By the call that rescues rows, so that they hold their readers whatever becomes of the files, and end without an error.
   public func reads(
     _ count: Int, of db: SQLiteDatabase,
     eachAfter first: @escaping @Sendable (SQLiteReadTx) throws -> Void = { _ in },
@@ -580,7 +627,7 @@ public final class Holds: Sendable {
     let latches = (0..<count).map { _ in latch() }
     let reads = latches.map { latch in
       call(holdingAt: latch) {
-        try await db.read { tx in
+        try await db.readToRescueRows { tx in
           try first(tx)
           try latch.hold(file: file, line: line)
         }
@@ -667,7 +714,8 @@ public func withHolds<T>(_ body: (Holds) async throws -> T) async throws -> T {
   }
 }
 
-/// What `body` gives on each reader of `db`, with a number of its own from 1 on: each is held until all have a read.
+/// What `body` gives on each reader of `db`, with a number of its own from 1 on: each is held until all have a read. By the call that rescues
+/// rows, so that each says what it has after a loss or damage too.
 public func onEveryReader<T: Sendable>(
   of db: SQLiteDatabase, file: String = #fileID, line: Int = #line,
   _ body: @escaping @Sendable (SQLiteReadTx, _ reader: Int) throws -> T
@@ -676,7 +724,7 @@ public func onEveryReader<T: Sendable>(
     let latches = (0..<db.readerCount).map { _ in holds.latch() }
     let reads = latches.enumerated().map { n, latch in
       holds.call(holdingAt: latch) {
-        try await db.read { tx in
+        try await db.readToRescueRows { tx in
           try latch.hold(file: file, line: line)
           return try body(tx, n + 1)
         }

@@ -72,7 +72,7 @@ import Testing
           == "cannot open `\(made.path)`: this process may read the database and can write nothing to it. No row was changed, in the database's own file or in its log. Do not delete the -wal for this, as it can have rows that are in no other file: this process may read `\(made.path)\(end)` and not write it (Permission denied): it belongs to the user \(ownUser()) and has the permissions 0444, and this process runs as the user \(ownUser()): give this process the right to write it"
       )
       #expect(trouble(of: refused) == .notOpened)
-      #expect(!failure.filesChangedDuringTheOpen)
+      #expect(failure.filesChangedDuringTheOpen == nil)
       #expect(made.bytes("") == before.file)
       #expect(made.bytes("-wal") == before.log)
       try #require(unsafe chmod(made.path + end, 0o644) == 0)

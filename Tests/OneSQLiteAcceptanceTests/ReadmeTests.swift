@@ -70,6 +70,7 @@ import Testing
       let ids: [Int64] = [1, 2]
       let sealed = Data()
       let path = "app.db"
+      let page = URL(filePath: "page.html")
       func stopWork() async {}
       func tellAPerson(_ message: String) async {}
       func deleteOldNotes(in db: SQLiteDatabase) async throws {}

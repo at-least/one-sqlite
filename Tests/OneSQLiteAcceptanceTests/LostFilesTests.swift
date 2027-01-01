@@ -55,20 +55,19 @@ import Testing
       #expect(whole == [[], []])
       #expect(try await db.read { tx in try tx.lostFiles() } == [])
       let lost = try fate.befall(path)
-      let told = try await db.write { tx in
+      let told = try await db.readToRescueRowsByTheWriter { tx in
         let before = try tx.lostFiles()
         try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)")
         return try [before, tx.lostFiles()]
       }
       #expect(told == [lost, lost])
-      #expect(try await db.read { tx in try tx.lostFiles() } == lost)
+      #expect(try await db.readToRescueRows { tx in try tx.lostFiles() } == lost)
       await db.closeGivingUpLostFiles()
     }
   }
 
-  /// A server that looks before it confirms a write, while slow reads have every reader.
-  @Test func aWriteThatThrowsForALostFileWritesNothingAndWaitsForNoReader() async throws {
-    struct FilesAreLost: Error { let files: [SQLiteLostFile] }
+  /// While slow reads have every reader, which `db.lostFiles()` would wait for.
+  @Test func theLookOfAWriteWaitsForNoReaderAndNothingIsWrittenWhereItFindsALoss() async throws {
     try await withScratch { folder in
       try await withHolds { holds in
         let (db, path) = try await database(folder)
@@ -79,17 +78,19 @@ import Testing
           defer { ended.signal() }
           try await db.write { tx in
             try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)")
-            let lost = try tx.lostFiles()
-            if !lost.isEmpty { throw FilesAreLost(files: lost) }
           }
         }
         try await waitOffPool(
           for: ended,
-          awaiting: "the end of a write that asks tx.lostFiles() while four reads are held")
-        let refused = await #expect(throws: FilesAreLost.self) { try await write.value }
-        #expect(refused?.files == [SQLiteLostFile(.log, path: path + "-wal", loss: .missing)])
+          awaiting: "the end of a write while four reads are held")
+        let met = lossMet(afterLooksThatNamed: [
+          SQLiteLostFile(.log, path: path + "-wal", loss: .missing)
+        ])
+        await #expect(throws: SQLiteError.filesAreLost(met, step: .commit, log: path + "-wal")) {
+          try await write.value
+        }
         try await reads.end()
-        #expect(try await rowCountOfT(in: db) == 1)
+        #expect(try await rescuedRowCountOfT(in: db) == 1)
         await db.closeGivingUpLostFiles()
       }
     }
@@ -146,7 +147,7 @@ import Testing
     try await withScratch { folder in
       try await withHolds { holds in
         let (db, path) = try await database(folder)
-        let write = try await holds.write(of: db)
+        let write = try await holds.theWriter(of: db)
         try FileManager.default.removeItem(atPath: path)
         #expect(try await db.lostFiles() == [SQLiteLostFile(.database, path: path, loss: .missing)])
         try await write.end()
@@ -333,16 +334,17 @@ import Testing
           SQLiteLostFile(.sharedMemory, path: path + "-shm", loss: .missing),
         ]
         #expect(try await db.lostFiles() == lost)
-        try await db.write { tx in
-          #expect(try tx.lostFiles() == lost)
-          try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)")
-        }
+        let foundInABody = try await db.readToRescueRowsByTheWriter { tx in try tx.lostFiles() }
+        #expect(foundInABody == lost)
+        #expect(try await refusal { try await insertIntoT(2, in: db) } == .byALoss(.beginWrite))
         let met = lossMet(afterLooksThatNamed: lost)
         #expect(await db.close() == .stillOpen(lossMet: met))
-        await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
+        await #expect(
+          throws: SQLiteError.filesAreLost(met, step: .emptyWriteAheadLog, log: path + "-wal")
+        ) {
           try await db.emptyWriteAheadLog()
         }
-        #expect(try await rowCountOfT(in: db) == 2, "reads and writes go on")
+        #expect(try await rescuedRowCountOfT(in: db) == 1)
         try await db.writeCopy(to: folder.appending(path: "copy.db").path)
 
         try #require(unsafe chmod(home.path, 0o700) == 0)
@@ -355,7 +357,7 @@ import Testing
         #expect(FileManager.default.contents(atPath: path + "-wal") == Data())
         try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)") }
         #expect(await db.close() == .closed)
-        #expect(try await rows(ofDatabaseAt: path) == [1, 2, 3])
+        #expect(try await rows(ofDatabaseAt: path) == [1, 3])
       }
     }
   #endif

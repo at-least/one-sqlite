@@ -32,9 +32,9 @@ import Testing
 
   /// Every error that OneSQLiteTesting makes of a call: a program goes by the values, and a person by the words.
   @Test(arguments: [
-    SQLiteFailingCall.statement("SELECT 1"), .beginRead, .beginWrite, .commit, .foreignKeyCheck,
-    .vacuum, .vacuumCheckpoint, .emptyWriteAheadLog, .lostFiles, .writeCopy(to: "/copy.db"),
-    .close,
+    SQLiteFailingCall.statement("SELECT 1"), .beginRead, .beginWrite, .commit, .endRead,
+    .foreignKeyCheck, .vacuum, .vacuumCheckpoint, .emptyWriteAheadLog, .lostFiles,
+    .writeCopy(to: "/copy.db"), .close,
   ])
   func theValuesAndTheWordsOfAnErrorAgreeForEachCodeAtEachStep(_ call: SQLiteFailingCall) {
     var (made, damaged) = (0, 0)
@@ -62,8 +62,9 @@ import Testing
       }
     }
     #expect(made > 0)
-    // 11 with its three kinds, 26, and 522. A close is held up by none of them but damage, and so not by 267
-    #expect(damaged == (call == .lostFiles ? 1 : call == .close ? 5 : 6))
+    // 11 with its three kinds, 26, and 522. A close is held up by none of them but damage, and a read at its end
+    // refused by nothing else, and so neither by 267
+    #expect(damaged == (call == .lostFiles ? 1 : [.close, .endRead].contains(call) ? 5 : 6))
   }
 
   /// Every error that OneSQLiteTesting makes of an open that SQLite refused.

@@ -30,10 +30,39 @@ import Testing
         try emptied == errorOfACall(.emptyWriteAheadLog, extendedCode: 11, onDatabaseAt: path))
       let closing = try errorOfACall(.close, extendedCode: 11, onDatabaseAt: path)
       #expect(await db.close() == .stillOpenAsAFileIsDamaged(closing))
-      #expect(throws: SQLiteTestingError.self) {
-        try errorOfACall(.close, extendedCode: 267, onDatabaseAt: path)
+      for call in [SQLiteFailingCall.close, .endRead] {
+        #expect(throws: SQLiteTestingError.self) {
+          try errorOfACall(call, extendedCode: 267, onDatabaseAt: path)
+        }
       }
       await db.closeGivingUpLostFiles()
+    }
+  }
+
+  /// Of a call that was not begun, and of one whose body ran, as another call had met the damage.
+  @Test(arguments: [Int32(11), 522])
+  func aCallThatIsRefusedByDamageWhichIsKnownThrowsTheErrorMadeForIt(_ code: Int32) async throws {
+    for (call, begin, end) in [
+      (OrdinaryCall.read, SQLiteFailingCall.beginRead, SQLiteFailingCall.endRead),
+      (.write, .beginWrite, .commit),
+    ] {
+      try await withScratch { folder in
+        let path = try realPath(folder) + "/test.db"
+        let db = try await freshDatabase(folder)
+        try await letSQLiteFindDamage(extendedCode: code, in: db)
+        let (ending, beginning) = (
+          await #expect(throws: SQLiteError.self) {
+            try await call(db) { tx in _ = try? tx.rows("SELECT \"x\" FROM \"t\"") }
+          },
+          await #expect(throws: SQLiteError.self) { try await call(db) { _ in } }
+        )
+        for (thrown, step) in [(ending, end), (beginning, begin)] {
+          let made = try errorOfACall(step, extendedCode: code, onDatabaseAt: path)
+          #expect(thrown == made)
+          #expect(thrown?.description == made.description)
+        }
+        await db.closeGivingUpLostFiles()
+      }
     }
   }
 
@@ -149,6 +178,21 @@ import Testing
     }
   }
 
+  @Test func anOpenThatLosesItsSharedMemoryThrowsTheErrorMadeForIt() async throws {
+    try await withScratch { folder in
+      try await freshDatabase(folder).closeWithEveryFileThere()
+      let path = try realPath(folder) + "/test.db"
+      let thrown = await #expect(throws: SQLiteError.self) {
+        try await losing(.sharedMemory, duringTheOpenOf: path) {
+          _ = try SQLiteDatabase(path: path, file: .mustExist)
+        }
+      }
+      let made = try errorOfAnOpen(whoseFilesChanged: .sharedMemoryIsGone, ofDatabaseAt: path)
+      #expect(thrown == made)
+      #expect(thrown?.description == made.description)
+    }
+  }
+
   @Test func anOpenWhoseFileIsGoneBesideALockHasTheCodeOfTheLock() throws {
     let made = try errorOfAnOpen(
       whoseFilesChanged: .fileIsGone, besides: 5, ofDatabaseAt: "/none/app.db")
@@ -156,7 +200,10 @@ import Testing
       Issue.record("errorOfAnOpen gave \(made), want SQLiteError.cannotOpen with the two paths")
       return
     }
-    #expect(failure.filesChangedDuringTheOpen)
+    #expect(
+      failure.filesChangedDuringTheOpen
+        == SQLiteFilesOfARefusedOpen(
+          lost: [SQLiteLostFile(.database, path: "/none/app.db", loss: .missing)]))
     #expect(failure.lostLog == nil)
     #expect(failure.code == 5)
     #expect(made.openAgain == .notBeforeTheSteps)
@@ -186,6 +233,10 @@ import Testing
     #expect(throws: SQLiteTestingError.self) {
       try errorOfAnOpen(
         whoseFilesChanged: .logIsLost(.copied), besides: 26, ofDatabaseAt: "/app.db")
+    }
+    #expect(throws: SQLiteTestingError.self) {
+      try errorOfAnOpen(
+        whoseFilesChanged: .sharedMemoryIsGone, besides: 5, ofDatabaseAt: "/app.db")
     }
   }
 
@@ -235,8 +286,10 @@ import Testing
         await #expect(throws: refusal) { try await db.write { tx in try tx.lostFiles() } }
         await #expect(throws: refusal) { try await db.emptyWriteAheadLog() }
         #expect(await db.close() == .stillOpenAsTheLookFailed(refusal))
-        let count = try await rowCountOfT(in: db)
-        #expect(count == 0, "a read goes on")
+        await #expect(throws: refusal, "a read gives no answer") { try await rowCountOfT(in: db) }
+        await #expect(throws: refusal) { try await insertIntoT(1, in: db) }
+        let count = try await rescuedRowCountOfT(in: db)
+        #expect(count == 0)
         await #expect(throws: SQLiteTestingError.self) {
           try await refusingTheLookForLostFiles(on: db) {}
         }

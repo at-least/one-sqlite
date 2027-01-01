@@ -1,6 +1,7 @@
 import Foundation
 import OneSQLite
 import OneSQLiteTesting
+import Synchronization
 import TestSupport
 import Testing
 
@@ -620,7 +621,8 @@ import Testing
   }
 
   /// A page of the schema is overwritten once SQLite has read the schema, and a write of another connection has the
-  /// writer read its pages again: the statement runs, and the read of the schema after it fails.
+  /// writer read its pages again: the statement runs, and the read of the schema after it fails. The body alone has the statement's error:
+  /// the write itself is refused by the damage.
   @Test func aRefusalWhoseKeysCouldNotBeReadSaysSoAndIsTheConstraintsAllTheSame() async throws {
     try await withScratch { folder in
       let db = try await club(folder)
@@ -643,9 +645,17 @@ import Testing
       try file.write(contentsOf: Data(count: pageSize))
       try file.close()
 
-      let error = await #expect(throws: SQLiteError.self) {
-        try await db.write { tx in try tx.execute("UPDATE \"members\" SET \"club\" = 9") }
+      let ofTheStatement = Mutex<(any Error)?>(nil)
+      let ofTheWrite = try await refusal {
+        try await db.write { tx in
+          do { try tx.execute("UPDATE \"members\" SET \"club\" = 9") } catch {
+            ofTheStatement.withLock { $0 = error }
+            throw error
+          }
+        }
       }
+      #expect(ofTheWrite == .byDamage(.commit, code: 11))
+      let error = ofTheStatement.withLock { $0 as? SQLiteError }
       #expect(
         error?.description
           == "SQLite refused by a constraint (787): FOREIGN KEY constraint failed, for `UPDATE \"members\" SET \"club\" = 9`; a row would refer to a row that is not there, by a foreign key that is not known, as SQLite could not read the schema again: database disk image is malformed (11): insert the row referred to first, or delete the rows that refer before the row they refer to; to drop or rebuild a table that others refer to, call db.writeWithoutForeignKeys, which deletes none of their rows"

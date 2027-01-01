@@ -198,10 +198,13 @@ final class Lane: Sendable {
   /// The wait ends then too, for the calls behind it: nothing but `begin` is under way, so no write that has begun is ended by it.
   struct Frame: Sendable {
     let begin: @Sendable (Connection) throws -> Void
-    /// Run where the body returned. No limit of a read stops it: a statement that ends the transaction and is stopped halfway
+    /// Run where the body returned and no loss or damage was found by then, and nil for a call that checks nothing: what a transaction has to
+    /// hold before its commit, where that reads the file. The files are looked at once more after it, as it can take long.
+    var check: (@Sendable (Connection) throws -> Void)?
+    /// Run where the body, and the check, returned. No limit of a read stops it: a statement that ends the transaction and is stopped halfway
     /// would leave it open.
     let commit: @Sendable (Connection) throws -> Void
-    /// Run where `begin`, the body or `commit` threw, and where the caller went before its body could start.
+    /// Run where `begin`, the body, `check` or `commit` threw, and where the caller went before its body could start.
     let undo: @Sendable (Connection) -> Void
     /// Run last, whatever happened, and before a caller that is still there goes on.
     let end: @Sendable (Connection) -> Void
@@ -211,9 +214,10 @@ final class Lane: Sendable {
       begin: { _ in }, commit: { _ in }, undo: { _ in }, end: { _ in })
   }
 
+  /// `refusal`: nil for every call that goes on after a loss or damage.
   func perform<T: Sendable>(
     turn: SQLiteWriteTurn = .ordinary, within limit: ReadLimit? = nil, in frame: Frame = .none,
-    _ work: @Sendable (Connection) throws -> T
+    unless refusal: RefusalByItsFiles? = nil, _ work: @Sendable (Connection) throws -> T
   ) async throws -> T {
     // here, in the caller's task: a connection's thread stands outside it. Nil in every program
     let listener = LockWaitListener.ofThisTask
@@ -236,9 +240,11 @@ final class Lane: Sendable {
       return try await withTaskCancellationHandler {
         try await withCheckedThrowingContinuation { continuation in
           guard job.arm(continuation) else { return }
+          // a closed database says that it is closed, whatever else is known of it
+          if let refused = refusal?.beforeTheBody(), takesCalls { return job.refuse(refused) }
           let isTaken = enqueue(turn) { connection in
             connection.beginACall(toldTo: listener)
-            return job.run(on: connection, in: frame)
+            return job.run(on: connection, in: frame, unless: refusal)
           }
           if !isTaken { job.refuse(SQLiteError.closed) }
         }
@@ -247,6 +253,8 @@ final class Lane: Sendable {
       }
     }
   }
+
+  private var takesCalls: Bool { queue.withLock(\.takesCalls) }
 
   private func enqueue(_ turn: SQLiteWriteTurn, _ job: @escaping Run) -> Bool {
     let taken = queue.withLock { state in
@@ -359,9 +367,9 @@ final class Job<T: Sendable>: Sendable {
     return refusal == nil
   }
 
-  /// What tells the caller of `error`, where it waits for the job as it was made or is queued: then the job is refused, nothing more is
-  /// begun for it, and whoever runs what this gives tells the caller. Nil where the caller was told already, or the body runs.
-  func refusal(_ error: any Error) -> Lane.TellingTheCaller? {
+  /// Refuses the job where its caller waits for it as it was made or is queued: nothing more is begun for it. Gives what tells the caller of
+  /// `error`, for whoever called this to run. Nil where the caller was told already, or the body runs.
+  func refuseWithoutTelling(_ error: any Error) -> Lane.TellingTheCaller? {
     state.withLock { state in
       switch state {
       case .made:
@@ -375,10 +383,10 @@ final class Job<T: Sendable>: Sendable {
     }
   }
 
-  /// `refusal(_:)`, told at once: by a caller that is cancelled or past its limit, from its own task, and by a lane that takes no call. None
-  /// of them is a call a thread runs, so the lane's count is not theirs to take it off; a job that a thread has taken and whose `begin`
-  /// waits for a lock stays on the count until the thread has undone and ended its frame, with the connection until then.
-  func refuse(_ error: any Error) { refusal(error)?() }
+  /// `refuseWithoutTelling(_:)`, and the caller told at once: by a caller that is cancelled or past its limit, from its own task, and by a lane
+  /// that takes no call. None of them is a call a thread runs, so the lane's count is not theirs to take it off; a job that a thread has taken
+  /// and whose `begin` waits for a lock stays on the count until the thread has undone and ended its frame, with the connection until then.
+  func refuse(_ error: any Error) { refuseWithoutTelling(error)?() }
 
   /// Stops the statement that the body runs, and does nothing where none runs. Once the body has ended the connection is the
   /// package's own again, then another call's, and closed at last: none of these is stopped, as the lock is held while the
@@ -391,16 +399,27 @@ final class Job<T: Sendable>: Sendable {
 
   /// The job stays `queued` while the frame begins, and is taken only then: until its body runs it can be refused. Gives what tells the
   /// caller, for the lane to run once the call is off its count (`Lane.TellingTheCaller`). Nil where the caller was told already, by a refusal.
-  func run(on connection: Connection, in frame: Lane.Frame) -> Lane.TellingTheCaller? {
+  func run(
+    on connection: Connection, in frame: Lane.Frame, unless refusal: RefusalByItsFiles?
+  ) -> Lane.TellingTheCaller? {
     guard isQueued else { return nil }
+    if let refused = refusal?.beforeTheBody() { return self.refuseWithoutTelling(refused) }
+    var endedTheWait: SQLiteError?
     do {
       // here alone: once the body runs, its caller waits for its end, and so does each wait for a lock
       try connection.waitingForLocks(
-        onlyWhile: { self.isQueued }, { try frame.begin(connection) })
+        onlyWhile: {
+          endedTheWait = refusal?.beforeTheBody()
+          return self.isQueued && endedTheWait == nil
+        },
+        { try frame.begin(connection) })
+      // met while it began, by a call on another connection
+      if let refused = refusal?.beforeTheBody() { throw refused }
     } catch {
       frame.undo(connection)
       frame.end(connection)
-      return refusal(error)
+      return self.refuseWithoutTelling(
+        refusal?.inPlaceOfTheErrorOfTheBegin(error, whoseWaitWasEndedBy: endedTheWait) ?? error)
     }
     var work: Work?
     let continuation: CheckedContinuation<T, any Error>? = state.withLock { state in
@@ -426,7 +445,17 @@ final class Job<T: Sendable>: Sendable {
     // before the frame goes on with the connection, which no interrupt is to meet
     state.withLock { $0 = .finished }
     let result = Result<T, any Error> {
+      if let error = refusal?.after(.statement, on: connection, whichThrew: returned.error) {
+        throw error
+      }
       let value = try returned.get()
+      if let check = frame.check {
+        let checked = Result<Void, any Error> { try check(connection) }
+        if let error = refusal?.after(.foreignKeyCheck, on: connection, whichThrew: checked.error) {
+          throw error
+        }
+        try checked.get()
+      }
       try frame.commit(connection)
       return value
     }
@@ -441,5 +470,11 @@ final class Job<T: Sendable>: Sendable {
       if case .queued = state { return true }
       return false
     }
+  }
+}
+
+extension Result {
+  fileprivate var error: Failure? {
+    if case .failure(let error) = self { error } else { nil }
   }
 }

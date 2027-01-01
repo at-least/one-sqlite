@@ -1,10 +1,13 @@
-/// What one look for lost files learned of each of the three files of a database: `db.lossMet` has it in `SQLiteLossMet.looks`. A file that is in
-/// neither list was at its path, and the database's own had bytes.
+/// What one look for lost files learned of each of the three files of a database: `db.lossMet` has it in `SQLiteLossMet.looks`, and
+/// `SQLiteError.filesAreLost` of a call. A file that is in neither list was at its path, and the database's own had bytes.
+///
+/// The one look of a refused open (`SQLiteError.filesAreLost` with the step `.open`) is made without the database that has the files: of its own
+/// file it does not say whether it has bytes, so none is told as emptied.
 public struct SQLiteLookForLostFiles: Hashable, Sendable {
   /// Each file that was lost, and how, in the order of `SQLiteLostFile.Kind`.
   public let lost: [SQLiteLostFile]
-  /// Each file of which the system did not say whether it is lost, in the same order: what is at its path, or, of the database's own file, how long
-  /// it is. It can have been there as it was, and it can have been gone, or another program's.
+  /// Each file of which it is not known whether it is lost, in the same order: the system did not say what is at its path, or, of the database's own
+  /// file, how long it is; or, in the look of a refused open, the database had not opened it yet, or knew no number of it that stays the same. It can have been there as it was, and it can have been gone, or another program's.
   public let notAnswered: [SQLiteLostFile.Kind]
 
   /// For a test of the program that acts on one: `db.lossMet` gives those that are true. The files are put into the order of
@@ -28,15 +31,7 @@ public struct SQLiteLookForLostFiles: Hashable, Sendable {
   /// For words that tell several looks.
   var whatWasFound: String {
     if foundEveryFile { return "no file was lost any more" }
-    let unanswered = notAnswered.map { kind in
-      let file =
-        switch kind {
-        case .database: "the database's own file"
-        case .log: "the log (`-wal`)"
-        case .sharedMemory: "the `-shm` file"
-        }
-      return "the system did not say whether \(file) is lost"
-    }
+    let unanswered = notAnswered.map { "the system did not say whether \($0.named) is lost" }
     return (lost.map(\.whatWasFound) + unanswered).joined(separator: "; ")
   }
 }

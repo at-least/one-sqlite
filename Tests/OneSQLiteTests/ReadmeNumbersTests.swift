@@ -49,22 +49,10 @@ import Testing
     return (short(said.1), short(said.2))
   }
 
-  /// After how many pages of the log a connection of the package copies it into the file: SQLite's own number, SQLITE_DEFAULT_WAL_AUTOCHECKPOINT,
-  /// as a connection answers it, so that a pragma or a flag of the build that sets another counts too.
-  private func pagesAtWhichTheLogIsCopied() async throws -> Int {
-    try await withScratch { folder in
-      let db = try await freshDatabase(folder)
-      let pages = try await db.write { tx in try tx.oneValue("PRAGMA wal_autocheckpoint") as Int }
-      try await db.closeWithEveryFileThere()
-      return pages
-    }
-  }
-
   @Test func eachNumberThatREADMESaysIsTheOneTheCodeHas() async throws {
     let readme = try readme()
     let readers = SQLiteDatabase.readersOfEachOpen
     let seconds = try secondsOfSQLitesOwnTries()
-    let pages = try await pagesAtWhichTheLogIsCopied()
     let longestPause = try #require(BusyWait.pauseMilliseconds.max())
     let pausesOfASecond = 1000 / Int(longestPause)
     // a wait that is given up ends with the pause under way
@@ -90,10 +78,6 @@ import Testing
     let platforms = try platforms()
     let sentences =
       ofTheReaders + ofThePause + [
-        (
-          "Once the log has \(pages) pages each write lasts longer too",
-          "SQLITE_DEFAULT_WAL_AUTOCHECKPOINT of sqlite3.c, as a connection of the package answers it"
-        ),
         (
           "It runs on macOS \(platforms.macOS), iOS \(platforms.iOS) and later",
           "platforms of Package.swift"

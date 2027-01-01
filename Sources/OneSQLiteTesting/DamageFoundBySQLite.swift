@@ -16,6 +16,10 @@ public import OneSQLite
 /// - 522: the log ends before a page, as one does that something cut. SQLite says so of the log alone, so this first has it write every page of the
 ///   database into the log, by a `VACUUM`: a table without an `INTEGER PRIMARY KEY` can have other rowids after it.
 ///
+/// **From the call on that met it every `read` and every `write` throws**, that call itself also where its body caught the error, and nothing
+/// that a write did is kept. `db.readToRescueRows` and `db.readToRescueRowsByTheWriter` run their body still, and a statement in it that reads a
+/// page meets the damage again. Until a call has met it they go through as ever, as one does whose statements read no page.
+///
 /// **The damage stays until the database is closed**, and there is no call that ends it, as `db.damageMet` stays: no program has a database that
 /// met damage and is sound again. `db.closeGivingUpLostFiles()` closes it, as `db.close()` leaves one open that has met damage.
 ///

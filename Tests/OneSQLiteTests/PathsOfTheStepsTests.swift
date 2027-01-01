@@ -81,14 +81,14 @@ import Testing
       return (try words(ofTheOpenOf: path), target)
     case .fileReplacedDuringTheOpen:
       let new = try await killedDatabase("new.db", holding: 2, in: folder)
-      let failure = try await failure(ofTheOpenOf: path, lacking: nil, in: folder) {
+      let failure = try await failure(ofTheOpenOf: path, lacking: .database, in: folder) {
         _ = try FileManager.default.replaceItemAt(
           URL(filePath: target), withItemAt: URL(filePath: new))
       }
       return (failure.message, target)
     case .linkPointedElsewhereDuringTheOpen:
       _ = try await killedDatabase("new.db", holding: 2, in: folder)
-      let failure = try await failure(ofTheOpenOf: path, lacking: nil, in: folder) {
+      let failure = try await failure(ofTheOpenOf: path, lacking: .database, in: folder) {
         try FileManager.default.removeItem(atPath: path)
         try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: "new.db")
       }
@@ -125,7 +125,7 @@ import Testing
 
   /// Of an open whose connections do not all have the same files, as `act` comes between them.
   private func failure(
-    ofTheOpenOf path: String, lacking lost: Connection.LostBeside?, in folder: URL,
+    ofTheOpenOf path: String, lacking lost: Connection.Unlike, in folder: URL,
     once act: () throws -> Void
   ) async throws -> SQLiteFailure {
     _ = try await killedDatabase("app.db", holding: 1, in: folder)
@@ -135,7 +135,7 @@ import Testing
     try reader.openLog()
     try act()
     let refusal = SQLiteDatabase.refusal(
-      path, for: .asItWasReplaced(orWhatIsBeside: lost), closing: writer, and: [reader])
+      path, for: .asItWasReplaced(lost), closing: writer, and: [reader])
     guard case .cannotOpen(path, _, let failure) = refusal else { throw refusal }
     return failure
   }

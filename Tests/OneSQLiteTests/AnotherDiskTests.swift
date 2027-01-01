@@ -83,7 +83,14 @@ import Testing
             "while this open was under way another file was put at the path. "),
           "it says: \(failure.message)")
         #expect(failure.lostLog == nil)
-        #expect(failure.filesChangedDuringTheOpen)
+        let own = try realPath(URL(filePath: path))
+        #expect(
+          failure.filesChangedDuringTheOpen
+            == SQLiteFilesOfARefusedOpen(lost: [
+              SQLiteLostFile(.database, path: own, loss: .replaced),
+              SQLiteLostFile(.log, path: own + "-wal", loss: .replaced),
+              SQLiteLostFile(.sharedMemory, path: own + "-shm", loss: .missing),
+            ]))
       }
       #expect(try await rows(ofDatabaseAt: path) == [2])
       #expect(

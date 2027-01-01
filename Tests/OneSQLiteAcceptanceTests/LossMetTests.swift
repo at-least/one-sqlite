@@ -123,7 +123,9 @@ func lossMet(afterLooksThatNamed lost: [SQLiteLostFile]...) -> SQLiteLossMet {
         let (db, path) = try await database(folder)
         let met = try await loseAndPutBack(away, path, of: db, seenBy: look)
         let there = atThePath(path)
-        await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
+        await #expect(
+          throws: SQLiteError.filesAreLost(met, step: .emptyWriteAheadLog, log: path + "-wal")
+        ) {
           try await db.emptyWriteAheadLog()
         }
         #expect(atThePath(path) == there)
@@ -150,38 +152,38 @@ func lossMet(afterLooksThatNamed lost: [SQLiteLostFile]...) -> SQLiteLossMet {
     }
 
     @Test(arguments: Away.allCases, Look.allCases)
-    func noWriteBeginsTheLogAnewOverWhatItHasOnceAFileWasAway(_ away: Away, _ look: Look)
+    func nothingIsWrittenOverOrBehindWhatTheLogHasOnceAFileWasAway(_ away: Away, _ look: Look)
       async throws
     {
       try await withScratch { folder in
         let (db, path) = try await database(folder)
         // from here on the whole log is in the file, by which a write begins it anew
         try await anotherProgram(runs: "PRAGMA wal_checkpoint(PASSIVE)", at: path)
-        let met = try await loseAndPutBack(away, path, of: db, seenBy: look)
-        let before = try #require(atThePath(path)[1])
-        try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (4)") }
-        let after = try #require(atThePath(path)[1])
-        #expect(after.count > before.count)
-        #expect(after.prefix(before.count) == before)
-        #expect(db.lossMet == met, "by the look before the log begins anew")
+        _ = try await loseAndPutBack(away, path, of: db, seenBy: look)
+        let (there, met) = (atThePath(path), db.lossMet)
+        #expect(try await refusal { try await insertIntoT(4, in: db) } == .byALoss(.beginWrite))
+        #expect(atThePath(path) == there)
+        #expect(db.lossMet == met, "a call that is refused by what is known looks for nothing")
         await db.closeGivingUpLostFiles()
       }
     }
   #endif
 
-  /// The steps by which a person saves the rows need them.
-  @Test func readsWritesACopyAndAVacuumGoOnOnceALossWasMet() async throws {
+  /// The steps by which a person saves the rows need the copy and the two that read.
+  @Test func aCopyAndTheCallsThatReadToRescueRowsGoOnOnceALossWasMetAndReadsAndWritesDoNot()
+    async throws
+  {
     try await withScratch { folder in
       let (db, path) = try await database(folder)
       #expect(db.lossMet == nil)
       try await Self.whileTheLogIsAway(from: path) { _ = try await db.lostFiles() }
-      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)") }
-      #expect(try await rowCountOfT(in: db) == 3)
+      #expect(try await refusal { try await insertIntoT(3, in: db) } == .byALoss(.beginWrite))
+      #expect(try await refusal { _ = try await rowCountOfT(in: db) } == .byALoss(.beginRead))
+      #expect(try await rescuedRowCountOfT(in: db) == 2)
       let copy = folder.appending(path: "copy.db").path
       try await db.writeCopy(to: copy)
-      #expect(try await rows(ofDatabaseAt: copy) == [1, 2, 3])
-      try await db.vacuum()
-      let asked = try await db.read { _ in db.lossMet }
+      #expect(try await rows(ofDatabaseAt: copy) == [1, 2])
+      let asked = try await db.readToRescueRowsByTheWriter { _ in db.lossMet }
       #expect(asked != nil, "it can be asked in a body")
       await db.closeGivingUpLostFiles()
     }
@@ -235,7 +237,9 @@ func lossMet(afterLooksThatNamed lost: [SQLiteLostFile]...) -> SQLiteLossMet {
         await #expect(throws: refusal) { try await db.forgetLossMetOnAPersonsWord(shown) }
         #expect(db.lossMet == met)
         // the loss counts before the failure
-        await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
+        await #expect(
+          throws: SQLiteError.filesAreLost(met, step: .emptyWriteAheadLog, log: path + "-wal")
+        ) {
           try await db.emptyWriteAheadLog()
         }
         #expect(await db.close() == .stillOpen(lossMet: met))
@@ -333,7 +337,9 @@ func lossMet(afterLooksThatNamed lost: [SQLiteLostFile]...) -> SQLiteLossMet {
         let met = holds.task { await db.close() }
         try await untilCloseBegan(refusing: { _ = try await db.lostFiles() })
         closing.release()
-        try await call.value
+        #expect(
+          try await refusal { try await call.value }
+            == .byALoss(body == .aRead ? .endRead : .commit))
         #expect(
           try await met.value
             == .stillOpen(lossMet: lossMet(afterLooksThatNamed: Self.lostLog(of: path), [])))

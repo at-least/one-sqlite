@@ -5,6 +5,9 @@ public enum SQLiteStep: Hashable, Sendable {
   case statement
   case beginWrite
   case beginRead
+  /// The end of a `read`, whose answer the caller is not given. Only the package's own refusals have it, as a file of the database was lost or a
+  /// call has met damage.
+  case endRead
   case commit
   case foreignKeyCheck
   case vacuum
@@ -31,11 +34,28 @@ public enum SQLiteStep: Hashable, Sendable {
   /// SQLITE_MISUSE (21) otherwise.
   case openCheck
 
+  /// The words of a refusal by a lost file or by damage begin with it. The last cases refuse nothing by either.
+  var whatWasNotDone: String {
+    switch self {
+    case .beginWrite: "the write was not begun"
+    case .beginRead: "the read was not begun"
+    case .endRead: "the answer of the read is not given"
+    case .commit: "nothing of the write was kept"
+    case .vacuum: "the file was not rebuilt"
+    case .emptyWriteAheadLog: "the write-ahead log was not emptied"
+    case .open: "the database was not opened"
+    case .statement, .foreignKeyCheck, .vacuumCheckpoint, .writeCopy, .close, .lostFiles,
+      .damageMet, .openCheck:
+      "no more was done \(place(""))"
+    }
+  }
+
   fileprivate func place(_ sql: String) -> String {
     switch self {
     case .statement: "for \(quoted(sql))"
     case .beginWrite: "while starting the write"
     case .beginRead: "while starting the read"
+    case .endRead: "at the end of the read"
     case .commit: "at the commit"
     case .foreignKeyCheck: "in the check of every foreign key before the commit"
     case .vacuum: "in vacuum()"
@@ -63,9 +83,10 @@ public struct SQLiteFailure: Hashable, Sendable {
   /// stands here also for the one lock SQLite does not wait for: that of another connection's copy of the log, met by
   /// `emptyWriteAheadLog()`. Nil in any other failure.
   public let busyTimeout: Duration?
-  /// Of an open that is refused (`SQLiteError.cannotOpen`): that the log beside the file was deleted meanwhile, or another put in
-  /// its place, and what became of the writes in it, which may be in no other place. The words of the failure tell it too, so
-  /// only a program with words of its own for a refused open looks here, and says this one's `description` with them.
+  /// Of an open that is refused (`SQLiteError.cannotOpen`) and lost its log meanwhile: what became of the writes in that log, which may
+  /// be in no other place. That the log was lost, and how, is in `filesChangedDuringTheOpen`, which also has it in `notKnown` where the system did not
+  /// say whether it is lost: the open copies its writes then too. The words of the failure tell it all, so only a program with words of its
+  /// own for a refused open looks here, and says this one's `description` with them.
   ///
   /// A failure with `isNotADatabase` or `isCorrupt` has none, so a program with words of its own for one of these needs none for a
   /// lost log beside it. A reader of the open that reads without the log misses the pages that were in it, so what it says at its
@@ -76,23 +97,24 @@ public struct SQLiteFailure: Hashable, Sendable {
   ///
   /// Nil in any other failure, and also where the database's file itself was moved, deleted or replaced during the open, so
   /// it does not say that no log was lost: that file's log may be gone with it, or was moved with it, which the open cannot
-  /// tell. Nothing was copied then. The words of the failure say what became of the file, and `filesChangedDuringTheOpen` is true.
+  /// tell. Nothing was copied then. The words of the failure say what became of the file, as `filesChangedDuringTheOpen` does.
   /// Where the file was away only for the moment in which the log was to be copied, this stands here and says by
   /// `SQLiteLostLog.Writes.notCopied` that nothing was copied.
   public private(set) var lostLog: SQLiteLostLog?
-  /// Of an open that is refused (`SQLiteError.cannotOpen`): that it saw the database's files change under it. The file, its log
-  /// (`-wal`) or its `-shm` file was moved or deleted meanwhile, or another was put in its place, if only for a time, or a link in
-  /// the path was pointed elsewhere. It is true wherever `lostLog` is not nil, and also where the file itself was taken, of which
-  /// `lostLog` says nothing, and beside every other reason for the refusal. The words of the failure begin with the change, with what is
+  /// Of an open that is refused (`SQLiteError.cannotOpen`) and saw the database's files change under it: which of them, and how. The file,
+  /// its log (`-wal`) or its `-shm` file was moved or deleted meanwhile, or another was put in its place, if only for a time, or a link in
+  /// the path was pointed elsewhere. It is there beside every other reason for the refusal too. The words of the failure begin with the change, with what is
   /// not to be done now and with the link to the steps, whatever else refused the open: that comes last, for once the steps are taken,
   /// and the `code` is of that. `SQLiteError.addressOfTheSteps` gives the address of these steps.
   ///
-  /// **A program that meets true opens nothing at that path again by itself**, neither at once nor when it is started the next
+  /// **A program that finds it opens nothing at that path again by itself**, neither at once nor when it is started the next
   /// time, and puts no file there: the next open can succeed, by another file or without the last writes, and what is written
   /// then can cost rows that could still be saved. `SQLiteError.openAgain` is `.notBeforeTheSteps` for it. It tells a person, who takes the steps of README's "A file that was replaced
-  /// during the open". Those begin with what a program that runs on may have open.
+  /// during the open". Those begin with what a program that runs on may have open. The one exception is a program whose rows can be read again
+  /// from elsewhere, as those of a cache: `SQLiteFilesOfARefusedOpen.writesCanBeLost` says whether it makes them anew, at a new path, or
+  /// opens this one again.
   ///
-  /// False does not say that nothing changed, but that the open did not see it:
+  /// Nil does not say that nothing changed, but that the open did not see it:
   /// - An open looks at certain moments, and at its end for the database's file and its log alone. So it does not see what went
   ///   and came back between two looks, and where another reason refused it first it did not look at a link or at the `-shm` file.
   /// - One that is refused before SQLite has the file open for its writer, as for a wrong path, compares no file with another. So
@@ -103,10 +125,10 @@ public struct SQLiteFailure: Hashable, Sendable {
   /// - What was lost before the open began it cannot see. By the `extendedCode` 522 an open can tell of such a loss:
   ///   `SQLiteError.cannotOpen` says of which.
   ///
-  /// It is false in every failure that is not of an open. Four errors of an open have no failure, and so say nothing of this,
+  /// It is nil in every failure that is not of an open. Four errors of an open have no failure, and so say nothing of this,
   /// also where the file went during the open. `SQLiteError.noFile`, `emptyFile` and `logWithoutDatabase` each ask a program to
   /// stop and to tell a person by themselves. `fileExists`, of an open as `.mustBeNew`, has met a file and opened none.
-  public private(set) var filesChangedDuringTheOpen: Bool
+  public private(set) var filesChangedDuringTheOpen: SQLiteFilesOfARefusedOpen?
   /// Of `SQLiteError.cannotWriteCopy`: that SQLite wrote the copy to its end, and that it stays at the path, though `db.writeCopy(to:)` threw. The
   /// system could not sync the copy's folder, so a power cut may take the file away. A program that may be the last to have the rows keeps the
   /// file, and writes another copy to another disk. It says no more of the rows in it than a return of the call does: `db.writeCopy(to:)`
@@ -164,7 +186,7 @@ public struct SQLiteFailure: Hashable, Sendable {
 
   /// The path of the log of the database, for the words of `SQLiteError.failed` and of `cannotWriteCopy`, which hold no path of
   /// it. Nil where SQLite makes the name of no file of the path that was to be opened.
-  private let log: String?
+  let log: String?
 
   /// The steps that `message` leads to where it is the package's own words, and nil where it is SQLite's or the system's.
   private var stepsOfTheMessage: ReadmeSteps?
@@ -181,7 +203,8 @@ public struct SQLiteFailure: Hashable, Sendable {
   init(
     code: Int32, extendedCode: Int32, message: String, sql: String, step: SQLiteStep,
     busyTimeout: Duration, log: String?, lostLog: SQLiteLostLog? = nil,
-    filesChangedDuringTheOpen: Bool = false, stepsOfTheMessage: ReadmeSteps? = nil,
+    filesChangedDuringTheOpen: SQLiteFilesOfARefusedOpen? = nil,
+    stepsOfTheMessage: ReadmeSteps? = nil,
     openAgain: SQLiteOpenAgain? = nil
   ) {
     self.code = code
@@ -194,7 +217,7 @@ public struct SQLiteFailure: Hashable, Sendable {
     self.stepsOfTheMessage = stepsOfTheMessage
     self.openAgain = openAgain
     self.lostLog = lostLog
-    self.filesChangedDuringTheOpen = filesChangedDuringTheOpen || lostLog != nil
+    self.filesChangedDuringTheOpen = filesChangedDuringTheOpen
   }
 
   /// How long the lock was held at least, to stand after what held it.
@@ -215,7 +238,9 @@ public struct SQLiteFailure: Hashable, Sendable {
   /// As the failure of an open that saw its files change, beside what this one says. `words`, of the change, come first, with what is
   /// not to be done now and the steps, and this failure's own come last: they can be long, and a log can cut the words, and what they
   /// say to do is not for now. Of a file that is no database they would lead to other steps, for the file that was there before.
-  func ofAnOpenWhoseFilesChanged(saying words: Words, lostLog: SQLiteLostLog?) -> SQLiteFailure {
+  func ofAnOpenWhoseFilesChanged(
+    saying words: Words, files: SQLiteFilesOfARefusedOpen, lostLog: SQLiteLostLog?
+  ) -> SQLiteFailure {
     let own: Words = isNotADatabase ? "the file that it had opened holds no database" : ownWords
     let words: Words =
       "\(words). What else refused the open, to be seen to once the steps are taken: \(own)"
@@ -223,12 +248,8 @@ public struct SQLiteFailure: Hashable, Sendable {
     told.message = words.text
     told.stepsOfTheMessage = words.steps
     told.lostLog = lostLog
-    told.filesChangedDuringTheOpen = true
+    told.filesChangedDuringTheOpen = files
     return told
-  }
-
-  func adding(_ lostLog: SQLiteLostLog) -> SQLiteFailure {
-    ofAnOpenWhoseFilesChanged(saying: lostLog.words, lostLog: lostLog)
   }
 
   func refusingAnOpen(openAgain: SQLiteOpenAgain?) -> SQLiteFailure {
@@ -285,7 +306,8 @@ public struct SQLiteFailure: Hashable, Sendable {
   /// first: README's "Watch the files of an open database". `db.lostFiles()` can be empty then, as something can have written over
   /// the file in its place.
   ///
-  /// The database remembers that a call met one, and then neither copies nor cuts its log: see `emptyWriteAheadLog()`.
+  /// The database remembers that a call met one, and then refuses each `read` and each `write`, and neither copies nor cuts its log: see `write`
+  /// and `emptyWriteAheadLog()`.
   ///
   /// True also of a full-text index that does not fit its table, by the `extendedCode` 267, where the file may be whole: see `isCorrupt`. The
   /// database does not remember that one.
@@ -338,7 +360,8 @@ public enum SQLiteInsertTarget: Hashable, Sendable {
   case rowidNamesTaken
 }
 
-/// A body's own errors pass through `read` and `write` as they are.
+/// An error of a body's own passes through `read`, `write` and `writeWithoutForeignKeys` as it is, but not where a file of the database was lost or
+/// a call has met damage, or where the system does not answer the look for that: `write` says what is thrown in its place then.
 ///
 /// It is a `LocalizedError` for a program's log, and not for a screen: without that `localizedDescription` gives a number, by which
 /// nobody who reads the log can tell what happened. `errorDescription` says for whom the words are.
@@ -501,7 +524,7 @@ public enum SQLiteError: Error, Hashable, Sendable, CustomStringConvertible, Loc
   /// no thread (the code SQLITE_CANTOPEN): the words have the system's reason, and nothing stays open. Or another program put
   /// another file at the path while the open was under way, moved or deleted the one that was there, or pointed a link in the
   /// path elsewhere, or deleted the log or the `-shm` file or put another in its place: the failure's `filesChangedDuringTheOpen`
-  /// is true then, by which a program tells this refusal from every other, the words say which it was, and what is done then README
+  /// names them then, by which a program tells this refusal from every other, the words say which it was, and what is done then README
   /// says under "A file that was replaced during the open". For these two, the close of the refused open copies no log into a file
   /// and deletes none. Where the log was lost and the file is at the path, the open has copied the writes of the one from before
   /// into the file, as they may be in no other place any more, and the words say so, as the failure's `lostLog` does, also where
@@ -520,8 +543,10 @@ public enum SQLiteError: Error, Hashable, Sendable, CustomStringConvertible, Loc
   /// With the extended code 522 the log is not the one, or not all of the one, that the `-shm` file tells of, which a running program
   /// keeps: something deleted, moved, cut or replaced the log or the files of that program, which may have the rows still. It is so
   /// whichever pages the log had, and also where all of them were copied into the file: what that program writes later goes into a log that
-  /// is at no path. Not told is a log that was lost while it had no page, as after `emptyWriteAheadLog()`: every row was in the file
-  /// at that time, the open succeeds, and from the next write on the programs have two logs. SQLite makes a missing log as it looks,
+  /// is at no path. Not told is a log of another process that was lost while it had no page, as after `emptyWriteAheadLog()`: every row was in the
+  /// file at that time, the open succeeds, and from the next write on the programs have two logs. Where the running program is this process itself,
+  /// with the file open by a `SQLiteDatabase`, the open is refused by `SQLiteError.filesAreLost` with the step `.open` in place of this code,
+  /// whichever pages the log had, and leaves no file. SQLite makes a missing log as it looks,
   /// and page 1 in a file that it made, before the open finds that out. The refused open leaves the two, as another program can have
   /// opened them by then: a log of no bytes, and as `.mustBeNew` or `.madeIfMissing` a file without a table. What is done then
   /// README says under "Watch the files of an open database", which the error's words link to.
@@ -547,8 +572,9 @@ public enum SQLiteError: Error, Hashable, Sendable, CustomStringConvertible, Loc
   /// through a file or through a folder that this process may not search.
   case cannotOpen(path: String, log: String?, SQLiteFailure)
 
-  /// `db.writeCopy(to:)` wrote no copy that a program may count on, and the database goes on as before. What was at the path
-  /// before is as it was: the call refuses a path where anything is.
+  /// `db.writeCopy(to:)` wrote no copy that a program may count on. What was at the path before is as it was: the call
+  /// refuses a path where anything is. The database goes on as before, but where the copy met a damaged file of it: `db.damageMet` has that
+  /// then, and each read, each write and `db.vacuum()` is refused from then on.
   ///
   /// Where `copyIsThereAlthoughTheCallThrew` of the failure is true **SQLite wrote the copy at `path` to its end, and it stays**: the system
   /// could not sync its folder, so a power cut may take the file away. The program may be the last to have the rows, so the package does not
@@ -557,11 +583,27 @@ public enum SQLiteError: Error, Hashable, Sendable, CustomStringConvertible, Loc
   /// delete, or say that another file was put there meanwhile, which is left as it is.
   case cannotWriteCopy(path: String, SQLiteFailure)
 
-  /// `db.emptyWriteAheadLog()` did not cut the log, and copied nothing but where a file was lost once SQLite had begun to copy, as files of the open
-  /// database are lost, or were and are at their paths again, which is what `db.lossMet` says. The database's own file can be another program's by
-  /// now, or have been changed by one that did not know of this program. This program may be the last to have the rows, so it does not end: README's
-  /// "Watch the files of an open database" says what it does. `log` is what the steps there call `L`.
-  case filesAreLost(SQLiteLossMet, log: String)
+  /// What the call was to do was not done, as files of the open database are lost, or were and are at their paths again, which is what `db.lossMet`
+  /// says; with the step `.open` they are those of another `SQLiteDatabase` than the one that was to be opened. `step` says which part of the call
+  /// it was, and the words begin with what was not done:
+  ///
+  /// - `.beginWrite` and `.beginRead`: the body did not run.
+  /// - `.commit`: the body of the write ran, and nothing that it wrote was kept.
+  /// - `.endRead`: the body of the read ran, and its value is not given.
+  /// - `.vacuum`: the file was not rebuilt.
+  /// - `.emptyWriteAheadLog`: the log was not cut, and nothing was copied out of it but where a file was lost once SQLite had begun to copy.
+  /// - `.open`: `SQLiteDatabase.init` opened nothing. The loss is of **a database that this process has open already**, and the value has the one
+  ///   look for its files that the open made. `db.lossMet` of that one has the loss once a call of its own looks. Either another file is at the
+  ///   path, and the log or the `-shm` file beside it is of the open database, or can be: SQLite would have cut that `-shm` file, copied the rows of
+  ///   that log into the other file, and deleted the log. Or the file is the open database's own, and its log is gone: SQLite would have written
+  ///   into a second log, and neither of the two would have had every row. No log is made at the path. The rows are read from the database
+  ///   that is open, by README's steps, and not from the path. Where no call reaches that one any more, as it was let go, or its `close()` answered `.takesNoCallsAndKeepsItsFilesOpen`,
+  ///   the process has its files open still, and the same steps say how they are taken out of it. The path is refused until the process ends then.
+  ///
+  /// The database's own file can be another program's by now, or have been changed by one that did not know of this program. This program may be
+  /// the last to have the rows, so it does not end: README's "Watch the files of an open database" says what it does. `log` is what the steps there
+  /// call `L`.
+  case filesAreLost(SQLiteLossMet, step: SQLiteStep, log: String)
 
   /// - Complexity: O(n) in the columns, the foreign keys or the violations the error holds.
   public var description: String { words.text }
@@ -726,7 +768,7 @@ public enum SQLiteError: Error, Hashable, Sendable, CustomStringConvertible, Loc
         "SQLite cannot open \(quoted(path)) (\(failure.extendedCode)): \(failure.ownWords)"
       } else if failure.step == .openCheck {
         "cannot open \(quoted(path)): \(failure.ownWords)"
-      } else if failure.filesChangedDuringTheOpen {
+      } else if failure.filesChangedDuringTheOpen != nil {
         // the message begins with what is safe for the rows, which the code's own way out, as to end a program, can lose, and ends in
         // what else refused the open
         "SQLite cannot open \(quoted(path)) (\(failure.extendedCode)): \(failure.ownWords)\(failure.reasonBesideChangedFiles)"
@@ -743,9 +785,12 @@ public enum SQLiteError: Error, Hashable, Sendable, CustomStringConvertible, Loc
       "SQLite wrote the copy at \(quoted(path)) to its end, and it stays there, though this call throws, as a power cut may still take it away (\(failure.extendedCode)): \(failure.message); look at the disk of that folder, and write another copy to another disk before you count on this one. What a copy can lack, and does not say, the documentation of db.writeCopy(to:) lists"
     case .cannotWriteCopy(let path, let failure):
       "no copy of the database was written to \(quoted(path)) (\(failure.extendedCode)): \(failure.message)\(failure.adviceOnCopying)"
-    case .filesAreLost(let met, let log):
+    case .filesAreLost(let met, .open, let log):
+      // of another database than the one that was asked for, which this process has open
+      "\(SQLiteStep.open.whatWasNotDone), as a file of a database that this process has open already was lost, and what is beside the path is of that one, or can be, or lacks its log: SQLite would write the rows of one database into another and delete a log, or write into two logs. This program may be the last to have the rows of the one that is open, as long as it runs: while it does, do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase) in their order, which are of the database that is open, also where no call reaches it any more\(pathsOfTheSteps(log: log)). What was lost: \(met.whatWasFound)"
+    case .filesAreLost(let met, let step, let log):
       // what is safe comes before the paths, whose length nothing bounds: a log can cut the words
-      "the write-ahead log was not emptied, as a file of this open database was lost. This program may be the last to have the rows, as long as it runs: while it does, do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase) in their order\(pathsOfTheSteps(log: log)). What was lost: \(met.whatWasFound)"
+      "\(step.whatWasNotDone), as a file of this open database was lost. This program may be the last to have the rows, as long as it runs: while it does, do not end it before a step says so, delete nothing, put nothing at the path, let no program start that opens it, and go by the steps of \(ReadmeSteps.watchTheFilesOfAnOpenDatabase) in their order\(pathsOfTheSteps(log: log)). What was lost: \(met.whatWasFound)"
     }
   }
 }
@@ -817,7 +862,7 @@ extension SQLiteFailure {
 
   /// For `SQLiteError.openAgain`, of an open that was refused.
   var openAgainOnceRefused: SQLiteOpenAgain {
-    if filesChangedDuringTheOpen || stepsOnOpening != nil { return .notBeforeTheSteps }
+    if filesChangedDuringTheOpen != nil || stepsOnOpening != nil { return .notBeforeTheSteps }
     if let openAgain { return openAgain }
     return switch code {
     case SQLITE_BUSY, SQLITE_PROTOCOL, SQLITE_NOMEM: .canGoThroughByItself

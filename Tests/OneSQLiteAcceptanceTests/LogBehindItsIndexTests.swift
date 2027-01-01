@@ -4,7 +4,7 @@ import TestSupport
 import Testing
 
 /// An open beside a program whose log is lost: the `-shm` file, which that program keeps, still tells of pages in a log that is not at the
-/// path any more, and the open makes an empty one there.
+/// path any more, and the open makes an empty one there. Where that program is this one, the open knows it without SQLite, and makes none.
 @Suite(.timeLimit(.minutes(testLimitInMinutes))) struct LogBehindItsIndexTests {
   enum Program: CaseIterable { case thisOne, another }
   enum Fate: CaseIterable { case deleted, anotherIsAtThePath, cut }
@@ -43,7 +43,7 @@ import Testing
     guard case .cannotOpen(let itsPath, _, let failure) = refused else { return false }
     return itsPath == path && failure.code == 10 && failure.extendedCode == 522
       && failure.message == "disk I/O error" && failure.step == .open && failure.lostLog == nil
-      && !failure.filesChangedDuringTheOpen
+      && failure.filesChangedDuringTheOpen == nil
       && refused?.description.contains("#watch-the-files-of-an-open-database") == true
   }
 
@@ -59,15 +59,31 @@ import Testing
         child = try await shellWithAChangeInItsLogAlone(path, isCopied: false)
       }
       try meet(fate, at: path + "-wal")
-      let logBefore = FileManager.default.contents(atPath: path + "-wal") ?? Data()
+      let logBefore = FileManager.default.contents(atPath: path + "-wal")
       let refused = await #expect(throws: SQLiteError.self) {
         let second = try SQLiteDatabase(path: path, file: .mustExist)
         try await second.write { tx in try tx.execute("INSERT INTO \"u\" (\"x\") VALUES (4)") }
       }
-      #expect(isAsForALostLog(refused, path: path), "\(refused.map { "\($0)" } ?? "nothing")")
-      #expect(FileManager.default.contents(atPath: path + "-wal") == logBefore, "none is written")
+      switch (program, fate) {
+      case (.thisOne, .deleted), (.thisOne, .anotherIsAtThePath):
+        let lost = SQLiteLostFile(
+          .log, path: path + "-wal", loss: fate == .deleted ? .missing : .replaced)
+        #expect(
+          refused
+            == .filesAreLost(
+              SQLiteLossMet(looks: [SQLiteLookForLostFiles(lost: [lost], notAnswered: [])]),
+              step: .open, log: path + "-wal"))
+      case (.thisOne, .cut), (.another, _):
+        #expect(isAsForALostLog(refused, path: path), "\(refused.map { "\($0)" } ?? "nothing")")
+      }
+      let logAfter = FileManager.default.contents(atPath: path + "-wal")
+      if program == .thisOne {
+        #expect(logAfter == logBefore, "none is written or made")
+      } else {
+        #expect((logAfter ?? Data()) == (logBefore ?? Data()), "none is written")
+      }
       if program == .thisOne, fate != .cut {
-        #expect(try await rowsOfT(in: db) == [1, 3], "the first program has its rows still")
+        #expect(try await rescuedRowsOfT(in: db) == [1, 3], "the first program has its rows still")
       }
       _ = try child?.kill()
       if program == .thisOne { await db.closeGivingUpLostFiles() }
@@ -109,6 +125,10 @@ import Testing
     }
     try #require(try await child.nextLine() == "it has written")
     return child
+  }
+
+  private func rescuedRowsOfT(in db: SQLiteDatabase) async throws -> [Int64] {
+    try await db.readToRescueRows { tx in try tx.values("SELECT \"x\" FROM \"t\" ORDER BY \"x\"") }
   }
 
   private func rowsOfT(in db: SQLiteDatabase) async throws -> [Int64] {

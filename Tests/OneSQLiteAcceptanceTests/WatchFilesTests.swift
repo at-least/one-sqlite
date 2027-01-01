@@ -126,6 +126,8 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
   }
 }
 
+private struct FilesAreLostOrDamaged: Error {}
+
 /// README's "Watch the files of an open database": its program, and then its person's steps where the copy has everything.
 @Suite struct WatchFilesTests {
   actor Seen {
@@ -159,12 +161,21 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       }
     }
 
-    /// Called until it returns true, each time a second after the last call has returned, and never twice at once. A file is lost
+    /// Called in a body right before it does something that no rollback takes back. It throws where a file of the database is lost, was
+    /// lost before, though it is back by now, or was found damaged: nothing that the body wrote is kept then.
+    func throwIfAFileIsLostOrDamaged(of db: SQLiteDatabase, askedBy tx: SQLiteReadTx) throws {
+      // the look first, as `db.lossMet` has by then what it finds, beside what any other call found
+      _ = try tx.lostFiles()
+      if db.lossMet != nil || db.damageMet != nil { throw FilesAreLostOrDamaged() }
+    }
+
+    /// Called until it returns true, each time a second after the last call has returned, or at once where a call has thrown and
+    /// `db.lossMet` or `db.damageMet` is not nil, and never twice at once. A file is lost
     /// or damaged then, the work has stopped, and a person was told, with a copy written where that costs no row.
     func saveIfAFileIsLost(
       from db: SQLiteDatabase, remembering check: DamageThatACheckFound, into folder: String
     ) async throws -> Bool {
-      // no look where damage or a loss is known, as a look waits for a reader, and the work goes on meanwhile
+      // no look where damage or a loss is known, as a look waits for a reader, which a long read can hold
       if db.damageMet == nil, db.lossMet == nil, await check.line == nil {
         do { _ = try await db.lostFiles() } catch {
           // it throws too where it found one file lost and was not told of another: `db.lossMet` has the loss then
@@ -172,7 +183,8 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
         }
         if db.damageMet == nil, db.lossMet == nil { return false }
       }
-      // the program's own: it takes no more work, also no reads, and this returns when none is under way
+      // the program's own: it takes no more work, also no reads, and this returns when none is under way. The database refuses
+      // each new one by itself, but what is under way has still to end before a copy is written, and a line of a check it does not know
       await stopWork()
       let steps =
         "take the steps of https://github.com/at-least/one-sqlite#watch-the-files-of-an-open-database"
@@ -234,7 +246,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
             for _ in 1...100 {
               let isLast = asked.withLock { $0.begun.count == count - 1 }
               do {
-                let answer = try await db.read { tx in
+                let answer = try await db.readToRescueRows { tx in
                   asked.withLock { _ = $0.begun.insert(task) }
                   unsettled.leave()
                   // a second is for a task whose call still waits, as another read holds a reader
@@ -380,8 +392,8 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       let noCheckFoundDamage = await check.line == nil
       // What a look finds is in `db.lossMet`. Where it throws nothing is known, and `end` looks again and tells the person
       func noFileIsLost() async -> Bool { (try? await db.lostFiles()) != nil && db.lossMet == nil }
-      // The path is opened anew right after it, with nothing in between: where another file was moved there, that open would share no
-      // lock with `db`, and its close would copy the log of `db` into the other file and delete it
+      // The path is opened anew right after it, with nothing in between: where a file is lost there is nothing to ask at the path, and
+      // the close of another file that is there would still write into it
       var isSound = await noFileIsLost() && noCheckFoundDamage && db.damageMet == nil
 
       var toTell: [String] = []
@@ -395,14 +407,15 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           // It writes nothing into the file that `db` has open. An older copy that is not in WAL, as `writeCopy(to:)` makes it, is
           // refused as locked, by `db` itself
           let asked = try SQLiteDatabase(path: path, file: .mustExist, busyTimeout: db.busyTimeout)
-          // Another file can have come to the path between the look and the open. Then `asked` is asked nothing, and is neither closed
-          // nor let go before the process ends, as its close is what deletes the log: this keeps it for good
+          second = asked
+          // A file can have been lost since the look. An open beside the log or the `-shm` file of `db` on another file is refused.
+          // So `asked` has the file and the log of `db`, and its close leaves both as long as `db` is open, or it has no file of `db`,
+          // and its close copies the other file's own log, if any, into that file. Where a file is lost by now it is asked nothing, and
+          // closed below
           guard await noFileIsLost() else {
-            _ = unsafe Unmanaged.passRetained(asked)
             isSound = false
             break questions
           }
-          second = asked
           let (lower, answer) = try await asked.read { tx in
             var lower: [String] = []
             for key in keys {
@@ -615,7 +628,9 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       /// By the connection that writes. A read that failed is a line that begins with `--`.
       @Sendable func givenByTheWriter(_ statement: String) async -> [String] {
         do {
-          return try await db.write { tx in try tx.values(SQL(trusted: statement)) as [String] }
+          return try await db.readToRescueRowsByTheWriter { tx in
+            try tx.values(SQL(trusted: statement)) as [String]
+          }
         } catch { return ["-- the writer failed: \(inOneLine("\(error)"))"] }
       }
       /// Whether a row of the answer stood in one page, whatever its table. Of a longer one a part stands in pages of its own, which
@@ -703,34 +718,32 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
                 ? 4 : part + (isGivenByAReader.contains($0) ? 1 : 0))
           }
         }[...]
-        /// How many statements were asked in the transaction that ends by it.
-        struct NothingIsCommitted: Error { let asked: Int }
         while let next = last.first {
           // not begun then, as its begin can wait for a lock
           if .now >= start + time {
             return try add(notAsked(last.count), of: rows[next], to: "-last.sql")
           }
           do {
-            try await db.write { [last] tx in
+            // gives how many statements were asked in this transaction, of which nothing is kept
+            let asked = try await db.readToRescueRowsByTheWriter { [last] tx in
               try tx.execute("PRAGMA user_version = 0")
               for (asked, place) in last.enumerated() {
-                if .now >= start + time { throw NothingIsCommitted(asked: asked) }
+                if .now >= start + time { return asked }
                 let answer: [String]
                 do {
                   answer = try tx.values(SQL(trusted: rows[place]))
                 } catch SQLiteError.rolledBack where asked > 0 {
                   // by the error of the read before this one SQLite ended the transaction. This statement was not asked: a new
                   // transaction asks it
-                  throw NothingIsCommitted(asked: asked)
+                  return asked
                 } catch {
                   answer = ["-- the writer failed: \(inOneLine("\(error)"))"]
                 }
                 try add(answer, of: rows[place], to: "-last.sql")
               }
-              throw NothingIsCommitted(asked: last.count)
+              return last.count
             }
-          } catch let end as NothingIsCommitted {
-            last = last.dropFirst(end.asked)
+            last = last.dropFirst(asked)
           } catch {
             // its own error, that no folder is left, would hide this one
             try? add(
@@ -848,7 +861,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           from: db, remembering: check, into: saved.path))
       #expect(await program.seen.did == [])
       try fate.befall(path)
-      try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)") }
+      #expect(try await refusal { try await insertIntoT(2, in: db) } == .byALoss(.commit))
 
       #expect(
         try await program.saveIfAFileIsLost(
@@ -867,7 +880,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           atPath: path + end, toPath: moved.appending(path: "test.db" + end).path)
       }
       try FileManager.default.copyItem(atPath: copy, toPath: path)
-      #expect(try await rows(ofDatabaseAt: path) == [1, 2])
+      #expect(try await rows(ofDatabaseAt: path) == [1])
     }
   }
 
@@ -989,7 +1002,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
 
       try await withReadersHeld(db.readerCount - 1, of: db) {
         let row: SQL = "SELECT \"x\" FROM \"t\""
-        #expect(try await db.read { tx in try tx.values(row) as [Int] } == [7])
+        #expect(try await db.readToRescueRows { tx in try tx.values(row) as [Int] } == [7])
         try FileManager.default.removeItem(atPath: path + "-wal")
         let file = try FileHandle(forWritingTo: URL(filePath: path))
         try file.write(contentsOf: Data(contentsOf: backup))
@@ -999,11 +1012,13 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           #expect(try await db.lostFiles().map(\.path) == [path + "-wal"])
           #expect(db.lossMet != nil)
         } else {
-          _ = try await db.read { tx in
+          _ = try await db.readToRescueRows { tx in
             try tx.values("SELECT \"quick_check\" FROM pragma_quick_check") as [String]
           }
         }
-        #expect(try await db.read { tx in try tx.values(row) as [Int] } == (looksFirst ? [7] : []))
+        #expect(
+          try await db.readToRescueRows { tx in try tx.values(row) as [Int] }
+            == (looksFirst ? [7] : []))
       }
       await db.closeGivingUpLostFiles()
     }
@@ -1055,7 +1070,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           // each other reader throws before it holds anything
           while true {
             do {
-              return try await db.read { _ in try latch.hold() }
+              return try await db.readToRescueRows { _ in try latch.hold() }
             } catch let error as SQLiteError {
               guard case .failed = error else { throw error }
             }
@@ -1423,7 +1438,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       let returnedTrue = try await withHolds { holds in
         let latch = holds.latch()
         let writeBefore = holds.task {
-          try await db.write { _ in try latch.hold() }
+          try await db.readToRescueRowsByTheWriter { _ in try latch.hold() }
         }
         try await latch.waitEntered()
         let word = Task(executorPreference: executor) {
@@ -1492,7 +1507,9 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       let executor = HoldsTheAnswerOfAForgetting(of: db)
       let returnedTrue = try await withHolds { holds in
         let latch = holds.latch()
-        let writeBefore = holds.task { try await db.write { _ in try latch.hold() } }
+        let writeBefore = holds.task {
+          try await db.readToRescueRowsByTheWriter { _ in try latch.hold() }
+        }
         try await latch.waitEntered()
         let word = Task(executorPreference: executor) {
           await shown.forgetOnAPersonsWord(1, in: db)
@@ -2018,12 +2035,12 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
 
     /// By README's `stopTheWorkAndEnd`, whose first look finds every file, and whose second one, right after the open for the
     /// questions, finds the log lost. To have a moment between the two, the path that it is given is that of another database, which a
-    /// program holds locked until the log is deleted: so the open waits, as long as a wait of the test may. A log is left beside a
-    /// database that was not closed. The holder's last command reads a FIFO whose writing end this process alone holds, and kills
-    /// the program once it has read to its end: a task closes the FIFO once the log is deleted, and where the program ends before
-    /// that, the system closes it at the process's end, so the holder is killed on every way out, and as one killed it leaves the
-    /// log of the other database as it was, by which the last expectation tells that the program did not close the second database.
-    @Test func aLossAsThePathIsOpenedForTheQuestionsLeavesThemUnaskedAndTheSecondDatabaseOpen()
+    /// program holds locked until the log is deleted: so the open waits, as long as a wait of the test may. The holder's last command
+    /// reads a FIFO whose writing end this process alone holds, and kills the program once it has read to its end: a task closes the
+    /// FIFO once the log is deleted, and where the program ends before that, the system closes it at the process's end, so the holder is
+    /// killed on every way out, and as one killed it leaves the log of the other database as it was. That database is then closed by the
+    /// program, with what its log had: the last expectations tell it by the log that is gone and the table that is in the file.
+    @Test func aLossAsThePathIsOpenedForTheQuestionsLeavesThemUnaskedAndClosesTheSecondDatabase()
       async throws
     {
       try await withScratch { folder in
@@ -2051,8 +2068,9 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
             arguments: [
               held, "PRAGMA locking_mode = EXCLUSIVE", "PRAGMA journal_mode = WAL",
               "CREATE TABLE \"h\" (\"x\" INTEGER) STRICT",
-              ".shell echo it holds the file",
-              ".shell cat < '\(input)'; kill -KILL $PPID",
+              // one shell, which has the input open before it says so: this process can close its end as soon as it has the line, and an
+              // open of the FIFO after that would wait for a writer for good
+              ".shell exec 3<'\(input)'; echo it holds the file; cat <&3; kill -KILL $PPID",
             ])
           // what sqlite3 prints of the two pragmas is held in its buffer to its end: the line comes from echo, a program of its own
           let line = try await holder.nextLine()
@@ -2086,8 +2104,11 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
         #expect(!told.contains("and gave 1001 before"), "a question was asked: \(told)")
         #expect(!told.contains("could not be opened and checked before the close"), "\(told)")
         #expect(
-          Self.contents(at: folder.appending(path: "held.db").path)[1]?.isEmpty == false,
-          "the close of the second database would have deleted its log")
+          Self.contents(at: folder.appending(path: "held.db").path)[1] == nil,
+          "a database that is closed leaves no log")
+        #expect(
+          try await shell("sqlite3 held.db 'SELECT count(*) FROM \"h\"'", in: folder) == "0\n",
+          "the table was in the log alone")
         let saved = folder.appending(path: "saved")
         let given = try FileManager.default.contentsOfDirectory(atPath: saved.path)
           .filter { $0.hasSuffix("-writer.sql") }
@@ -2186,15 +2207,14 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
       }
 
       /// By README's `endByTheOpenFiles`. The numbers of the descriptors are the system's to give, and `takeOutTheDeletedFiles` names the
-      /// files by them, so either can be named first (`namedFirst`). This test once asked for the file first, and one run of the gate
-      /// failed on that alone. That order is none of what was taken out, and is asked of nobody. The database takes no call, and the
+      /// files by them, so either can be named first (`namedFirst`), and the one with the lower number is. The database takes no call, and the
       /// threads of its connections touched SQLite for the last time, so nothing writes while the two are copied, and each is copied
       /// whole: the two belong together whichever is named first. SQLite says the same of a copy made where no transaction is under way,
       /// with the log copied together with the file (https://sqlite.org/howtocorrupt.html, 1.2), and README has the programs stopped
       /// and goes by the pair in which the owner of the data misses none ("Take a deleted file out of a program on Linux"). So the test
-      /// asks for the two whole and together, and for each named with the path that it had. Where the log is to be named first, a
-      /// number is taken before the database is opened, below the file's, and the log's descriptor is given it once the readers are
-      /// gone.
+      /// asks for the two whole and together, and for each named with the path that it had, in the order of the numbers. To have that
+      /// order, a number is taken before the database is opened, below both, and a descriptor of the one that is to be named first is
+      /// given it once the readers are gone.
       @Test(arguments: NamedFirst.allCases)
       func aProgramWhoseDatabaseTakesNoCallsTakesTheDeletedFilesOutBeforeItEnds(
         namedFirst: NamedFirst
@@ -2208,11 +2228,11 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
             [folder = folder as URL, namedFirst = namedFirst as NamedFirst] in
             // it stays where it cannot take them out
             alarm(UInt32(patienceInSeconds))
-            // a number below the file's, which the log's descriptor is given below where the log is to be named first
+            // a number below those of the file and the log, which a descriptor of the one to be named first is given below
             let kept = unsafe open("/dev/null", O_RDONLY | O_CLOEXEC)
             try #require(
               kept >= 0,
-              "open(\"/dev/null\") failed with errno \(errno), wanted a descriptor whose number is given to the log's"
+              "open(\"/dev/null\") failed with errno \(errno), wanted a descriptor whose number is given to the one that is to be named first"
             )
             let ownLog = folder.appending(path: "program.log")
             try Data().write(to: ownLog)
@@ -2220,33 +2240,32 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
             try FileManager.default.removeItem(at: ownLog)
             defer { try? writesIt.close() }
             let why = try await Self.aLossWithTheWriterLeftOpen(in: folder)
-            if namedFirst == .log {
-              close(kept)
-              let (links, deleted) = ("/proc/self/fd", " (deleted)")
-              func lowest(to name: String) throws -> Int32 {
-                try #require(
-                  try FileManager.default.contentsOfDirectory(atPath: links).compactMap {
-                    Int32($0)
-                  }
-                  .sorted().first { number in
-                    (try? FileManager.default.destinationOfSymbolicLink(
-                      atPath: "\(links)/\(number)"))?
-                      .hasSuffix("/\(name)\(deleted)") == true
-                  },
-                  "no descriptor of this process leads to the deleted \(name)")
-              }
-              let (file, log) = (try lowest(to: "test.db"), try lowest(to: "test.db-wal"))
-              // into the lowest free number, which is the one kept from before the open, as nothing below it was closed since
-              let given = dup(log)
+            close(kept)
+            let (links, deleted) = ("/proc/self/fd", " (deleted)")
+            func lowest(to name: String) throws -> Int32 {
               try #require(
-                given >= 0,
-                "dup() of the log's descriptor \(log) failed with errno \(errno), wanted a number below the file's \(file)"
-              )
-              try #require(
-                given < file,
-                "the descriptor of the log was duplicated into \(given), wanted a number below the file's \(file)"
-              )
+                try FileManager.default.contentsOfDirectory(atPath: links).compactMap {
+                  Int32($0)
+                }
+                .sorted().first { number in
+                  (try? FileManager.default.destinationOfSymbolicLink(
+                    atPath: "\(links)/\(number)"))?
+                    .hasSuffix("/\(name)\(deleted)") == true
+                },
+                "no descriptor of this process leads to the deleted \(name)")
             }
+            let (file, log) = (try lowest(to: "test.db"), try lowest(to: "test.db-wal"))
+            let (first, second) = namedFirst == .file ? (file, log) : (log, file)
+            // into the lowest free number, which is the one kept from before the open, as nothing below it was closed since
+            let given = dup(first)
+            try #require(
+              given >= 0,
+              "dup() of descriptor \(first) failed with errno \(errno), wanted a number below \(second), that of the other file"
+            )
+            try #require(
+              given < second,
+              "descriptor \(first) was duplicated into \(given), wanted a number below \(second), that of the other file"
+            )
             await Program(told: folder.appending(path: "told")).endByTheOpenFiles(
               why, into: ["missing", "saved"].map { folder.appending(path: $0).path })
           }
@@ -2260,16 +2279,17 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           let told = try String(contentsOf: folder.appending(path: "told"), encoding: .utf8)
           #expect(told.contains("As this program closed its database it met this: "), "\(told)")
           let itsPath = try realPath(folder) + "/test.db"
-          // the two, each with the path that it had, in whichever order the numbers of their descriptors give
+          // the two, each with the path that it had, in the order of the numbers of their descriptors
           let copied = try #require(
             told.range(of: "Deleted, and copied into \(taken.path): "), "\(told)")
           let notCopied = try #require(
             told[copied.upperBound...].range(of: ". Not deleted, "), "\(told)")
           let named = told[copied.upperBound..<notCopied.lowerBound].components(separatedBy: "; ")
+          let (fileEntry, logEntry) = (
+            "test.db, which was at \(itsPath)", "test.db-wal, which was at \(itsPath)-wal"
+          )
           #expect(
-            Set(named) == [
-              "test.db, which was at \(itsPath)", "test.db-wal, which was at \(itsPath)-wal",
-            ],
+            named == (namedFirst == .file ? [fileEntry, logEntry] : [logEntry, fileEntry]),
             "\(told)")
           #expect(
             told.contains("\"Then see that the last rows are in what you took out\""), "\(told)")
@@ -2423,7 +2443,17 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           for x in [1, 2, 3, 7] { try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (\(x))") }
         }
         try await first.closeWithEveryFileThere()
-        let db = try SQLiteDatabase(path: path, file: .mustExist)
+        // a program that uses SQLite by itself, which looks for no lost file: it writes the row 8 once it is told to go on
+        try #require(unsafe mkfifo(folder.appending(path: "go").path, 0o600) == 0)
+        let program = try Child(
+          "/bin/sh",
+          arguments: [
+            "-c",
+            "cd \"$1\" && exec \"$2\" test.db 'SELECT count(*) FROM \"sqlite_schema\"' '.shell echo opened; cat go' 'INSERT INTO \"t\" (\"x\") VALUES (8)' '.shell cp test.db.lost-wal log'",
+            "sh", folder.path, try productsFolder().appending(path: "sqlite3").path,
+          ], joiningErrors: true)
+        // by the shell's line, as sqlite3 keeps its own back until it ends
+        try #require(try await program.nextLine() == "opened", "it has the database open")
         for end in ["-wal", "-shm"] {
           try FileManager.default.moveItem(atPath: path + end, toPath: path + ".lost" + end)
         }
@@ -2431,10 +2461,15 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           "sqlite3 test.db 'DELETE FROM \"t\" WHERE \"x\" = 7' 'PRAGMA wal_checkpoint(TRUNCATE)' && mkdir last && cp test.db last",
           in: folder)
         #expect(deleted == "0|0|0\n")
-        try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (8)") }
+        let wrote = try await onAThreadOfItsOwn {
+          try Data("on\n".utf8).write(to: folder.appending(path: "go"))
+          return try program.toItsEnd(
+            within: patience, awaiting: "the end of the program that wrote the row 8")
+        }
+        #expect(wrote.status == 0, "\(wrote.printed)")
         let rows = "'SELECT group_concat(\"x\" ORDER BY \"x\") FROM \"t\"'"
         let added = try await shell(
-          "cp test.db.lost-wal log && cp log last/test.db-wal && sqlite3 last/test.db \(rows) 'PRAGMA journal_mode = DELETE' 'INSERT INTO \"t\" (\"x\") VALUES (7)' \(rows)",
+          "cp log last/test.db-wal && sqlite3 last/test.db \(rows) 'PRAGMA journal_mode = DELETE' 'INSERT INTO \"t\" (\"x\") VALUES (7)' \(rows)",
           in: folder)
         #expect(
           added == "1,2,3,8\ndelete\n1,2,3,7,8\n",
@@ -2447,7 +2482,6 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
             in: folder)
           #expect(read == "\(wanted)\nok\n", "the file with the row 7 added, \(new)")
         }
-        await db.closeGivingUpLostFiles()
       }
     }
 
@@ -2481,7 +2515,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
 
         try await withReadersHeld(db.readerCount - 1, of: db) {
           let row: SQL = "SELECT \"x\" FROM \"t\""
-          #expect(try await db.read { tx in try tx.values(row) as [Int] } == [7])
+          #expect(try await db.readToRescueRows { tx in try tx.values(row) as [Int] } == [7])
           let (program, check) = (Program(), DamageThatACheckFound())
           switch befell {
           case .logLost, .allMovedAwaySince:
@@ -2506,7 +2540,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           #expect(
             try await program.saveIfAFileIsLost(
               from: db, remembering: check, into: saved.path))
-          #expect(try await db.read { tx in try tx.values(row) as [Int] } == [7])
+          #expect(try await db.readToRescueRows { tx in try tx.values(row) as [Int] } == [7])
           #expect(try FileManager.default.contentsOfDirectory(atPath: saved.path) == [])
           let did = await program.seen.did
           try #require(did.count == 2)
@@ -2563,7 +2597,8 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           var program = Program()
           program.underWay = {
             await #expect(throws: SQLiteError.self) {
-              try await db.write { tx in _ = try tx.values(far(100)) as [Int] }
+              try await db.readToRescueRowsByTheWriter { tx in _ = try tx.values(far(100)) as [Int]
+              }
             }
           }
           _ = try await db.lostFiles()
@@ -2578,7 +2613,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
           for words in ["malformed", "nothing is at", "No copy was written"] {
             #expect(did[1].contains(words), "it told: \(did[1])")
           }
-          #expect(try await db.read { tx in try tx.values(row) as [Int] } == [7])
+          #expect(try await db.readToRescueRows { tx in try tx.values(row) as [Int] } == [7])
           #expect(try FileManager.default.contentsOfDirectory(atPath: saved.path) == [])
         }
         await db.closeGivingUpLostFiles()
@@ -2620,7 +2655,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
             case .aWriteSawTheLogLostFirst:
               try FileManager.default.moveItem(atPath: path + ".moved", toPath: path)
               try FileManager.default.removeItem(atPath: path + "-wal")
-              _ = try await db.write { tx in try tx.lostFiles() }
+              _ = try await db.readToRescueRowsByTheWriter { tx in try tx.lostFiles() }
               try FileManager.default.moveItem(atPath: path, toPath: path + ".moved")
             case .anotherFileCame: try Data("another".utf8).write(to: URL(filePath: path))
             case .theOtherFileWent: try FileManager.default.removeItem(atPath: path)
@@ -3136,6 +3171,63 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
     }
   #endif
 
+  private enum BeforeAFileIsWritten: String, CaseIterable, CustomTestStringConvertible {
+    case nothing = "nothing"
+    case aFileIsLost = "a file is lost"
+    case aFileWasLostAndIsBack = "a file was lost, as another call saw, and is back"
+    case damage = "another call met damage"
+    var testDescription: String { rawValue }
+  }
+
+  @Test(arguments: BeforeAFileIsWritten.allCases)
+  private func aBodyWritesItsFileOnlyWhereItsWriteCanBeKept(_ met: BeforeAFileIsWritten)
+    async throws
+  {
+    try await withScratch { folder in
+      try await withHolds { holds in
+        let db = try await freshDatabase(folder)
+        try await insertIntoT(1, in: db)
+        if met == .damage { try await letSQLiteFindDamage(extendedCode: 11, in: db) }
+        let path = try realPath(folder) + "/test.db"
+        let page = folder.appending(path: "page.html")
+        let latch = holds.latch()
+        let write = holds.task {
+          try await db.write { tx in
+            if met != .damage { try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)") }
+            try latch.hold()
+            try Program().throwIfAFileIsLostOrDamaged(of: db, askedBy: tx)
+            try Data("2".utf8).write(to: page, options: .atomic)
+          }
+        }
+        try await latch.waitEntered()
+        switch met {
+        case .nothing: break
+        case .aFileIsLost: try FileManager.default.removeItem(atPath: path)
+        case .aFileWasLostAndIsBack:
+          try FileManager.default.moveItem(atPath: path, toPath: path + ".away")
+          try #require(try await db.lostFiles().count == 1)
+          try FileManager.default.moveItem(atPath: path + ".away", toPath: path)
+        case .damage:
+          let reading = try await refusal {
+            try await db.read { tx in _ = try tx.rows("SELECT \"x\" FROM \"t\"") }
+          }
+          try #require(reading == .byDamage(.statement, code: 11))
+        }
+        latch.release()
+        let refused = try await refusal { try await write.value }
+        let wanted: RefusalOfACall =
+          switch met {
+          case .nothing: .none
+          case .aFileIsLost, .aFileWasLostAndIsBack: .byALoss(.commit)
+          case .damage: .byDamage(.commit, code: 11)
+          }
+        #expect(refused == wanted)
+        #expect(FileManager.default.fileExists(atPath: page.path) == (met == .nothing))
+        await db.closeGivingUpLostFiles()
+      }
+    }
+  }
+
   private static func notKnown(_ begun: Int) -> String {
     "-- not all readers are known to be asked: \(begun) of 4 began a read, "
   }
@@ -3147,7 +3239,7 @@ final class HoldsTheAnswerOfAForgetting: TaskExecutor {
     "/// What a check says of the whole file", "/// The way of a program from a SIGTERM",
     "/// The `within` of `end`", "/// The way out where `db.close()` met",
     "/// Copies each file that was deleted",
-    "/// The one way out of a program",
+    "/// The one way out of a program", "/// Called in a body right before",
   ])
   func theProgramOfREADMEIsTheOneTestedHere(_ firstWords: String) throws {
     let readme = try String(contentsOf: packageRoot.appending(path: "README.md"), encoding: .utf8)

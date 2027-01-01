@@ -100,7 +100,7 @@ import Testing
     try await withScratch { folder in
       try await withHolds { holds in
         let (db, path) = try await Self.database(folder)
-        let written = try await holds.write(of: db)
+        let written = try await holds.theWriter(of: db)
         let refused = holds.task { await Self.isEmptied(db) }
         try await until(
           { db.writer.stateNow.callsThatWait == 1 },
@@ -171,7 +171,7 @@ import Testing
       await #expect(
         throws: SQLiteError.filesAreLost(
           lossMet(afterLooksThatNamed: [SQLiteLostFile(.database, path: path, loss: .emptied)]),
-          log: path + "-wal")
+          step: .emptyWriteAheadLog, log: path + "-wal")
       ) { try await emptying.value }
       #expect(Self.atThePath(path) == there)
       await db.closeGivingUpLostFiles()
@@ -180,7 +180,7 @@ import Testing
 
   enum Lost: CaseIterable { case theFileIsEmptied, theLogIsDeleted }
 
-  /// As where a read meets damage then. What the log holds can be nowhere else, as in the emptied file, so the writes that follow keep it.
+  /// As where a read meets damage then. What the log holds can be nowhere else, as in the emptied file, so a write that is committed still keeps it.
   @Test(arguments: Lost.allCases)
   func aFileThatIsLostOnceTheLogIsCopiedKeepsItFromBeingCutAndFromBeginningAnew(_ lost: Lost)
     async throws
@@ -208,12 +208,16 @@ import Testing
         found = SQLiteLostFile(.log, path: path + "-wal", loss: .missing)
       }
       let met = lossMet(afterLooksThatNamed: [found])
-      await #expect(throws: SQLiteError.filesAreLost(met, log: path + "-wal")) {
+      await #expect(
+        throws: SQLiteError.filesAreLost(met, step: .emptyWriteAheadLog, log: path + "-wal")
+      ) {
         try await emptying.value
       }
       #expect(try itsLog() == log)
       unsafe sqlite3_close_v2(other)
-      try await db.write { tx in try tx.execute("INSERT INTO \"n\" (\"body\") VALUES ('later')") }
+      try await db.writePastTheRefusal { tx in
+        try tx.execute("INSERT INTO \"n\" (\"body\") VALUES ('later')")
+      }
       let after = try itsLog()
       #expect(after.count > log.count)
       #expect(after.prefix(log.count) == log)
@@ -223,7 +227,7 @@ import Testing
 
   enum Unseen: CaseIterable { case theirFolderIsShut, theSystemDoesNotAnswer }
 
-  /// Nothing is lost here, and the database cannot know it. Its writes go through all the while. What was told as lost is remembered once the
+  /// Nothing is lost here, and the database cannot know it. Its writes are committed here all the while. What was told as lost is remembered once the
   /// files are found, until a person's word takes it back, and a look that failed is not.
   @Test(arguments: Unseen.allCases)
   func theLogGrowsWhileItsFilesCannotBeSeenAndBeginsAnewOnceNoLossIsRemembered(_ unseen: Unseen)
@@ -255,7 +259,9 @@ import Testing
         return try #require(try file.readToEnd())
       }
       func writes(_ word: String) async throws {
-        try await db.write { tx in try tx.execute("INSERT INTO \"n\" (\"body\") VALUES (\(word))") }
+        try await db.writePastTheRefusal { tx in
+          try tx.execute("INSERT INTO \"n\" (\"body\") VALUES (\(word))")
+        }
       }
       func theLogGrowsTwice() async throws {
         for word in ["first", "second"] {
@@ -348,7 +354,7 @@ import Testing
           #expect(Self.isOfADamagedFile(error, at: .close), "\(error)")
         }
         #expect(Self.atThePath(path) == there)
-        #expect(try await db.read { tx in try tx.oneValue("SELECT 1") as Int64 } == 1)
+        #expect(try await db.readToRescueRows { tx in try tx.oneValue("SELECT 1") as Int64 } == 1)
         await db.closeGivingUpLostFiles()
         #expect(Self.atThePath(path) == there)
         #expect(try openPaths().count { $0.contains(folder.lastPathComponent) } == 0)
@@ -434,7 +440,7 @@ import Testing
       let there = Self.atThePath(path)
       try await Self.readMeetsTheDamage(of: db)
       for _ in 0..<2 {
-        try await db.write { tx in
+        try await db.writePastTheRefusal { tx in
           try tx.execute("CREATE TABLE IF NOT EXISTS \"big\" (\"body\" BLOB) STRICT")
           try tx.execute("INSERT INTO \"big\" (\"body\") VALUES (zeroblob(6000000))")
         }
@@ -444,7 +450,7 @@ import Testing
       let (log, before) = (try #require(after[1]), try #require(there[1]))
       #expect(log.count > 2000 * 4096)
       #expect(log.prefix(before.count) == before)
-      let written: Int64 = try await db.write { tx in
+      let written: Int64 = try await db.readToRescueRowsByTheWriter { tx in
         try tx.oneValue("SELECT count(*) FROM \"big\"")
       }
       #expect(written == 2)
@@ -464,12 +470,16 @@ import Testing
       let before = try #require(Self.atThePath(path)[1])
       try #require(before.count > 0)
       try await Self.readMeetsTheDamage(of: db)
-      try await db.write { tx in try tx.execute("CREATE TABLE \"later\" (\"x\" INTEGER) STRICT") }
+      try await db.writePastTheRefusal { tx in
+        try tx.execute("CREATE TABLE \"later\" (\"x\" INTEGER) STRICT")
+      }
       let after = try #require(Self.atThePath(path)[1])
       #expect(after.count > before.count)
       #expect(after.prefix(before.count) == before)
       #expect(
-        try await db.read { tx in try tx.oneValue("SELECT count(*) FROM \"later\"") as Int64 } == 0)
+        try await db.readToRescueRows { tx in
+          try tx.oneValue("SELECT count(*) FROM \"later\"") as Int64
+        } == 0)
       await db.closeGivingUpLostFiles()
     }
   }
@@ -661,6 +671,29 @@ import Testing
       #expect(its.extendedCode == wanted)
       try await db.closeThatAFileFoundDamagedHoldsUp()
       await db.closeGivingUpLostFiles()
+    }
+  }
+
+  /// The connection that rebuilds has every page in its memory, so it does not meet the damage itself: a reader does, while it waits.
+  @Test func aVacuumDuringWhichDamageIsMetLeavesTheRebuiltDatabaseInTheLogAndThrows() async throws {
+    try await withScratch { folder in
+      try await withHolds { holds in
+        let (db, path) = try await Self.database(folder)
+        let other = try SQLiteDatabase(path: path, file: .mustExist)
+        let held = try await holds.write(of: other)
+        let waiting = holds.keep(try await callWaitingForALock { try await db.vacuum() })
+        try Self.cut(path)
+        try await Self.readMeetsTheDamage(of: db)
+        let before = Self.atThePath(path)
+        try await held.end()
+        let refused = await #expect(throws: SQLiteError.self) { try await waiting.value }
+        #expect(Self.isOfADamagedFile(refused, at: .vacuumCheckpoint), "\(refused as Any)")
+        let after = Self.atThePath(path)
+        #expect(after[0] == before[0], "nothing is copied into the file")
+        #expect(try #require(after[1]).count > #require(before[1]).count)
+        await other.closeGivingUpLostFiles()
+        await db.closeGivingUpLostFiles()
+      }
     }
   }
 

@@ -295,8 +295,8 @@ private let refusedForTheLog = everyKind.flatMap { file in
   }
 
   /// Another process that began a new database there would delete the log, which the first program still writes to and which
-  /// alone holds its rows. The first itself goes on by the log it has open, refusal or not. It reads inside a write, as
-  /// README says under "A log without its database": SQLite cannot open the log for a reader that has read nothing before
+  /// alone holds its rows. The first itself gives them by the log it has open, and takes no write any more. It reads by the connection that
+  /// writes, as README says under "A log without its database": SQLite cannot open the log for a reader that has read nothing before
   /// the file went.
   @Test(.timeLimit(.minutes(testLimitInMinutes)))
   func theLogOfAProgramWhoseFileIsMovedWhileItIsOpenIsKeptFromAnotherProcessThatOpensThePath()
@@ -323,20 +323,20 @@ private let refusedForTheLog = everyKind.flatMap { file in
         ended.printed.contains("no database is at `\(path)`: the file is missing or empty"),
         "OneSQLiteCrashChild printed \(ended.printed), want the words of SQLiteError.logWithoutDatabase"
       )
-      let rowsOfTheFirst: [Int64] = try await first.write { tx in
-        try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)")
-        return try tx.values("SELECT \"x\" FROM \"t\" ORDER BY \"x\"")
+      #expect(try await refusal { try await insertIntoT(2, in: first) } == .byALoss(.commit))
+      let rowsOfTheFirst: [Int64] = try await first.readToRescueRowsByTheWriter { tx in
+        try tx.values("SELECT \"x\" FROM \"t\" ORDER BY \"x\"")
       }
-      #expect(rowsOfTheFirst == [1, 2])
+      #expect(rowsOfTheFirst == [1])
       await first.closeGivingUpLostFiles()
       let putBack = unsafe rename(moved, path)
       try #require(putBack == 0, "errno \(errno)")
-      #expect(try await rows(ofDatabaseAt: path) == [1, 2])
+      #expect(try await rows(ofDatabaseAt: path) == [1])
     }
   }
 
   /// The `-shm` file stays, by which the second process takes the first's log to be there. What it leaves is what README names
-  /// under "Watch the files of an open database". The first goes on with its own files.
+  /// under "Watch the files of an open database". The first has its own files still.
   @Test(.timeLimit(.minutes(testLimitInMinutes)))
   func anOpenAfterTheFileAndItsLogWereMovedNamesTheRunningProgramAndLeavesTwoFilesWithoutARow()
     async throws
@@ -367,11 +367,11 @@ private let refusedForTheLog = everyKind.flatMap { file in
       #expect(try Data(contentsOf: URL(filePath: path + "-wal")) == Data())
       #expect(try Data(contentsOf: URL(filePath: path)).count == 4096)
       #expect(try await tablesOfTheFileAlone(path, in: folder) == "")
-      let rowsOfTheFirst: [Int64] = try await first.write { tx in
-        try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)")
-        return try tx.values("SELECT \"x\" FROM \"t\" ORDER BY \"x\"")
+      #expect(try await refusal { try await insertIntoT(2, in: first) } == .byALoss(.commit))
+      let rowsOfTheFirst: [Int64] = try await first.readToRescueRowsByTheWriter { tx in
+        try tx.values("SELECT \"x\" FROM \"t\" ORDER BY \"x\"")
       }
-      #expect(rowsOfTheFirst == [1, 2])
+      #expect(rowsOfTheFirst == [1])
       await first.closeGivingUpLostFiles()
     }
   }
@@ -608,7 +608,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
   func theCommandsOfREADMEReadEveryRowOutOfADamagedFileAndItsLog(
     _ harm: Harm, _ encoding: TextEncoding
   ) async throws {
-    var makeAFileOfTheLog = try Self.makeAFileOfTheLog.map(commandOfREADME)
+    var makeAFileOfTheLog = try commandsThatMakeAFileOfTheLog.map(commandOfREADME)
     let writeTheEncoding = try lineOfREADMEThatWrites(encoding)
     if let writeTheEncoding { makeAFileOfTheLog.insert(writeTheEncoding, at: 3) }
     let recover = try commandOfREADME(Self.takeTheRowsOut)
@@ -1004,7 +1004,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
     let recover = try commandOfREADME(Self.takeTheRowsOut)
     let readme = try String(contentsOf: packageRoot.appending(path: "README.md"), encoding: .utf8)
     let read = try #require(readme.range(of: recover))
-    for command in Self.makeAFileOfTheLog {
+    for command in commandsThatMakeAFileOfTheLog {
       let made = try #require(readme.range(of: command))
       #expect(
         made.lowerBound < read.lowerBound,
@@ -1064,7 +1064,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
             try await db.read { tx in _ = try tx.values(row) as [String] }
           }, throws: isNoDatabase)
       }
-      for command in Self.makeAFileOfTheLog + [Self.takeTheRowsOut] {
+      for command in commandsThatMakeAFileOfTheLog + [Self.takeTheRowsOut] {
         _ = try await shell(commandOfREADME(command), in: folder)
       }
       let rows = try String(contentsOf: folder.appending(path: "rows.sql"), encoding: .utf8)
@@ -1075,13 +1075,6 @@ private let refusedForTheLog = everyKind.flatMap { file in
     }
   }
 
-  static let makeAFileOfTheLog = [
-    "sqlite3 copy/app.db \"PRAGMA page_size = 4096; PRAGMA user_version = 0\"",
-    "dd if=/dev/zero of=copy/app.db bs=1 count=1 seek=1073741823 conv=notrunc",
-    "dd if=/dev/zero of=copy/app.db bs=1 count=4 seek=92 conv=notrunc",
-    "cp kept/app.db-wal copy/app.db-wal",
-    "sqlite3 copy/app.db \"PRAGMA wal_checkpoint\"",
-  ]
   private static let takeTheRowsOut = "sqlite3 copy/app.db .recover > rows.sql"
   private static let writeTheRows = "sqlite3 -cmd \"PRAGMA foreign_keys = OFF\" rows.db < rows.sql"
   private static let nameWhatIsLeftOut =
@@ -1250,15 +1243,13 @@ private let refusedForTheLog = everyKind.flatMap { file in
         ], joiningErrors: true)
       // by the shell's line, as sqlite3 keeps its own back until it ends
       try #require(try await other.nextLine() == "opened", "it has the database open")
-      let emptied = unsafe truncate(path, 0)
-      try #require(emptied == 0, "errno \(errno)")
-      let open = { try SQLiteDatabase(path: path, file: .mustExist) }
-      #expect(throws: SQLiteError.emptyFile(path: path, log: path + "-wal")) { _ = try open() }
-
       try await program.write { tx in
         try tx.execute("INSERT INTO \"long\" VALUES (2, 'short')")
         for x in 1...2000 { try tx.execute("INSERT INTO \"u\" (\"x\") VALUES (\(x))") }
       }
+      let emptied = unsafe truncate(path, 0)
+      try #require(emptied == 0, "errno \(errno)")
+      let open = { try SQLiteDatabase(path: path, file: .mustExist) }
       #expect(throws: SQLiteError.logWithoutDatabase(path: path, log: path + "-wal")) {
         _ = try open()
       }
@@ -1284,9 +1275,11 @@ private let refusedForTheLog = everyKind.flatMap { file in
       let ofTheLongValue: SQL = "SELECT hex(\"x\") FROM \"long\" WHERE \"id\" = 1"
       let whole = String(repeating: "61", count: 4500)
       let withZeros = String(repeating: "61", count: 485) + String(repeating: "00", count: 4015)
-      let ofTheSecond: String = try await second.read { tx in try tx.oneValue(ofTheLongValue) }
+      let ofTheSecond: String = try await second.readToRescueRows { tx in
+        try tx.oneValue(ofTheLongValue)
+      }
       #expect(ofTheSecond == withZeros)
-      let checked: [String] = try await second.read { tx in
+      let checked: [String] = try await second.readToRescueRows { tx in
         try tx.values("PRAGMA integrity_check(\"long\")")
       }
       #expect(checked == ["ok"])
@@ -1294,9 +1287,11 @@ private let refusedForTheLog = everyKind.flatMap { file in
         "SELECT \"id\" FROM \"t\" WHERE instr(CAST(\"x\" AS BLOB), zeroblob(500));")
       let list = ofREADME.replacing("\"t\"", with: "\"long\"")
       #expect(try await shell("sqlite3 '\(path)' '\(list)'", in: folder) == "1\n")
-      let ofTheProgram: String = try await program.write { tx in try tx.oneValue(ofTheLongValue) }
+      let ofTheProgram: String = try await program.readToRescueRowsByTheWriter { tx in
+        try tx.oneValue(ofTheLongValue)
+      }
       #expect(ofTheProgram == withZeros)
-      let onceItChanged: String = try await program.write { tx in
+      let onceItChanged: String = try await program.readToRescueRowsByTheWriter { tx in
         try tx.execute("PRAGMA user_version = 0")
         return try tx.oneValue(ofTheLongValue)
       }
@@ -1718,9 +1713,9 @@ private let refusedForTheLog = everyKind.flatMap { file in
     return Found(integrity: integrity, later: later, t: try await rows(ofDatabaseAt: path))
   }
 
-  /// A program goes on with its file though that was renamed: it writes the row 2 and so much more that SQLite copies the log into the file by
-  /// itself, and writes to another table. Copied back before the program was ended, the file shares the log with the one that the program
-  /// writes to, and lacks what was copied into that. The log has it still, as none begins anew while a file is lost.
+  /// A program goes on with its file though that was renamed: it would write the row 2 and so much more that SQLite copies the log into the
+  /// file by itself, and write to another table. Both are refused. Copied back before the program was ended, the file shares the log with the
+  /// one that the program has open, and has every row that was confirmed.
   @Test(arguments: [true, false])
   func theVeryFileCopiedBackHasEveryRowAlsoWhereAProgramOfThisPackageStillHadItOpen(
     _ endsTheProgramFirst: Bool
@@ -1737,15 +1732,21 @@ private let refusedForTheLog = everyKind.flatMap { file in
 
       func copyItBack() throws { try FileManager.default.copyItem(atPath: renamed, toPath: path) }
       if !endsTheProgramFirst { try copyItBack() }
-      try await program.write { tx in
-        try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)")
-        // the same pages, so that the database is no longer than the file from before
-        try tx.execute("UPDATE \"much\" SET \"b\" = randomblob(\(Self.bytesOfALongLog))")
+      let first = try await refusal {
+        try await program.write { tx in
+          try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (2)")
+          // the same pages, so that the database is no longer than the file from before
+          try tx.execute("UPDATE \"much\" SET \"b\" = randomblob(\(Self.bytesOfALongLog))")
+        }
       }
-      try await program.write { tx in try tx.execute("INSERT INTO \"later\" (\"x\") VALUES (2)") }
+      #expect(first == .byALoss(.commit))
+      let next = try await refusal {
+        try await program.write { tx in try tx.execute("INSERT INTO \"later\" (\"x\") VALUES (2)") }
+      }
+      #expect(next == .byALoss(.beginWrite))
       await program.closeGivingUpLostFiles()
       if endsTheProgramFirst { try copyItBack() }
-      #expect(try await found(at: path) == Found(integrity: ["ok"], later: [1, 2], t: [1, 2]))
+      #expect(try await found(at: path) == Found(integrity: ["ok"], later: [1], t: [1]))
     }
   }
 
@@ -1928,8 +1929,9 @@ private let refusedForTheLog = everyKind.flatMap { file in
   /// So README has the log read alone where the file says "ok" and the file with the log does not, or where the log brings
   /// nothing: the rows that only the log has are in neither of the two.
   @Test func theRowsOfALogThatDoesNotFitACopyByVACUUMINTOAreReadOutOfTheLogAlone() async throws {
-    let commands = try (Self.makeAFileOfTheLog + [Self.takeTheRowsOut, Self.writeTheRows]).map(
-      commandOfREADME)
+    let commands = try (commandsThatMakeAFileOfTheLog + [Self.takeTheRowsOut, Self.writeTheRows])
+      .map(
+        commandOfREADME)
     try await withScratch { folder in
       let path = folder.appending(path: "original.db").path
       let making = try SQLiteDatabase(path: path, file: .mustBeNew)
@@ -2003,7 +2005,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
 
   /// As README says under "A log without its database": the end of the program copies no log into a file that has another name
   /// now, and leaves the two together.
-  @Test func aLogMovedTogetherWithItsFileStaysBesideItAtTheProgramsEndAndHasTheLastWrites()
+  @Test func aLogMovedTogetherWithItsFileStaysBesideItAtTheProgramsEndAndHasEveryConfirmedWrite()
     async throws
   {
     try await withScratch { folder in
@@ -2016,7 +2018,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
       #expect(throws: SQLiteError.emptyFile(path: path, log: path + "-wal")) {
         _ = try SQLiteDatabase(path: path, file: .mustExist)
       }
-      try await program.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)") }
+      #expect(try await refusal { try await insertIntoT(3, in: program) } == .byALoss(.commit))
       await program.closeGivingUpLostFiles()
 
       let log = try Data(contentsOf: URL(filePath: moved + "-wal"))
@@ -2025,7 +2027,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
       #expect(try await rows(ofDatabaseAt: path) == [1], "without the log")
       try log.write(to: URL(filePath: path + "-wal"))
       try file.write(to: URL(filePath: path))
-      #expect(try await rows(ofDatabaseAt: path) == [1, 2, 3], "with the log")
+      #expect(try await rows(ofDatabaseAt: path) == [1, 2], "with the log")
     }
   }
 
@@ -2037,7 +2039,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
       let program = try SQLiteDatabase(path: path, file: .mustExist)
       try await program.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (3)") }
       try FileManager.default.removeItem(atPath: path)
-      let copiedOut: [Int64] = try await program.write { tx in
+      let copiedOut: [Int64] = try await program.readToRescueRowsByTheWriter { tx in
         try tx.values("SELECT \"x\" FROM \"t\" ORDER BY \"x\"")
       }
       #expect(copiedOut == [1, 2, 3])
@@ -2073,7 +2075,9 @@ private let refusedForTheLog = everyKind.flatMap { file in
       try #require(emptied == 0, "errno \(errno)")
 
       let refused = await #expect(throws: SQLiteError.self) {
-        try await program.write { tx in _ = try tx.rows("SELECT \"id\", \"data\" FROM \"n\"") }
+        try await program.readToRescueRowsByTheWriter { tx in
+          _ = try tx.rows("SELECT \"id\", \"data\" FROM \"n\"")
+        }
       }
       guard case .failed(let failure) = refused, failure.isCorrupt else {
         Issue.record(
@@ -2081,7 +2085,7 @@ private let refusedForTheLog = everyKind.flatMap { file in
         )
         return
       }
-      let newest: [Int64] = try await program.write { tx in
+      let newest: [Int64] = try await program.readToRescueRowsByTheWriter { tx in
         try tx.rows("SELECT \"id\", \"data\" FROM \"n\" WHERE \"id\" BETWEEN 401 AND 500").map {
           try $0["id"]
         }
@@ -2116,15 +2120,15 @@ private let refusedForTheLog = everyKind.flatMap { file in
       let program = try SQLiteDatabase(path: path, file: .mustExist)
       try await write(1501...1550, to: program)
       try await program.emptyWriteAheadLog()
+      try await write(1551...1555, to: program)
       let emptied = unsafe truncate(path, 0)
       try #require(emptied == 0, "errno \(errno)")
-      try await write(1551...1555, to: program)
 
       let keys = [Int64](1...1555)
       var read: [Int64] = []
       for key in fromTheHighest ? keys.reversed() : keys {
         // nil: refused, as its page is missing
-        let row = try? await program.write { tx in
+        let row = try? await program.readToRescueRowsByTheWriter { tx in
           try tx.row("SELECT \"id\", \"data\" FROM \"n\" WHERE \"id\" = \(key)")
         }
         if let row { read.append(try row["id"]) }
@@ -2134,20 +2138,13 @@ private let refusedForTheLog = everyKind.flatMap { file in
       } else {
         #expect(read == Array(1551...1555), "the rows that the log has")
       }
-      // why each key has a write of its own
-      let refused = await #expect(throws: SQLiteError.self) {
+      // so a `write` gives none of them
+      let ofAWrite = try await refusal {
         try await program.write { tx in
           _ = try? tx.row("SELECT \"data\" FROM \"n\" WHERE \"id\" = 1")
         }
       }
-      if case .failed(let failure) = refused {
-        #expect(failure.isCorrupt)
-        #expect(failure.step == .commit)
-      } else {
-        Issue.record(
-          "a write whose body caught the error of a read threw \(refused.map { "\($0)" } ?? "no SQLiteError"), want SQLiteError.failed"
-        )
-      }
+      #expect(ofAWrite == .byDamage(.beginWrite, code: 11))
       await program.closeGivingUpLostFiles()
     }
   }

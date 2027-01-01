@@ -166,7 +166,9 @@ import Testing
         let judged = try await isAwayForALook()
         let shown = lossMet(afterLooksThatNamed: judged)
         let latch = holds.latch()
-        let write = holds.task { try await db.write { _ in try latch.hold() } }
+        let write = holds.task {
+          try await db.readToRescueRowsByTheWriter { _ in try latch.hold() }
+        }
         try await latch.waitEntered()
         let forgetting = holds.task { try await db.forgetLossMetOnAPersonsWord(shown) }
         try await until(

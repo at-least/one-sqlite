@@ -155,7 +155,7 @@ import Testing
     }
   }
 
-  /// With 11 SQLite leaves the transaction to its end, which refuses it; with 522 it ends a write by itself.
+  /// With 11 SQLite leaves the transaction to its end; with 522 it ends a write by itself. The call throws the damage by either.
   @Test(arguments: codes, [true, false]) func aBodyThatCatchesTheErrorAndReturnsIsRefused(
     _ wanted: Int32, _ isAWrite: Bool
   ) async throws {
@@ -180,12 +180,8 @@ import Testing
         }
       }
       #expect(seen.list == ["\(wanted) \(wanted)"])
-      if wanted == 522, isAWrite {
-        #expect(thrown == .rolledBack(sql: nil))
-      } else {
-        #expect(Self.step(thrown) == .commit)
-        #expect(Self.code(thrown) == (wanted == 11 ? 11 : 1))
-      }
+      #expect(Self.step(thrown) == (isAWrite ? .commit : .endRead))
+      #expect(Self.code(thrown) == wanted)
       #expect(try await Self.afterwards(db, at: path) == Self.damaged(wanted))
       #expect(try await Self.idsAtThePath(path) == Array(1...301))
       let anew = try SQLiteDatabase(path: path, file: .mustExist)
@@ -307,23 +303,19 @@ import Testing
     ["", "-wal"].map { FileManager.default.contents(atPath: path + $0) }
   }
 
-  /// A commit of more than the 1,000 pages after which SQLite copies the log by itself, in a table made after the damage was met.
-  @Test(arguments: codes) func onceItWasMetTheLogIsNotCopiedByACommit(_ wanted: Int32) async throws
+  @Test(arguments: codes) func onceItWasMetAWriteIsNotBegunAndTheFilesStay(_ wanted: Int32)
+    async throws
   {
     try await withScratch { folder in
       let (db, path) = try await Self.database(folder)
       try await letSQLiteFindDamage(extendedCode: wanted, in: db)
       _ = try? await db.read { tx in try tx.oneValue(Self.words) as Int64 }
       let before = Self.atThePath(path)
-      try await db.write { tx in
-        try tx.execute("CREATE TABLE \"new\" (\"x\" INTEGER PRIMARY KEY, \"body\" BLOB) STRICT")
-        for _ in 0..<1_100 {
-          try tx.execute("INSERT INTO \"new\" (\"body\") VALUES (zeroblob(4000))")
-        }
+      let write = try await TestSupport.refusal {
+        try await db.write { tx in try tx.execute("CREATE TABLE \"new\" (\"x\" INTEGER) STRICT") }
       }
-      let after = Self.atThePath(path)
-      #expect(after[0] == before[0], "nothing was copied into the file")
-      #expect(after[1]?.count ?? 0 > 1_100 * 4096)
+      #expect(write == .byDamage(.beginWrite, code: wanted))
+      #expect(Self.atThePath(path) == before)
       #expect(try await Self.afterwards(db, at: path) == Self.damaged(wanted))
       #expect(try await Self.idsAtThePath(path) == Array(1...301))
     }

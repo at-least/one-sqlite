@@ -193,6 +193,47 @@ import Testing
     }
   }
 
+  /// SQLite answers a wait that was given up as one whose time was over. The loss is forgotten between that answer and the error of the call.
+  @Test func aReadWhoseWaitALossEndedSaysSoThoughThatLossIsForgottenBeforeItThrows() async throws {
+    try await withScratch { folder in
+      try await withHolds { holds in
+        let (db, path) = try database(folder)
+        let recovery = try Recovery(ofTheLogOf: path)
+        let (waitIsOver, isForgotten) = (
+          DispatchSemaphore(value: 0), DispatchSemaphore(value: 0)
+        )
+        let frame = Lane.Frame(
+          begin: {
+            do {
+              try $0.control("BEGIN DEFERRED", during: .beginRead)
+              _ = try $0.pragma("PRAGMA schema_version", during: .beginRead)
+            } catch {
+              waitIsOver.signal()
+              try waitFor(isForgotten, awaiting: "the word that forgets the loss")
+              throw error
+            }
+          }, commit: { try $0.commit() }, undo: { $0.rollbackIfOpen() }, end: { _ in })
+        let refusal = RefusalByItsFiles(
+          damage: DamageMet(), losses: db.losses, busyTimeout: longerThanPatience,
+          log: path + "-wal", begin: .beginRead, end: .endRead)
+        let read = holds.keep(
+          try await callWaitingForALock {
+            try await db.readers.perform(in: frame, unless: refusal) { _ in }
+          })
+        try FileManager.default.moveItem(atPath: path, toPath: path + ".away")
+        try #require(try await db.lostFiles().count == 1)
+        try await waitOffPool(for: waitIsOver, awaiting: "the end of the wait by the loss")
+        try FileManager.default.moveItem(atPath: path + ".away", toPath: path)
+        let met = try #require(db.lossMet)
+        try #require(try await db.forgetLossMetOnAPersonsWord(met) == .forgotten)
+        isForgotten.signal()
+        #expect(try await TestSupport.refusal { try await read.value } == .byALoss(.beginRead))
+        recovery.end()
+        try await db.closeWithEveryFileThere()
+      }
+    }
+  }
+
   /// The lock is held until the write behind the cancelled one waits for it itself, though the `busyTimeout` is longer than a test waits.
   @Test(arguments: Write.allCases)
   func theWriteBehindOneThatWasCancelledAsItWaitedForTheLockHasItsTurnAndItsRowIsInTheFile(

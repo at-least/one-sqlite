@@ -40,7 +40,7 @@ import Testing
         )
         return
       }
-      #expect(!failure.filesChangedDuringTheOpen, "it says: \(failure.message)")
+      #expect(failure.filesChangedDuringTheOpen == nil, "it says: \(failure.message)")
       #expect(failure.isNotADatabase, "the code is \(failure.code)")
       #expect(failure.message == "file is not a database")
       #expect(failure.lostLog == nil)

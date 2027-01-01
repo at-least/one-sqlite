@@ -91,9 +91,18 @@ Each with what would change it. None is raised again without that.
   would hide the loss. What tells it is a read that fails. A mark in the file that each SQLite writes at each such copy would change this.
 - That a temporary file, or the copy that `writeCopy(to:)` writes, marks no database where it gives back other bytes than were
   written (11). SQLite's log of errors names no file for that code. To check the database's own file at such an error, and to
-  take the mark away where it is whole, can take away one that was true, and rows with it, while a wrong one costs none: the
-  documentation of `emptyWriteAheadLog()` says how the database is closed then. SQLite's naming the file there would change
-  this, or a user who meets it.
+  take the mark away where it is whole, can take away one that was true, and rows with it. A wrong one costs no row, but it ends the
+  reads and the writes of the database until it is opened anew: the documentation of `emptyWriteAheadLog()` says how it is closed
+  then. SQLite's naming the file there would change this, or a user who meets it.
+- A word at the open that switches off the refusal of reads and writes after a loss or damage, or that switches it on. One that
+  has to be given and is left out would be silent, and a program would confirm writes into a file that is gone. What has to go
+  through all the same has two calls with names of their own, `readToRescueRows` and `readToRescueRowsByTheWriter`. A program that
+  shows a use for a write after a loss that these do not have would change this.
+- Reads that go on after a loss where a copy cannot lack rows (`SQLiteLossMet.aCopyCanLackRows` is false), as where the file alone
+  was deleted. It would be exact, but no program could tell beforehand which of its calls work, and the next look can end it. A
+  program that has to serve reads from a deleted file, and can say what its answers are worth, would change this.
+- A callback or a stream that tells a program of a loss. The call that finds it throws, `lossMet` has it from then on, and a program
+  that makes no call asks `lostFiles()`. A loss that a program can learn of by none of these would change this.
 
 ## On macOS
 

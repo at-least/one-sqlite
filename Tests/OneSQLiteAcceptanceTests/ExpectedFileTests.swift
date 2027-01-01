@@ -552,7 +552,7 @@ private func notADatabase(_ file: String) -> String {
         }
         #expect(!failure.isNotADatabase, "of \(there) the code is \(failure.code)")
         #expect(failure.code == 21, "of \(there)")
-        #expect(!failure.filesChangedDuringTheOpen, "of \(there)")
+        #expect(failure.filesChangedDuringTheOpen == nil, "of \(there)")
         #expect(log == (path == "/" ? nil : try logPath(besideFileAt: path)), "of \(there)")
       }
     }
@@ -838,7 +838,7 @@ private func notADatabase(_ file: String) -> String {
         isToldInThePackagesWords
         ? notADatabase(try realPath(URL(filePath: path))) : "file is not a database"
       #expect(failure.message.hasPrefix(words), "it says: \(failure.message)")
-      #expect(!failure.filesChangedDuringTheOpen)
+      #expect(failure.filesChangedDuringTheOpen == nil)
       #expect(try Data(contentsOf: URL(filePath: path)) == Data(holding.utf8))
     }
   }
@@ -993,7 +993,7 @@ private func notADatabase(_ file: String) -> String {
         return
       }
       #expect(log == (name == "missing/new.db" ? path + "-wal" : nil))
-      #expect(!failure.filesChangedDuringTheOpen)
+      #expect(failure.filesChangedDuringTheOpen == nil)
       #expect(!failure.isNotADatabase, "the code is \(failure.code)")
       #expect(!failure.isCorrupt, "the code is \(failure.code)")
     }

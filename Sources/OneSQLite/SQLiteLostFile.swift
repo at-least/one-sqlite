@@ -1,4 +1,6 @@
-/// A file of a database that is open here, where the path no longer leads to it or it was emptied: see `db.lostFiles()`.
+/// A file of a database that is open here, where the path no longer leads to it or it was emptied: see `db.lostFiles()`. An open that is
+/// refused names the files that changed under it by this too, in `SQLiteFilesOfARefusedOpen.lost`, and there the words and the steps are those of
+/// the `SQLiteError`, and not `description` and `addressOfTheSteps` here.
 public struct SQLiteLostFile: Hashable, Sendable, CustomStringConvertible {
   /// Which of the three files of a database it is.
   public enum Kind: Hashable, Sendable, CaseIterable {
@@ -8,6 +10,15 @@ public struct SQLiteLostFile: Hashable, Sendable, CustomStringConvertible {
     case log
     /// The `-shm` file, by which the programs that have the database open share what is in the log. It holds no row.
     case sharedMemory
+
+    /// In a sentence for a person.
+    var named: String {
+      switch self {
+      case .database: "the database's own file"
+      case .log: "the log (`-wal`)"
+      case .sharedMemory: "the `-shm` file"
+      }
+    }
   }
 
   public enum Loss: Hashable, Sendable {
@@ -34,7 +45,7 @@ public struct SQLiteLostFile: Hashable, Sendable, CustomStringConvertible {
   public let path: String
   public let loss: Loss
 
-  /// For a test of the program that acts on one: `db.lostFiles()` makes those that are true.
+  /// For a test of the program that acts on one: `db.lostFiles()` and a refused open make those that are true.
   public init(_ kind: Kind, path: String, loss: Loss) {
     self.kind = kind
     self.path = path
@@ -42,7 +53,7 @@ public struct SQLiteLostFile: Hashable, Sendable, CustomStringConvertible {
   }
 
   /// The address of README's steps for a program whose files are lost, as `SQLiteError.addressOfTheSteps` is of an error: a program with
-  /// words of its own tells this one in them. `description` has it too. It is never nil, as each lost file leads to the same steps.
+  /// words of its own tells this one in them. `description` has it too. It is never nil, as each lost file of a database that is open leads to the same steps.
   public var addressOfTheSteps: String { Self.steps.address }
 
   private static let steps = ReadmeSteps.watchTheFilesOfAnOpenDatabase

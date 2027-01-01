@@ -17,6 +17,13 @@ extension SQLiteError {
         Connection.whatHeldTheLog(through: busyTimeout)
       case .emptyWriteAheadLog where DamageMet.isOfTheFile(extendedCode):
         DamageMet.words(DamageMet.nothingCopied, by: extendedCode)
+      // the words of a call that is refused by damage which is known, and not SQLite's for damage met in the BEGIN or the COMMIT itself: a
+      // program gets the first far more often
+      case .beginRead where DamageMet.isOfTheFile(extendedCode),
+        .beginWrite where DamageMet.isOfTheFile(extendedCode),
+        .commit where DamageMet.isOfTheFile(extendedCode),
+        .endRead:
+        DamageMet.words(step.whatWasNotDone, by: extendedCode)
       case .close: DamageMet.words(DamageMet.nothingClosed, by: extendedCode)
       case .writeCopy where extendedCode == SQLiteFailure.folderNotSynced:
         NewCopy.Refusal(folderNotSynced: EIO).words
@@ -53,25 +60,32 @@ extension SQLiteError {
         busyTimeout: busyTimeout, log: log))
   }
 
-  /// Of an open that saw the database's own file go, or, where `lostLog` is given, its log alone. `code` is of what else refused it.
-  package static func ofNoOpenWhoseFilesChanged(
-    _ path: String, lostLog writes: SQLiteLostLog.Writes?, besides code: Int32?,
-    busyTimeout: Duration, log: String
+  /// Of an open that saw the one file `lost` go, and `writes` where that is its log. `code` is of what else refused it.
+  package static func ofNoOpen(
+    _ path: String, thatLost lost: SQLiteLostFile, writes: SQLiteLostLog.Writes?,
+    besides code: Int32?, busyTimeout: Duration, log: String
   ) -> SQLiteError {
     let lostLog = writes.map { SQLiteLostLog(path: log, writes: $0) }
+    let files = SQLiteFilesOfARefusedOpen(lost: [lost])
+    let met =
+      switch lost.kind {
+      case .database: Connection.itsFileIsGone
+      case .log: SQLiteLostLog.met(beside: "the file")
+      case .sharedMemory: Connection.itsSharedMemoryIsLost
+      }
     let words = SQLiteLostLog.words(
-      ofWhatWasMet: lostLog == nil
-        ? Connection.itsFileIsGone : SQLiteLostLog.met(beside: "the file"), log: log,
+      ofWhatWasMet: met, log: log,
       then: lostLog.map { [$0.whatBecameOfTheWrites(of: "the file")] } ?? [])
     guard let code else {
       return Connection.refusedAsItsFilesChanged(
-        path, log: log, saying: words, busyTimeout: busyTimeout, lostLog: lostLog)
+        path, log: log, saying: words, files: files, busyTimeout: busyTimeout, lostLog: lostLog)
     }
     let other = SQLiteFailure(
       code: code & 0xff, extendedCode: code, message: SQLiteFailure.wordsOfSQLite(for: code),
       sql: "", step: .open, busyTimeout: busyTimeout, log: log)
     return .cannotOpen(
-      path: path, log: log, other.ofAnOpenWhoseFilesChanged(saying: words, lostLog: lostLog))
+      path: path, log: log,
+      other.ofAnOpenWhoseFilesChanged(saying: words, files: files, lostLog: lostLog))
   }
 }
 

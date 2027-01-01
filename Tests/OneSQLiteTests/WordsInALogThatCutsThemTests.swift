@@ -111,7 +111,7 @@ import Testing
   /// Of an open that is refused as its connections do not all have the same files, as `act` comes between them, or, where it lost
   /// its log, for `other` beside that.
   private func refusal(
-    ofTheOpenOf path: String, lacking lost: Connection.LostBeside?, holding target: String? = nil,
+    ofTheOpenOf path: String, lacking lost: Connection.Unlike, holding target: String? = nil,
     besides other: SQLiteError? = nil, once act: () throws -> Void
   ) async throws -> SQLiteError {
     let folder = URL(filePath: path).deletingLastPathComponent()
@@ -123,7 +123,7 @@ import Testing
     try reader.openLog()
     try act()
     return SQLiteDatabase.refusal(
-      path, for: other.map(SQLiteDatabase.Refused.by) ?? .asItWasReplaced(orWhatIsBeside: lost),
+      path, for: other.map(SQLiteDatabase.Refused.by) ?? .asItWasReplaced(lost),
       closing: writer, and: [reader])
   }
 
@@ -156,7 +156,7 @@ import Testing
       _ writes: SQLiteLostLog.Writes = .copied
     ) -> (String, SQLiteError) {
       atTheOpen(
-        failure(code, message, step, at: path).adding(
+        failure(code, message, step, at: path).ofAnOpenThatLost(
           SQLiteLostLog(path: path + "-wal", writes: writes)))
     }
     switch refusal {
@@ -200,14 +200,14 @@ import Testing
       let new = try await killedDatabase("new.db", holding: 2, in: folder)
       return (
         path,
-        try await self.refusal(ofTheOpenOf: path, lacking: nil) {
+        try await self.refusal(ofTheOpenOf: path, lacking: .database) {
           _ = try files.replaceItemAt(URL(filePath: path), withItemAt: URL(filePath: new))
         }
       )
     case .fileGone:
       return (
         path,
-        try await self.refusal(ofTheOpenOf: path, lacking: nil) {
+        try await self.refusal(ofTheOpenOf: path, lacking: .database) {
           try files.removeItem(atPath: path)
         }
       )
@@ -227,12 +227,12 @@ import Testing
         }
       return (
         path,
-        try await self.refusal(ofTheOpenOf: path, lacking: nil, besides: other) {
+        try await self.refusal(ofTheOpenOf: path, lacking: .database, besides: other) {
           try files.removeItem(atPath: path)
         }
       )
     case .fileAwayForATime:
-      return (path, try await self.refusal(ofTheOpenOf: path, lacking: nil) {})
+      return (path, try await self.refusal(ofTheOpenOf: path, lacking: .database) {})
     case .linkToAnotherFile, .linkToNoFile, .logLostAndLinkToAnotherFile:
       try link(to: "app.db")
       _ = try await killedDatabase("new.db", holding: 2, in: folder)
@@ -240,7 +240,7 @@ import Testing
       return (
         path,
         try await self.refusal(
-          ofTheOpenOf: path, lacking: refusal == .logLostAndLinkToAnotherFile ? .log : nil,
+          ofTheOpenOf: path, lacking: refusal == .logLostAndLinkToAnotherFile ? .log : .link,
           holding: "app.db"
         ) {
           try files.removeItem(atPath: path)
@@ -271,13 +271,13 @@ import Testing
         path, reason: EAGAIN, threads: 5, busyTimeout: .seconds(10))
       guard case .cannotOpen(_, _, let failure) = noThread else { throw noThread }
       return atTheOpen(
-        failure.adding(SQLiteLostLog(path: path + "-wal", writes: .copied)))
+        failure.ofAnOpenThatLost(SQLiteLostLog(path: path + "-wal", writes: .copied)))
     case .logLostAndALock: return losingItsLog(SQLITE_BUSY, "database is locked")
     case .logLostAndTheIndexHeld: return losingItsLog(SQLITE_PROTOCOL, "locking protocol")
     case .logLostAndAFileBesideHinders:
       return atTheOpen(
         failure(SQLITE_CANTOPEN, Self.longWords, .open, at: path).withWordsThatSayWhatToDo()
-          .adding(SQLiteLostLog(path: path + "-wal", writes: .copied)))
+          .ofAnOpenThatLost(SQLiteLostLog(path: path + "-wal", writes: .copied)))
     case .logLostAndNotCopied:
       return losingItsLog(
         SQLITE_CANTOPEN, Self.longWords, .open,
@@ -383,7 +383,9 @@ import Testing
     }
     let lost = SQLiteLostFile(.database, path: "/app.db", loss: .missing)
     let met = lossMet(afterLooksThatNamed: [lost])
-    said.append(SQLiteError.filesAreLost(met, log: "/app.db-wal").description)
+    said.append(
+      SQLiteError.filesAreLost(met, step: .emptyWriteAheadLog, log: "/app.db-wal").description)
+    said.append(SQLiteError.filesAreLost(met, step: .open, log: "/app.db-wal").description)
     said.append(lost.description)
     said.append(met.description)
     // on the standard error, and no error: LetGoWithLostFilesTests has these
@@ -450,6 +452,78 @@ import Testing
       "do not end it", "write no copy", "delete nothing", "put nothing at the path",
       "let no program start that opens it",
     ] { #expect(head.contains(prohibition), "\(words)") }
+  }
+
+  /// Of an open that is refused beside a log of another database of this process, which names no step of a call on that one.
+  @Test func anOpenThatIsRefusedForAnotherDatabaseSaysWhatIsNotToBeDoneWithinTheFirst900Bytes()
+    throws
+  {
+    let path = String(repeating: "p", count: Self.lengthOfThePath)
+    let met = lossMet(
+      afterLooksThatNamed: SQLiteLostFile.Kind.allCases.map {
+        SQLiteLostFile($0, path: path, loss: .replaced)
+      }, [])
+    let refused = SQLiteError.filesAreLost(met, step: .open, log: path + "-wal")
+    let words = refused.description
+    #expect(
+      words.hasPrefix(
+        "the database was not opened, as a file of a database that this process has open already was lost, and what is beside the path is of that one, or can be, or lacks its log: "
+      ))
+    #expect(refused.openAgain == .notBeforeTheSteps)
+    let link = try #require(refused.addressOfTheSteps)
+    #expect(link == ReadmeSteps.watchTheFilesOfAnOpenDatabase.address)
+    let address = try #require(words.firstRange(of: link))
+    let head = words[..<address.upperBound]
+    #expect(head.utf8.count <= Self.bound)
+    for prohibition in [
+      "do not end it", "delete nothing", "put nothing at the path",
+      "let no program start that opens it",
+    ] { #expect(head.contains(prohibition), "\(words)") }
+  }
+
+  /// Of each call that is refused once a file was lost or a call has met damage.
+  @Test(arguments: [
+    (SQLiteStep.beginWrite, "the write was not begun"), (.beginRead, "the read was not begun"),
+    (.commit, "nothing of the write was kept"), (.endRead, "the answer of the read is not given"),
+    (.vacuum, "the file was not rebuilt"),
+    (.emptyWriteAheadLog, "the write-ahead log was not emptied"),
+  ])
+  func aRefusalByTheFilesSaysFirstWhatWasNotDoneAndThenWhatIsNotToBeDoneWithinTheFirst900Bytes(
+    _ step: SQLiteStep, _ notDone: String
+  ) throws {
+    let path = String(repeating: "p", count: Self.lengthOfThePath)
+    let met = lossMet(
+      afterLooksThatNamed: SQLiteLostFile.Kind.allCases.map {
+        SQLiteLostFile($0, path: path, loss: .replaced)
+      }, [])
+    let loss = SQLiteError.filesAreLost(met, step: step, log: path + "-wal")
+    #expect(loss.description.hasPrefix("\(notDone), as a file of this open database was lost."))
+    #expect(loss.openAgain == .notBeforeTheSteps)
+    #expect(loss.addressOfTheSteps == ReadmeSteps.watchTheFilesOfAnOpenDatabase.address)
+    let damage = DamageMet()
+    damage.note(522)
+    let damaged = try #require(
+      damage.error(
+        at: step, step.whatWasNotDone, busyTimeout: .seconds(10), log: path + "-wal"))
+    #expect(
+      damaged.description.hasPrefix(
+        "SQLite failed (522): \(notDone), as a call on this database has met a damaged file: "))
+    for (error, prohibitions) in [
+      (
+        loss,
+        [
+          "do not end it", "delete nothing", "put nothing at the path",
+          "let no program start that opens it",
+        ]
+      ), (damaged, Refusal.codeOfADamagedFile.prohibitions),
+    ] {
+      let words = error.description
+      let link = try #require(error.addressOfTheSteps)
+      let address = try #require(words.firstRange(of: link))
+      let head = words[..<address.upperBound]
+      #expect(head.utf8.count <= Self.bound)
+      for prohibition in prohibitions { #expect(head.contains(prohibition), "\(words)") }
+    }
   }
 
   /// The first link that the words have, of an error outside of an open too; and none where a caller's text or SQLite's has one.
