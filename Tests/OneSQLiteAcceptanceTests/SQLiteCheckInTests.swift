@@ -4,7 +4,7 @@ import TestSupport
 import Testing
 
 /// The statements by which SQLite's own tests show the faults of FTS5 that the patches of Sources/CSQLite/patches mend, and of
-/// the two other places that the patches of SQLite's own check-ins hold. Each test names the check-in and the case of that
+/// the other places that the patches of SQLite's own check-ins hold. Each test names the check-in and the case of that
 /// check-in's test file. One of them fails where sqlite3.c has not the change of the check-in, in a patch or in the release.
 /// OverloadedOperatorTests has the test for 72c47a9d75, as the package has no way to add a function, and with it the one for the
 /// check of c4b3ee0d69, which the test here does not hold. Where a change has a place that no test holds, the head of its patch
@@ -424,6 +424,23 @@ import Testing
         ended.printed.contains("generated columns nested too deep"),
         "OneSQLiteColumnChainChild printed \(ended.printed.debugDescription), want the words of the refusal"
       )
+    }
+  }
+
+  /// a920708e936e798a: the height of a generated column counts while the column is coded, and no longer. Twelve columns that each
+  /// take 100 nested abs() of a plain column are far below the limit of 1000 each and above it together: where a column left a
+  /// part of its height in the count, the table would be refused as nested too deep.
+  @Test func generatedColumnsThatDoNotReadEachOtherAreReadHoweverManyTheyAre() async throws {
+    let names = (1...12).map { "g\($0)" }
+    let nested = String(repeating: "abs(", count: 100) + "c0" + String(repeating: ")", count: 100)
+    let columns = names.map { "\($0) AS (\(nested))" }.joined(separator: ", ")
+    try await inANewDatabase { tx in
+      try tx.execute(SQL(trusted: "CREATE TABLE deep (c0 INT, \(columns))"))
+      try tx.execute("INSERT INTO deep (c0) VALUES (-7)")
+      let row = try #require(
+        try tx.rows(SQL(trusted: "SELECT \(names.joined(separator: ", ")) FROM deep")).first)
+      let read: [Int] = try names.map { try row[$0] }
+      #expect(read == Array(repeating: 7, count: 12))
     }
   }
 

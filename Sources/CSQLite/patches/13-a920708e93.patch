@@ -8,6 +8,8 @@ CVE: CVE-2026-162442
 Goes-With: Package.swift, the target with its comment: name: "OneSQLiteColumnChainChild"
 Goes-With: Sources/OneSQLiteColumnChainChild/main.swift
 Goes-With: Tests/OneSQLiteAcceptanceTests/SQLiteCheckInTests.swift, the test: func aLongChainOfGeneratedColumnsIsRefusedAndTheProcessStaysWhole
+Goes-With: Tests/OneSQLiteAcceptanceTests/SQLiteCheckInTests.swift, the test: func generatedColumnsThatDoNotReadEachOtherAreReadHoweverManyTheyAre
+Goes-With: Tests/RepositoryTests/BoundTests.swift, the child's name: "OneSQLiteColumnChainChild"
 
 Two of the three hunks do not apply by themselves: their lines have `u32 nErr = pParse->nErr;` and those of bClrSubtype, which
 ca59ebaf9ed4 and ae48c7f3eafb wrote after 3.55.0 and no patch here carries. With the release's `int nErr = pParse->nErr;` in the
@@ -16,7 +18,9 @@ diff, compared by a program.
 
 SQLiteCheckInTests holds it by OneSQLiteColumnChainChild, a program of its own: without the change the process ends by a fault of
 its stack, as no limit of SQLite's counts the levels of a chain. SQLite's own case, misc005.sql 3100 to 3120 at a920708e936e,
-lowers the limit of the depth of expressions instead, which the package has no way to do.
+lowers the limit of the depth of expressions instead, which the package has no way to do. That a column's height is taken off
+the count again once it is coded, all of it, is held by a table of twelve columns that do not read each other, whose heights are
+more than the limit together and far less each.
 
 SQLite's words:
   When coding a generated column, count the height of its expression, not just
