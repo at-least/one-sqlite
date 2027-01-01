@@ -1,0 +1,51 @@
+Check-in: https://sqlite.org/src/info/338ac7843f
+Parent: https://sqlite.org/src/info/1fc8b4edc7
+Day: 2026-12-29
+Branch: trunk
+Changes: src/json.c
+Bug: https://sqlite.org/bugs/forumpost/2026-12-28T20:32:50Z
+CVE: CVE-2026-162312
+Goes-With: Package.swift, the target with its comment: name: "OneSQLiteRefusingMemoryChild"
+Goes-With: Sources/CSQLite/include/memory.h
+Goes-With: Sources/CSQLite/memory.c
+Goes-With: Sources/CSQLite/include/module.modulemap, the line: header "memory.h"
+Goes-With: Sources/OneSQLiteRefusingMemoryChild/Allocator.swift
+Goes-With: Sources/OneSQLiteRefusingMemoryChild/main.swift
+Goes-With: Tests/OneSQLiteAcceptanceTests/SQLiteCheckInTests.swift, the test: func aRootPathWhoseCopyFailsIsRefusedAsNoMemory
+Goes-With: Tests/RepositoryTests/BoundTests.swift, the child's name: "OneSQLiteRefusingMemoryChild"
+
+Its two hunks apply by themselves. No SQL meets the fault in this build, as Package.swift compiles SQLite with
+SQLITE_DEFAULT_MEMSTATUS=0, by which PRAGMA hard_heap_limit refuses no allocation: the one way into it is an allocation of the
+system's own that fails at that copy. SQLiteCheckInTests holds it by OneSQLiteRefusingMemoryChild, which gives SQLite an allocator
+of its own in its process, one that refuses the allocation of the copy's size alone. SQLite's own case is json101.test 29.1, by
+its fault injection.
+
+What that test needs is the check in jsonEachFilter(). No test of this package fails without the first hunk alone, which clears
+the error of the path in jsonEachCursorReset(), and no statement can meet its absence: the error is set by jsonEachFilter(),
+jsonEachNext() and jsonEachColumn() alone, each of them gives SQLITE_NOMEM in the same call, and by that the statement ends and
+closes its cursor. A cursor that is used again, as by the inner loop of a join, has had no error, and one that is opened anew is
+all zeros.
+
+SQLite's words:
+  Early detection of OOM in jsonEach()/jsonTree() with larger root path
+  values that need to be copied.
+  Bug 2026-12-28T20:32:50Z.
+
+--- a/Sources/CSQLite/sqlite3.c
++++ b/Sources/CSQLite/sqlite3.c
+@@ -223830,6 +223830,7 @@ static int jsonEachOpen(sqlite3_vtab *p, sqlite3_vtab_cursor **ppCursor){
+ static void jsonEachCursorReset(JsonEachCursor *p){
+   jsonParseReset(&p->sParse);
+   jsonStringReset(&p->path);
++  p->path.eErr = 0;
+   sqlite3DbFree(p->db, p->aParent);
+   p->iRowid = 0;
+   p->i = 0;
+@@ -224266,6 +224267,7 @@ static int jsonEachFilter(
+     p->nRoot = 1;
+     jsonAppendRaw(&p->path, "$", 1);
+   }
++  if( p->path.eErr ) return SQLITE_NOMEM;
+   p->nParent = 0;
+   n = jsonbPayloadSize(&p->sParse, i, &sz);
+   p->iEnd = i+n+sz;

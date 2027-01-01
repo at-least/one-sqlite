@@ -77,6 +77,15 @@ let package = Package(
     .executableTarget(
       name: "OneSQLiteMemoryChild", dependencies: ["OneSQLite", "OneSQLiteTesting"],
       swiftSettings: strict),
+    // a program that reads the last of a chain of generated columns, each with a deeply nested expression, which ends a
+    // process whose SQLite lacks the check-in a920708e936e798a: SQLiteCheckInTests
+    .executableTarget(
+      name: "OneSQLiteColumnChainChild", dependencies: ["OneSQLite"], swiftSettings: strict),
+    // a program whose SQLite refuses the one allocation of a size it names, as no SQL makes one fail in this build:
+    // SQLiteCheckInTests
+    .executableTarget(
+      name: "OneSQLiteRefusingMemoryChild", dependencies: ["CSQLite", "OneSQLite"],
+      swiftSettings: strict),
     .target(
       name: "TestSupport", dependencies: ["OneSQLite"], path: "Tests/TestSupport",
       resources: [.copy("Goldens")],

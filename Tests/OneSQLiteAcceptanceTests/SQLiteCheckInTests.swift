@@ -1,12 +1,14 @@
+import Foundation
 import OneSQLite
 import TestSupport
 import Testing
 
-/// The statements by which SQLite's own tests show the faults of FTS5 that the patches of Sources/CSQLite/patches mend. Each
-/// test names the check-in and the case of that check-in's test file. One of them fails where sqlite3.c has not the change of
-/// the check-in, in a patch or in the release. OverloadedOperatorTests has the test for 72c47a9d75, as the package has no way to
-/// add a function, and with it the one for the check of c4b3ee0d69, which the test here does not hold. Where a change has a
-/// place that no test holds, the head of its patch says so.
+/// The statements by which SQLite's own tests show the faults of FTS5 that the patches of Sources/CSQLite/patches mend, and of
+/// the other places that the patches of SQLite's own check-ins hold. Each test names the check-in and the case of that
+/// check-in's test file. One of them fails where sqlite3.c has not the change of the check-in, in a patch or in the release.
+/// OverloadedOperatorTests has the test for 72c47a9d75, as the package has no way to add a function, and with it the one for the
+/// check of c4b3ee0d69, which the test here does not hold. Where a change has a place that no test holds, the head of its patch
+/// says so. A fault that can only end a process is met by a child program, in a process of its own.
 @Suite(.timeLimit(.minutes(testLimitInMinutes))) struct SQLiteCheckInTests {
   /// Runs `body` in a write of a new database, which is one connection from its first statement to its last.
   private func inANewDatabase(_ body: @Sendable (SQLiteWriteTx) throws -> Void) async throws {
@@ -380,6 +382,115 @@ import Testing
       #expect(found == [1, 10, 11])
       try await write(["INSERT INTO u (u) VALUES ('integrity-check')"], into: db)
       try await db.closeWithEveryFileThere()
+    }
+  }
+
+  /// 3a2b8b0a09: the special query `'*id'` gives fts5vocab the table by a pointer, which SQL sees as NULL, where it gave the
+  /// number of the cursor before. By a number stored in a view an fts5vocab table was bound to the cursor of another table
+  /// (fts5vocab2.test 10.2, 10.3 and 10.4, which store it in a table of fts4, and no build here compiles fts4: nothing but an fts5
+  /// table answers MATCH, and the number that its `'*id'` gave was of the cursor of fts5vocab's own statement, so no test of
+  /// this package can meet the fault). This holds the change: the query gives NULL, and fts5vocab reads the table through a view.
+  @Test func theSpecialQueryForAnIdGivesNoNumberOfACursorAndAVocabTableReadsItsTableThroughAView()
+    async throws
+  {
+    try await inANewDatabase { tx in
+      try tx.execute("CREATE VIRTUAL TABLE u USING fts5(a)")
+      try tx.execute("INSERT INTO u VALUES ('alpha beta')")
+      #expect(try tx.values("SELECT typeof(u) FROM u WHERE u MATCH '*id'") == ["null"])
+      try tx.execute("CREATE VIEW d(d) AS SELECT u FROM u")
+      try tx.execute("CREATE VIRTUAL TABLE tv USING fts5vocab(d, row)")
+      #expect(try tx.values("SELECT term FROM tv") == ["alpha", "beta"])
+    }
+  }
+
+  /// a920708e936e798a: a table of a chain of generated columns, each the one before within 100 nested abs(), is refused as
+  /// nested too deep, by the limit of the depth of expressions, within its own CREATE TABLE, which reads the table to find
+  /// loops among generated columns. Without the change coding that read recurses once per level of every column's expression,
+  /// and the process ends by a fault of its stack, which no test may bring on the tests' own process: OneSQLiteColumnChainChild
+  /// does it in a process of its own. SQLite's own case is misc005.sql 3100 to 3120 at a920708e936e, which lowers the limit.
+  @Test func aLongChainOfGeneratedColumnsIsRefusedAndTheProcessStaysWhole() async throws {
+    try await withScratch { folder in
+      let child = try Child(
+        try productsFolder().appending(path: "OneSQLiteColumnChainChild").path,
+        arguments: [folder.appending(path: "chain.db").path], joiningErrors: true)
+      let ended = try await onAThreadOfItsOwn {
+        try child.toItsEnd(within: patience, awaiting: "the end of OneSQLiteColumnChainChild")
+      }
+      #expect(
+        ended.status == 0,
+        "OneSQLiteColumnChainChild ended with \(ended.status) and printed \(ended.printed.debugDescription), wanted 0 and the refusal of the chain as nested too deep: where the process ended by a signal, coding the chain ran out of its stack"
+      )
+      #expect(
+        ended.printed.contains("generated columns nested too deep"),
+        "OneSQLiteColumnChainChild printed \(ended.printed.debugDescription), want the words of the refusal"
+      )
+    }
+  }
+
+  /// a920708e936e798a: the height of a generated column counts while the column is coded, and no longer. Twelve columns that each
+  /// take 100 nested abs() of a plain column are far below the limit of 1000 each and above it together: where a column left a
+  /// part of its height in the count, the table would be refused as nested too deep.
+  @Test func generatedColumnsThatDoNotReadEachOtherAreReadHoweverManyTheyAre() async throws {
+    let names = (1...12).map { "g\($0)" }
+    let nested = String(repeating: "abs(", count: 100) + "c0" + String(repeating: ")", count: 100)
+    let columns = names.map { "\($0) AS (\(nested))" }.joined(separator: ", ")
+    try await inANewDatabase { tx in
+      try tx.execute(SQL(trusted: "CREATE TABLE deep (c0 INT, \(columns))"))
+      try tx.execute("INSERT INTO deep (c0) VALUES (-7)")
+      let row = try #require(
+        try tx.rows(SQL(trusted: "SELECT \(names.joined(separator: ", ")) FROM deep")).first)
+      let read: [Int] = try names.map { try row[$0] }
+      #expect(read == Array(repeating: 7, count: 12))
+    }
+  }
+
+  /// 338ac7843fa075d3d: json_each() copies a root path longer than the 100 bytes its cursor keeps within itself into an
+  /// allocation. Where that fails, the statement is refused as out of memory; before, the failure went unseen and the `root`
+  /// column of the row read past the buffer. No SQL makes that allocation fail here, as Package.swift builds SQLite with
+  /// SQLITE_DEFAULT_MEMSTATUS=0, by which PRAGMA hard_heap_limit refuses nothing: OneSQLiteRefusingMemoryChild refuses it in a
+  /// process of its own, by an allocator of its own. SQLite's own case is json101.test 29.1, by its fault injection.
+  @Test func aRootPathWhoseCopyFailsIsRefusedAsNoMemory() async throws {
+    try await withScratch { folder in
+      let child = try Child(
+        try productsFolder().appending(path: "OneSQLiteRefusingMemoryChild").path,
+        arguments: [folder.appending(path: "memory.db").path], joiningErrors: true)
+      let ended = try await onAThreadOfItsOwn {
+        try child.toItsEnd(within: patience, awaiting: "the end of OneSQLiteRefusingMemoryChild")
+      }
+      #expect(
+        ended.status == 0,
+        "OneSQLiteRefusingMemoryChild ended with \(ended.status) and printed \(ended.printed.debugDescription), wanted 0 and the refusal as out of memory: where it gave the rows of the query, the root column read past the cursor's buffer"
+      )
+      #expect(
+        ended.printed.contains("out of memory"),
+        "OneSQLiteRefusingMemoryChild printed \(ended.printed.debugDescription), want the words of the refusal"
+      )
+    }
+  }
+
+  /// 1c0afcc0baf4ab91, jsonb01.test 5.0 and 5.1: the text that json_set(), json_insert() or json_replace() gives was kept with the
+  /// JSONB that the edit had made, which can differ from what the same text is read into, and the index on jsonb() was written
+  /// from it: the row was then not found by that index. A text of less than 100 bytes is not kept, so each here is longer.
+  @Test func anIndexOnJsonbFitsItsTableAfterAnUpdateByAFunctionThatEditsJson() async throws {
+    try await inANewDatabase { tx in
+      try tx.execute("CREATE TABLE o (id INTEGER PRIMARY KEY, doc TEXT)")
+      try tx.execute("CREATE INDEX o1 ON o (jsonb(doc))")
+      try tx.execute("CREATE INDEX o2 ON o (jsonb_set(doc, '$.x', 1))")
+      try tx.execute(
+        """
+        WITH c(n) AS (VALUES (1), (2), (3))
+          INSERT INTO o SELECT n, json_object('status', 'open', 'note', hex(zeroblob(50))) FROM c
+        """)
+      try tx.execute("UPDATE o SET doc = json_set(doc, '$.status', 'paid') WHERE id = 1")
+      try tx.execute("UPDATE o SET doc = json_insert(doc, '$.extra', 'x\"y') WHERE id = 2")
+      try tx.execute("UPDATE o SET doc = json_replace(doc, '$.status', 'done') WHERE id = 3")
+      let check: [String] = try tx.values("PRAGMA integrity_check")
+      #expect(check == ["ok"])
+      let found: [Int] = try tx.values(
+        """
+        SELECT id FROM o WHERE jsonb(doc) IN (SELECT jsonb(doc) FROM o NOT INDEXED) ORDER BY id
+        """)
+      #expect(found == [1, 2, 3])
     }
   }
 }

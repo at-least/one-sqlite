@@ -1,0 +1,57 @@
+Check-in: https://sqlite.org/src/info/de7c74860b
+Parent: https://sqlite.org/src/info/8b17c279e3
+Day: 2026-12-30
+Branch: trunk
+Changes: src/pager.c
+Changes: src/pager.h
+Bug: https://sqlite.org/bugs/forumpost/2026-12-27T11:15:30Z
+Goes-With: Tests/OneSQLiteTests/LeavingWalTests.swift, the test: func aRowCommittedByAnotherConnectionStaysWhereAConnectionWithOlderPagesLeavesWalMode
+
+Carried as one of whose fault SQLite says that it can damage a database, though OSV names no vulnerability for it: a row that
+another connection committed is lost, and an index is made wrong. Two of its three hunks do not apply by themselves: the source
+has a space at the end of one line of the first, and the amalgamation writes SQLITE_PRIVATE before sqlite3PagerCloseWal() in both,
+with three spaces after it in the part of pager.h. With those written as the amalgamation has them they applied. The lines that
+this patch adds and removes are those of SQLite's two diffs but for that, compared by a program.
+
+No statement of the package leaves WAL mode, as each runs within a transaction, where SQLite refuses the change, so a program
+with this package cannot meet the fault by its API. LeavingWalTests holds it over the library as this package builds it, by two
+connections of SQLite's own. SQLite's own case is walmode.test at de7c74860b.
+
+SQLite's words:
+  When leaving WAL mode, set Pager.dbFileVers to an invalid value so that the
+  page cache is reset at the next shared lock. A WAL commit that does not
+  write page 1 leaves the change counter unchanged, so the cache could
+  otherwise hold pages older than that commit, and the next write would undo it.
+  Bug 2026-12-27T11:15:30Z
+
+--- a/Sources/CSQLite/sqlite3.c
++++ b/Sources/CSQLite/sqlite3.c
+@@ -17260,7 +17260,7 @@ SQLITE_PRIVATE   int sqlite3PagerCheckpoint(Pager *pPager, sqlite3*, int, int*,
+ SQLITE_PRIVATE   int sqlite3PagerWalSupported(Pager *pPager);
+ SQLITE_PRIVATE   int sqlite3PagerWalCallback(Pager *pPager);
+ SQLITE_PRIVATE   int sqlite3PagerOpenWal(Pager *pPager, int *pisOpen);
+-SQLITE_PRIVATE   int sqlite3PagerCloseWal(Pager *pPager, sqlite3*);
++SQLITE_PRIVATE   int SQLITE_NOINLINE sqlite3PagerCloseWal(Pager *pPager, sqlite3*);
+ # ifdef SQLITE_ENABLE_SNAPSHOT
+ SQLITE_PRIVATE   int sqlite3PagerSnapshotGet(Pager*, sqlite3_snapshot **ppSnapshot);
+ SQLITE_PRIVATE   int sqlite3PagerSnapshotOpen(Pager*, sqlite3_snapshot *pSnapshot);
+@@ -68076,7 +68076,7 @@ SQLITE_PRIVATE int sqlite3PagerOpenWal(
+ ** error (SQLITE_BUSY) is returned and the log connection is not closed.
+ ** If successful, the EXCLUSIVE lock is not released before returning.
+ */
+-SQLITE_PRIVATE int sqlite3PagerCloseWal(Pager *pPager, sqlite3 *db){
++SQLITE_PRIVATE int SQLITE_NOINLINE sqlite3PagerCloseWal(Pager *pPager, sqlite3 *db){
+   int rc = SQLITE_OK;
+ 
+   assert( pPager->journalMode==PAGER_JOURNALMODE_WAL );
+@@ -68108,6 +68108,10 @@ SQLITE_PRIVATE int sqlite3PagerCloseWal(Pager *pPager, sqlite3 *db){
+                            pPager->pageSize, (u8*)pPager->pTmpSpace);
+       pPager->pWal = 0;
+       pagerFixMaplimit(pPager);
++
++      /* The cache might be older than the last WAL commit, which need not
++      ** change the change counter.  Reset it at the next shared lock. */
++      memset(pPager->dbFileVers, 0xff, sizeof(pPager->dbFileVers));
+       if( rc && !pPager->exclusiveMode ) pagerUnlockDb(pPager, SHARED_LOCK);
+     }
+   }

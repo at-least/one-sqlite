@@ -1,0 +1,76 @@
+Check-in: https://sqlite.org/src/info/a920708e936e
+Parent: https://sqlite.org/src/info/36e9fb5730
+Day: 2026-12-29
+Branch: trunk
+Changes: src/expr.c
+Bug: https://sqlite.org/bugs/forumpost/2026-12-29T19:00:38Z
+CVE: CVE-2026-162442
+Goes-With: Package.swift, the target with its comment: name: "OneSQLiteColumnChainChild"
+Goes-With: Sources/OneSQLiteColumnChainChild/main.swift
+Goes-With: Tests/OneSQLiteAcceptanceTests/SQLiteCheckInTests.swift, the test: func aLongChainOfGeneratedColumnsIsRefusedAndTheProcessStaysWhole
+Goes-With: Tests/OneSQLiteAcceptanceTests/SQLiteCheckInTests.swift, the test: func generatedColumnsThatDoNotReadEachOtherAreReadHoweverManyTheyAre
+Goes-With: Tests/RepositoryTests/BoundTests.swift, the child's name: "OneSQLiteColumnChainChild"
+
+Two of the three hunks do not apply by themselves: their lines have `u32 nErr = pParse->nErr;` and those of bClrSubtype, which
+ca59ebaf9ed4 and ae48c7f3eafb wrote after 3.55.0 and no patch here carries. With the release's `int nErr = pParse->nErr;` in the
+place of the first, and the second left out, they applied. The lines that this patch adds and removes are those of SQLite's
+diff, compared by a program.
+
+SQLiteCheckInTests holds it by OneSQLiteColumnChainChild, a program of its own: without the change the process ends by a fault of
+its stack, as no limit of SQLite's counts the levels of a chain. SQLite's own case, misc005.sql 3100 to 3120 at a920708e936e,
+lowers the limit of the depth of expressions instead, which the package has no way to do. That a column's height is taken off
+the count again once it is coded, all of it, is held by a table of twelve columns that do not read each other, whose heights are
+more than the limit together and far less each.
+
+SQLite's words:
+  When coding a generated column, count the height of its expression, not just
+  one level, against SQLITE_LIMIT_EXPR_DEPTH. A short chain of generated
+  columns, each with a deeply nested expression, could otherwise recurse deep
+  enough to overflow the stack.
+  Bug 2026-12-29T19:00:38Z.
+
+--- a/Sources/CSQLite/sqlite3.c
++++ b/Sources/CSQLite/sqlite3.c
+@@ -119739,24 +119739,29 @@ SQLITE_PRIVATE void sqlite3ExprCodeGeneratedColumn(
+   int iAddr;
+   Vdbe *v = pParse->pVdbe;
+   int nErr = pParse->nErr;
++  Expr *pExpr = sqlite3ColumnExpr(pTab,pCol);
++#if SQLITE_MAX_EXPR_DEPTH>0
++  int nDepth = 1 + (ALWAYS(pExpr!=0) ? pExpr->nHeight : 0);
++#endif
+   assert( v!=0 );
+   assert( pParse->iSelfTab!=0 );
+ #if SQLITE_MAX_EXPR_DEPTH>0
+   /* Limit the depth of generated columns that depend on other generated
+-  ** columns, to avoid a stack overflow. */
+-  if( pParse->nNestSel >= pParse->db->aLimit[SQLITE_LIMIT_EXPR_DEPTH] ){
++  ** columns, to avoid a stack overflow.  Each column counts for the
++  ** height of its expression, since coding it recurses that deep. */
++  if( pParse->nNestSel+nDepth > pParse->db->aLimit[SQLITE_LIMIT_EXPR_DEPTH] ){
+     sqlite3ErrorMsg(pParse, "generated columns nested too deep");
+     pParse->db->errByteOffset = -1;
+     return;
+   }
+-  pParse->nNestSel++;
++  pParse->nNestSel += nDepth;
+ #endif
+   if( pParse->iSelfTab>0 ){
+     iAddr = sqlite3VdbeAddOp3(v, OP_IfNullRow, pParse->iSelfTab-1, 0, regOut);
+   }else{
+     iAddr = 0;
+   }
+-  sqlite3ExprCodeCopy(pParse, sqlite3ColumnExpr(pTab,pCol), regOut);
++  sqlite3ExprCodeCopy(pParse, pExpr, regOut);
+   if( (pCol->colFlags & COLFLAG_VIRTUAL)!=0
+    && (pTab->tabFlags & TF_Strict)!=0
+   ){
+@@ -119769,7 +119774,7 @@ SQLITE_PRIVATE void sqlite3ExprCodeGeneratedColumn(
+   if( iAddr ) sqlite3VdbeJumpHere(v, iAddr);
+   if( pParse->nErr>nErr ) pParse->db->errByteOffset = -1;
+ #if SQLITE_MAX_EXPR_DEPTH>0
+-  pParse->nNestSel--;
++  pParse->nNestSel -= nDepth;
+   assert( pParse->nNestSel>=0 );
+ #endif
+ }
