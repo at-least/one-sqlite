@@ -18,14 +18,14 @@ import Testing
     /// The target of a file under Tests: `Tests/<target>`.
     var target: String { file.split(separator: "/").prefix(2).joined(separator: "/") }
 
-    /// Each one in `files`, which are paths from the root of the package.
-    static func each(in files: [String]) throws -> [Declaration] {
+    /// Each one in `sources`, which are the Swift files under Tests by their paths from the root of the package.
+    static func each(in sources: [String: String]) -> [Declaration] {
       // a line that begins a declaration: its indentation, its attributes, its modifiers, the keyword and the name
       let pattern =
         #/(?m)^([ \t]*)((?:@[\w.]+(?:\([^()\n]*\))?[ \t]*)*(?:(?:public|private|fileprivate|internal|final|static|override|indirect|mutating|nonisolated|isolated)[ \t]+)*(?:func|struct|class|enum|actor|extension|protocol)[ \t]+([A-Za-z_][A-Za-z0-9_]*))/#
       var all: [Declaration] = []
-      for file in files {
-        let whole = try text(of: file, in: packageRoot)
+      for file in sources.sorted(by: { $0.key < $1.key }) {
+        let whole = file.value
         let characters = Array(whole)
         // the number in `characters` of each character of `whole`
         var number: [String.Index: Int] = [:]
@@ -37,7 +37,7 @@ import Testing
           let code = Self.code(of: characters, from: start)
           all.append(
             Declaration(
-              file: file, name: String(found.3),
+              file: file.key, name: String(found.3),
               isPrivate: first.contains(#/\b(?:private|fileprivate)\b/#),
               code: code, at: start))
         }
@@ -188,78 +188,197 @@ import Testing
     @Test func theGateStopsNoTestsBeforeAWaitThatNeverEndsHasSaidSo() throws {
       let gate = try JSONDecoder().decode(
         Gate.self, from: Data(try text(of: "one-gate.json", in: packageRoot).utf8))
-      let runs = gate.parts.flatMap { $0.checks + $0.steps }.filter { $0.tests != nil }
-      try #require(!runs.isEmpty, "one-gate.json has no swift-test, which this test reads")
-      let limit = testLimitInMinutes * 60
-      let declarations = try Declaration.each(in: swiftFiles(under: "Tests"))
-      let waiting = Self.waiting(declarations)
-      for run in runs {
-        let name = run.step ?? run.check ?? "without a name"
-        let bound = try #require(
-          run.stopsAfter,
-          "one-gate.json: \(name) runs tests and has no stops-after: write one of more than \(limit) seconds"
-        )
-        #expect(
-          bound > limit,
-          "one-gate.json: \(name) is stopped after \(bound) seconds, and one test may last \(limit) (testLimitInMinutes of TestSupport): write a longer stops-after"
-        )
-        let silence = try #require(
-          run.stopsWhenSilent,
-          "one-gate.json: \(name) runs tests and has no stops-when-silent: write one above the longest wait that a test of it makes by TestSupport, which this test names where it is under that"
-        )
-        let files = try files(of: run, declarations: declarations)
-        let reached = declarations.filter { files.contains($0.file) }.sorted { $0.name < $1.name }
-        if let long = reached.first(where: { waiting.long.contains($0) }) {
-          #expect(
-            silence >= 2 * patienceInSeconds + patienceInSeconds,
-            "one-gate.json: \(name) is ended where no test began or ended for \(silence) seconds, and a test of it reaches \(long.file): \(long.name), which waits by patienceForLongWork or longerThanPatience (\(2 * patienceInSeconds) s): write stops-when-silent of at least \(2 * patienceInSeconds + patienceInSeconds), the wait and the patience that the steps before it may take"
-          )
-        } else if let byPatience = reached.first(where: { waiting.byPatience.contains($0) }) {
-          #expect(
-            silence >= patienceInSeconds + patienceInSeconds,
-            "one-gate.json: \(name) is ended where no test began or ended for \(silence) seconds, and a test of it reaches \(byPatience.file): \(byPatience.name), which waits by patience (\(patienceInSeconds) s): write stops-when-silent of at least \(patienceInSeconds + patienceInSeconds), the wait and the patience that the steps before it may take"
-          )
+      let faults = Self.faults(of: gate, in: try swiftSources(under: "Tests"))
+      try #require(faults.isEmpty, "\(faults.joined(separator: "\n"))")
+    }
+
+    struct Planted: Sendable, CustomTestStringConvertible {
+      let testDescription: String
+      /// The checks of one-gate.json and its steps, as the JSON of each list.
+      var checks = "[]"
+      var steps = "[]"
+      /// What `faults(of:in:)` says of it, each fault whole.
+      let faults: [String]
+    }
+
+    /// The files of the target Planted, which the planted gates test: a test that waits by `patience` and one that waits long.
+    private static let planted: [String: String] = [
+      "Tests/Planted/S.swift":
+        #"@Test func byPatience() async throws { try await until({ true }, awaiting: "planted") }"#,
+      "Tests/Planted/L.swift": #"@Test func long() async throws { let within = patienceForLongWork }"#,
+    ]
+
+    @Test(arguments: [
+      Planted(
+        testDescription: "no swift-test at all", checks: "[]",
+        faults: ["one-gate.json has no swift-test, which this test reads"]),
+      Planted(
+        testDescription: "a check without stops-after",
+        checks:
+          #"[{"check": "planted", "swift-test": {"package": ".", "targets": ["Planted"], "suites": ["S"]}, "stops-when-silent": 360}]"#,
+        faults: [
+          "one-gate.json: planted runs tests and has no stops-after: write one of more than 240 seconds"
+        ]),
+      Planted(
+        testDescription: "a check stopped after the limit of one test",
+        checks:
+          #"[{"check": "planted", "swift-test": {"package": ".", "targets": ["Planted"], "suites": ["S"]}, "stops-after": 240, "stops-when-silent": 360}]"#,
+        faults: [
+          "one-gate.json: planted is stopped after 240 seconds, and one test may last 240 (testLimitInMinutes of TestSupport): write a longer stops-after"
+        ]),
+      Planted(
+        testDescription: "a check without stops-when-silent",
+        checks:
+          #"[{"check": "planted", "swift-test": {"package": ".", "targets": ["Planted"], "suites": ["S"]}, "stops-after": 300}]"#,
+        faults: [
+          "one-gate.json: planted runs tests and has no stops-when-silent: write one above the longest wait that a test of it makes by TestSupport, which this test names where it is under that"
+        ]),
+      Planted(
+        testDescription: "a run without a name and without either bound",
+        checks: #"[{"swift-test": {"package": ".", "targets": ["Planted"]}}]"#,
+        faults: [
+          "one-gate.json: without a name runs tests and has no stops-after: write one of more than 240 seconds",
+          "one-gate.json: without a name runs tests and has no stops-when-silent: write one above the longest wait that a test of it makes by TestSupport, which this test names where it is under that",
+        ]),
+      Planted(
+        testDescription: "tests that wait by patience, ended before the wait and the patience before it",
+        checks:
+          #"[{"check": "planted", "swift-test": {"package": ".", "targets": ["Planted"], "suites": ["S"]}, "stops-after": 300, "stops-when-silent": 239}]"#,
+        faults: [
+          "one-gate.json: planted is ended where no test began or ended for 239 seconds, and a test of it reaches Tests/Planted/S.swift:byPatience, which waits by patience (120 s): write stops-when-silent of at least 240, the wait and the patience that the steps before it may take"
+        ]),
+      Planted(
+        testDescription: "tests that wait long, ended before the wait and the patience before it",
+        steps:
+          #"[{"step": "planted step", "swift-test": {"package": ".", "targets": ["Planted"]}, "stops-after": 300, "stops-when-silent": 359}]"#,
+        faults: [
+          "one-gate.json: planted step is ended where no test began or ended for 359 seconds, and a test of it reaches Tests/Planted/L.swift:long, which waits by patienceForLongWork or longerThanPatience (240 s): write stops-when-silent of at least 360, the wait and the patience that the steps before it may take"
+        ]),
+      Planted(
+        testDescription: "a suite whose file is not there",
+        checks:
+          #"[{"check": "planted", "swift-test": {"package": ".", "targets": ["Planted"], "suites": ["Missing"]}, "stops-after": 300, "stops-when-silent": 360}]"#,
+        faults: [
+          "one-gate.json: planted names the suite Missing of Planted, and no file of Tests/Planted/Missing.swift is there: name the file as the suite"
+        ]),
+      Planted(
+        testDescription: "bounds that hold, over each file of the target",
+        checks:
+          #"[{"check": "planted", "swift-test": {"package": ".", "targets": ["Planted"]}, "stops-after": 300, "stops-when-silent": 360}]"#,
+        faults: []),
+      Planted(
+        testDescription: "bounds that hold, over the suite that waits by patience",
+        checks:
+          #"[{"check": "planted", "swift-test": {"package": ".", "targets": ["Planted"], "suites": ["S"]}, "stops-after": 241, "stops-when-silent": 240}]"#,
+        faults: []),
+    ])
+    func eachGateThatStopsATestBeforeItsWaitHasSaidSoIsRefused(_ planted: Planted) throws {
+      let gate = try JSONDecoder().decode(
+        Gate.self,
+        from: Data(
+          #"{"parts": [{"checks": \#(planted.checks), "steps": \#(planted.steps)}]}"#.utf8))
+      #expect(Self.faults(of: gate, in: Self.planted) == planted.faults)
+    }
+
+    /// What keeps `gate` from stopping no test of the files under Tests before a wait that never ends has said so: each run of it
+    /// that tests is stopped after more than the limit of one test, and ended where no test began or ended only above the longest
+    /// wait that a test of it reaches, which `waits` and `longWaits` name.
+    private static func faults(of gate: Gate, in sources: [String: String]) -> [String] {
+      let runs = gate.parts.flatMap { $0.checks + $0.steps }.compactMap { run in
+        run.tests.map {
+          (name: run.step ?? run.check ?? "without a name", tests: $0, stopsAfter: run.stopsAfter,
+            stopsWhenSilent: run.stopsWhenSilent)
         }
       }
-    }
-
-    /// The files whose declarations the tests of `run` reach: those of each suite it names, `Tests/<target>/<Suite>.swift` in the
-    /// first of its targets that has it, or of each of its targets where it names no suite.
-    private func files(of run: Gate.Run, declarations: [Declaration]) throws -> Set<String> {
-      let name = run.step ?? run.check ?? "without a name"
-      let tests = try #require(run.tests, "one-gate.json: \(name) has a swift-test")
-      if let suites = tests.suites {
-        return Set(
-          try suites.map { suite in
-            let file = tests.targets.map { "Tests/\($0)/\(suite).swift" }.first {
-              FileManager.default.fileExists(atPath: packageRoot.appending(path: $0).path)
-            }
-            return try #require(
-              file,
-              "one-gate.json: \(name) names the suite \(suite) of \(tests.targets), and no file Tests/<target>/\(suite).swift is there: name the file as the suite"
+      guard !runs.isEmpty else { return ["one-gate.json has no swift-test, which this test reads"] }
+      let limit = testLimitInMinutes * 60
+      let declarations = Declaration.each(in: sources)
+      let waiting = Self.waiting(declarations)
+      return runs.flatMap { run -> [String] in
+        let name = run.name
+        var faults: [String] = []
+        if let bound = run.stopsAfter {
+          if bound <= limit {
+            faults.append(
+              "one-gate.json: \(name) is stopped after \(bound) seconds, and one test may last \(limit) (testLimitInMinutes of TestSupport): write a longer stops-after"
             )
-          })
+          }
+        } else {
+          faults.append(
+            "one-gate.json: \(name) runs tests and has no stops-after: write one of more than \(limit) seconds")
+        }
+        guard let silence = run.stopsWhenSilent else {
+          faults.append(
+            "one-gate.json: \(name) runs tests and has no stops-when-silent: write one above the longest wait that a test of it makes by TestSupport, which this test names where it is under that"
+          )
+          return faults
+        }
+        switch files(of: run.tests, named: name, among: Set(sources.keys)) {
+        case .noFileOfASuite(let why):
+          faults.append(why)
+        case .files(let files):
+          let reached = declarations.filter { files.contains($0.file) }.sorted { $0.name < $1.name }
+          if let long = reached.first(where: { waiting.long.contains($0) }) {
+            if silence < 2 * patienceInSeconds + patienceInSeconds {
+              faults.append(
+                "one-gate.json: \(name) is ended where no test began or ended for \(silence) seconds, and a test of it reaches \(long.file):\(long.name), which waits by patienceForLongWork or longerThanPatience (\(2 * patienceInSeconds) s): write stops-when-silent of at least \(2 * patienceInSeconds + patienceInSeconds), the wait and the patience that the steps before it may take"
+              )
+            }
+          } else if let byPatience = reached.first(where: { waiting.byPatience.contains($0) }),
+            silence < patienceInSeconds + patienceInSeconds
+          {
+            faults.append(
+              "one-gate.json: \(name) is ended where no test began or ended for \(silence) seconds, and a test of it reaches \(byPatience.file):\(byPatience.name), which waits by patience (\(patienceInSeconds) s): write stops-when-silent of at least \(patienceInSeconds + patienceInSeconds), the wait and the patience that the steps before it may take"
+            )
+          }
+        }
+        return faults
       }
-      return Set(
-        declarations.map(\.file).filter { file in
-          tests.targets.contains { file.hasPrefix("Tests/\($0)/") }
-        })
     }
 
-    /// The paths from the root of the package of each Swift file under `folder`, which is one too.
-    private func swiftFiles(under folder: String) throws -> [String] {
+    /// The files whose declarations the tests of a run reach, or why a suite it names has no file.
+    private enum Reached {
+      case files(Set<String>)
+      case noFileOfASuite(String)
+    }
+
+    /// The files whose declarations the tests of a run reach, of the `tests` it names and by its `name`: those of each suite it
+    /// names, `Tests/<target>/<Suite>.swift` in the first of its targets that has it, or of each of its targets where it names
+    /// no suite.
+    private static func files(
+      of tests: Gate.Run.Tests, named name: String, among files: Set<String>
+    ) -> Reached {
+      if let suites = tests.suites {
+        var ofSuites: Set<String> = []
+        for suite in suites {
+          let paths = tests.targets.map { "Tests/\($0)/\(suite).swift" }
+          guard let file = paths.first(where: files.contains) else {
+            return .noFileOfASuite(
+              "one-gate.json: \(name) names the suite \(suite) of \(tests.targets.joined(separator: ", ")), and no file of \(paths.joined(separator: ", ")) is there: name the file as the suite"
+            )
+          }
+          ofSuites.insert(file)
+        }
+        return .files(ofSuites)
+      }
+      return .files(files.filter { file in tests.targets.contains { file.hasPrefix("Tests/\($0)/") } })
+    }
+
+    /// The source of each Swift file under `folder`, by its path from the root of the package.
+    private func swiftSources(under folder: String) throws -> [String: String] {
       guard
         let enumerator = FileManager.default.enumerator(
           atPath: packageRoot.appending(path: folder).path)
       else {
         throw TestSupportFailure(
-          "swiftFiles(under: \(folder)) got no enumerator for \(packageRoot.path): look whether the folder is there"
+          "swiftSources(under: \(folder)) got no enumerator for \(packageRoot.path): look whether the folder is there"
         )
       }
-      return enumerator.compactMap { $0 as? String }.filter { $0.hasSuffix(".swift") }.map {
-        "\(folder)/\($0)"
+      var sources: [String: String] = [:]
+      for case let file as String in enumerator where file.hasSuffix(".swift") {
+        sources["\(folder)/\(file)"] = try text(of: "\(folder)/\(file)", in: packageRoot)
       }
-      .sorted()
+      return sources
     }
 
     /// Of the declarations under Tests, those that wait by `patience` and those that wait long: a declaration that calls one of
@@ -269,7 +388,6 @@ import Testing
       byPatience: Set<Declaration>, long: Set<Declaration>
     ) {
       let byName = Dictionary(grouping: declarations, by: \.name)
-      // each declaration with the names it calls and what they are among the declarations
       let calls = declarations.map { declaration in
         let called = declaration.calledNames
         return (declaration, called, declaration.callees(of: called, byName: byName))
