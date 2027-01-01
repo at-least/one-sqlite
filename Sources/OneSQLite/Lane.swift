@@ -367,9 +367,9 @@ final class Job<T: Sendable>: Sendable {
     return refusal == nil
   }
 
-  /// What tells the caller of `error`, where it waits for the job as it was made or is queued: then the job is refused, nothing more is
-  /// begun for it, and whoever runs what this gives tells the caller. Nil where the caller was told already, or the body runs.
-  func refusal(_ error: any Error) -> Lane.TellingTheCaller? {
+  /// Refuses the job where its caller waits for it as it was made or is queued: nothing more is begun for it. Gives what tells the caller of
+  /// `error`, for whoever called this to run. Nil where the caller was told already, or the body runs.
+  func refuseWithoutTelling(_ error: any Error) -> Lane.TellingTheCaller? {
     state.withLock { state in
       switch state {
       case .made:
@@ -383,10 +383,10 @@ final class Job<T: Sendable>: Sendable {
     }
   }
 
-  /// `refusal(_:)`, told at once: by a caller that is cancelled or past its limit, from its own task, and by a lane that takes no call. None
-  /// of them is a call a thread runs, so the lane's count is not theirs to take it off; a job that a thread has taken and whose `begin`
-  /// waits for a lock stays on the count until the thread has undone and ended its frame, with the connection until then.
-  func refuse(_ error: any Error) { refusal(error)?() }
+  /// `refuseWithoutTelling(_:)`, and the caller told at once: by a caller that is cancelled or past its limit, from its own task, and by a lane
+  /// that takes no call. None of them is a call a thread runs, so the lane's count is not theirs to take it off; a job that a thread has taken
+  /// and whose `begin` waits for a lock stays on the count until the thread has undone and ended its frame, with the connection until then.
+  func refuse(_ error: any Error) { refuseWithoutTelling(error)?() }
 
   /// Stops the statement that the body runs, and does nothing where none runs. Once the body has ended the connection is the
   /// package's own again, then another call's, and closed at last: none of these is stopped, as the lock is held while the
@@ -403,7 +403,7 @@ final class Job<T: Sendable>: Sendable {
     on connection: Connection, in frame: Lane.Frame, unless refusal: RefusalByItsFiles?
   ) -> Lane.TellingTheCaller? {
     guard isQueued else { return nil }
-    if let refused = refusal?.beforeTheBody() { return self.refusal(refused) }
+    if let refused = refusal?.beforeTheBody() { return self.refuseWithoutTelling(refused) }
     var endedTheWait: SQLiteError?
     do {
       // here alone: once the body runs, its caller waits for its end, and so does each wait for a lock
@@ -418,7 +418,7 @@ final class Job<T: Sendable>: Sendable {
     } catch {
       frame.undo(connection)
       frame.end(connection)
-      return self.refusal(
+      return self.refuseWithoutTelling(
         refusal?.inPlaceOfTheErrorOfTheBegin(error, whoseWaitWasEndedBy: endedTheWait) ?? error)
     }
     var work: Work?

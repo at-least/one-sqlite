@@ -78,7 +78,7 @@ private final class OnTheResumingThread: TaskExecutor {
   /// `close(waitingAtMost:)` is made, and a program makes one with `.zero` right after the `await` of its last call, of which the
   /// documentation says that it closes then. The caller's task here runs on the lane's thread from its resumption, and looks at the lane
   /// before that thread goes on: so the order is made on purpose in which a close was told `.stillOpenAsCallsRun` for a call that had
-  /// ended, as `CloseWithABoundTests.aBoundOfZeroClosesADatabaseWithNoCallUnderWay` met it in 2 of 6 runs.
+  /// ended.
   @Test(arguments: WayACallEnds.allCases)
   func aCallerThatHasItsAnswerFindsItsCallOffTheCountOfTheLane(_ way: WayACallEnds) async throws {
     try await withScratch { folder in
