@@ -2035,7 +2035,11 @@ private struct FilesAreLostOrDamaged: Error {}
 
     /// By README's `stopTheWorkAndEnd`, whose first look finds every file, and whose second one, right after the open for the
     /// questions, finds the log lost. To have a moment between the two, the path that it is given is that of another database, which a
-    /// program holds locked until the log is deleted: so the open waits. That database is closed, with what its log had.
+    /// program holds locked until the log is deleted: so the open waits, as long as a wait of the test may. The holder's last command
+    /// reads a FIFO whose writing end this process alone holds, and kills the program once it has read to its end: a task closes the
+    /// FIFO once the log is deleted, and where the program ends before that, the system closes it at the process's end, so the holder is
+    /// killed on every way out, and as one killed it leaves the log of the other database as it was. That database is then closed by the
+    /// program, with what its log had: the last expectations tell it by the log that is gone and the table that is in the file.
     @Test func aLossAsThePathIsOpenedForTheQuestionsLeavesThemUnaskedAndClosesTheSecondDatabase()
       async throws
     {
@@ -2044,32 +2048,54 @@ private struct FilesAreLostOrDamaged: Error {}
           at: folder.appending(path: "saved"), withIntermediateDirectories: false)
         await #expect(processExitsWith: .exitCode(75)) { [folder = folder as URL] in
           let held = folder.appending(path: "held.db").path
+          let input = folder.appending(path: "holder-input").path
+          guard unsafe mkfifo(input, 0o600) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+          }
+          // Opened for writing before the holder starts, over a reading end of this process's own that is closed at once: open()
+          // refuses a writing end with none. From here the end is this process's, whichever way the test goes. O_CLOEXEC: the
+          // holder would inherit the writing end, and its cat would never see the end of its input
+          let forReading = unsafe open(input, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+          let toHolder =
+            forReading >= 0 ? unsafe open(input, O_WRONLY | O_NONBLOCK | O_CLOEXEC) : -1
+          guard forReading >= 0, toHolder >= 0 else {
+            let code = errno
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+          }
+          close(forReading)
           let holder = try Child(
             try productsFolder().appending(path: "sqlite3").path,
             arguments: [
               held, "PRAGMA locking_mode = EXCLUSIVE", "PRAGMA journal_mode = WAL",
               "CREATE TABLE \"h\" (\"x\" INTEGER) STRICT",
-              ".shell echo it holds the file; kill -STOP $PPID",
+              ".shell echo it holds the file",
+              ".shell cat < '\(input)'; kill -KILL $PPID",
             ])
-          // what sqlite3 prints of the two pragmas can come before it, or never, as sqlite3 is killed
-          while let line = try await holder.nextLine(), line != "it holds the file" {}
-          let db = try await freshDatabase(folder)
+          // what sqlite3 prints of the two pragmas is held in its buffer to its end: the line comes from echo, a program of its own
+          let line = try await holder.nextLine()
+          try #require(
+            line == "it holds the file",
+            "the holder of \(held) printed \(line.debugDescription) first, wanted \"it holds the file\" from its echo: where it printed nil it ended, as sqlite3 could not open the file or run its commands; look at what it wrote to the standard error"
+          )
+          let db = try await freshDatabase(folder, busyTimeout: longerThanPatience)
           try await db.emptyWriteAheadLog()
           try await db.write { tx in try tx.execute("INSERT INTO \"t\" (\"x\") VALUES (7)") }
+          // Its end is seen by nobody, as stopTheWorkAndEnd ends this process. Nothing hangs on it beyond the holder's input,
+          // which the system ends where this process ends before the task does
           Task {
+            defer { _ = close(toHolder) }
             do {
               try await until(
                 { try openPaths().contains { $0.hasSuffix("/held.db") } },
                 awaiting: "the open for the questions")
               try FileManager.default.removeItem(at: folder.appending(path: "test.db-wal"))
             } catch { Issue.record("the log could not be deleted during the open: \(error)") }
-            do { _ = try holder.kill() } catch { Issue.record(error) }
           }
           await Program(told: folder.appending(path: "told")).stopTheWorkAndEnd(
             db, at: held, remembering: DamageThatACheckFound(), watching: Task {},
             highestKeys: { [("SELECT max(\"x\") FROM \"h\"", 1001)] },
             rows: { _ in ([Self.rowOfT(7)], "The keys: t 7") },
-            before: .now + .seconds(patienceInSeconds), copyLasts: .zero,
+            before: .now + longerThanPatience + .seconds(patienceInSeconds), copyLasts: .zero,
             into: [folder.appending(path: "saved").path])
         }
         let told = try String(contentsOf: folder.appending(path: "told"), encoding: .utf8)

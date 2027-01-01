@@ -13,21 +13,31 @@ enum EndOfAConnection: Sendable {
 }
 
 final class Lane: Sendable {
+  /// What a thread runs on a connection: a call, which gives what tells its caller, for the lane to run once the call is off `callsUnderWay`.
+  typealias Run = @Sendable (Connection) -> TellingTheCaller?
+
+  /// What tells a call's caller that its call ended. The lane runs it once the call is off `callsUnderWay`, and never before: a caller that
+  /// has its answer finds no call of its own under way, so a `close(waitingAtMost: .zero)` made right after the call's `await` closes, as its
+  /// documentation says, and is not told `.stillOpenAsCallsRun` for a call that ended. Nil where the caller was told already, by a refusal.
+  typealias TellingTheCaller = @Sendable () -> Void
+
   private struct State {
     /// The calls that wait for a thread, but for those in `jobsBeforeOrdinary`, in the order called. No number bounds the two and
     /// none is refused for their count: each has a caller that waits for it, so there are as many as the program has calls under
     /// way. One whose caller was cancelled, or whose limit passed, stays until its turn as an empty `Job`: its body went as its
     /// caller was told. So the empty ones alone can outnumber the callers, as where `jobsBeforeOrdinary` is never empty for long.
-    var ordinaryJobs = FirstInFirstOut<@Sendable (Connection) -> Void>()
+    var ordinaryJobs = FirstInFirstOut<Run>()
     /// The writes called with `SQLiteWriteTurn.beforeOrdinaryWritesThatWait`, in the order called: none of `ordinaryJobs` is
     /// taken while one waits here, however long that is.
-    var jobsBeforeOrdinary = FirstInFirstOut<@Sendable (Connection) -> Void>()
+    var jobsBeforeOrdinary = FirstInFirstOut<Run>()
     /// False while a close waits here for the calls made before it, and once the lane is closed.
     var takesCalls = true
     var isClosed = false
     /// Set where a caller said so, and never taken back: otherwise the connection that writes stays open where a file is lost.
     var givesUpLostFiles = false
-    /// The number of each call that a thread runs now, by the order in which the threads took them: no more than there are threads.
+    /// The number of each call that a thread runs now, by the order in which the threads took them: no more than there are threads. A
+    /// thread takes the number of its call off before it tells the caller (`TellingTheCaller`), so a caller that has its answer finds none
+    /// under way here.
     var callsUnderWay: Set<UInt64> = []
     var callsTaken: UInt64 = 0
     var hasNoCall: Bool {
@@ -137,7 +147,8 @@ final class Lane: Sendable {
         guard !state.isClosed else { return false }
         state.ordinaryJobs.append { connection in
           connection.beginACall(toldTo: nil)
-          continuation.resume(returning: work(connection))
+          let answer = work(connection)
+          return { continuation.resume(returning: answer) }
         }
         return true
       }
@@ -233,7 +244,7 @@ final class Lane: Sendable {
           if let refused = refusal?.beforeTheBody(), takesCalls { return job.refuse(refused) }
           let isTaken = enqueue(turn) { connection in
             connection.beginACall(toldTo: listener)
-            job.run(on: connection, in: frame, unless: refusal)
+            return job.run(on: connection, in: frame, unless: refusal)
           }
           if !isTaken { job.refuse(SQLiteError.closed) }
         }
@@ -245,9 +256,7 @@ final class Lane: Sendable {
 
   private var takesCalls: Bool { queue.withLock(\.takesCalls) }
 
-  private func enqueue(_ turn: SQLiteWriteTurn, _ job: @escaping @Sendable (Connection) -> Void)
-    -> Bool
-  {
+  private func enqueue(_ turn: SQLiteWriteTurn, _ job: @escaping Run) -> Bool {
     let taken = queue.withLock { state in
       guard state.takesCalls else { return false }
       switch turn {
@@ -261,7 +270,7 @@ final class Lane: Sendable {
   }
 
   private enum Next {
-    case job(@Sendable (Connection) -> Void, number: UInt64)
+    case job(Run, number: UInt64)
     case nothing
     case closed(givesUpLostFiles: Bool, isToldToACaller: Bool)
   }
@@ -283,11 +292,13 @@ final class Lane: Sendable {
       }
       switch next {
       case .job(let run, let number):
-        run(connection)
+        let telling = run(connection)
+        // off the count before the caller is told, which may close at once with a bound that has passed and is to find nothing under way
         let tell = queue.withLock { state in
           state.callsUnderWay.remove(number)
           return state.hasNoCall ? state.whenNoCallIsLeft : nil
         }
+        telling?()
         tell?()
       case .nothing: break
       case .closed(givesUpLostFiles: true, _):
@@ -356,20 +367,26 @@ final class Job<T: Sendable>: Sendable {
     return refusal == nil
   }
 
-  func refuse(_ error: any Error) {
-    let waiting: CheckedContinuation<T, any Error>? = state.withLock { state in
+  /// What tells the caller of `error`, where it waits for the job as it was made or is queued: then the job is refused, nothing more is
+  /// begun for it, and whoever runs what this gives tells the caller. Nil where the caller was told already, or the body runs.
+  func refusal(_ error: any Error) -> Lane.TellingTheCaller? {
+    state.withLock { state in
       switch state {
       case .made:
         state = .refusedEarly(error)
         return nil
       case .queued(_, let continuation):
         state = .finished
-        return continuation
+        return { continuation.resume(throwing: error) }
       case .refusedEarly, .running, .finished: return nil
       }
     }
-    waiting?.resume(throwing: error)
   }
+
+  /// `refusal(_:)`, told at once: by a caller that is cancelled or past its limit, from its own task, and by a lane that takes no call. None
+  /// of them is a call a thread runs, so the lane's count is not theirs to take it off; a job that a thread has taken and whose `begin`
+  /// waits for a lock stays on the count until the thread has undone and ended its frame, with the connection until then.
+  func refuse(_ error: any Error) { refusal(error)?() }
 
   /// Stops the statement that the body runs, and does nothing where none runs. Once the body has ended the connection is the
   /// package's own again, then another call's, and closed at last: none of these is stopped, as the lock is held while the
@@ -380,12 +397,13 @@ final class Job<T: Sendable>: Sendable {
     }
   }
 
-  /// The job stays `queued` while the frame begins, and is taken only then: until its body runs it can be refused.
+  /// The job stays `queued` while the frame begins, and is taken only then: until its body runs it can be refused. Gives what tells the
+  /// caller, for the lane to run once the call is off its count (`Lane.TellingTheCaller`). Nil where the caller was told already, by a refusal.
   func run(
     on connection: Connection, in frame: Lane.Frame, unless refusal: RefusalByItsFiles?
-  ) {
-    guard isQueued else { return }
-    if let refused = refusal?.beforeTheBody() { return refuse(refused) }
+  ) -> Lane.TellingTheCaller? {
+    guard isQueued else { return nil }
+    if let refused = refusal?.beforeTheBody() { return self.refusal(refused) }
     var endedTheWait: SQLiteError?
     do {
       // here alone: once the body runs, its caller waits for its end, and so does each wait for a lock
@@ -400,7 +418,7 @@ final class Job<T: Sendable>: Sendable {
     } catch {
       frame.undo(connection)
       frame.end(connection)
-      return refuse(
+      return self.refusal(
         refusal?.inPlaceOfTheErrorOfTheBegin(error, whoseWaitWasEndedBy: endedTheWait) ?? error)
     }
     var work: Work?
@@ -413,7 +431,7 @@ final class Job<T: Sendable>: Sendable {
     guard let continuation else {
       frame.undo(connection)
       frame.end(connection)
-      return
+      return nil
     }
     let returned = Result<T, any Error> {
       guard let work else {
@@ -443,7 +461,7 @@ final class Job<T: Sendable>: Sendable {
     }
     if case .failure = result { frame.undo(connection) }
     frame.end(connection)
-    continuation.resume(with: result)
+    return { continuation.resume(with: result) }
   }
 
   /// False once it was refused: nothing is begun for it, and what has begun waits for no lock any more.

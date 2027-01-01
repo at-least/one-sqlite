@@ -1875,12 +1875,12 @@ number, give it the number of the newest one, once you have read that one to its
 name what it gave, in each of its folders. Several programs of the database can have ended so, each with a file of its own:
 what stands in such a file, and in its name after `do-not-open-`, is what the names of that program's files begin with. A
 folder of that name, also with `incomplete-` before it, has files that the program took out as it ended: its message says
-which, where the others are, and where to go on. Leave each such file where it is until a step has you open the database
-again, and move them all away then, out of each folder: the program opens nothing before. A program that told of a copy, and
-whose messages do not say "This program was told to end", did not end so, but at once, as by `kill -9`. Count one that has
-ended and told that no copy was written, or told nothing, the same way. For both, take no point that stands before step 1
-but the case "nothing is at" of all three, also not the one of a `.db` file with no `.sql` file: where that case does not
-hold, go on to step 1, and count the copy as an answer. Where a message says that the file could not be written into a
+which, where the others are, and where to go on. Leave each file `do-not-open…` where it is until a step has you open the
+database again, and move them all away then, out of each folder: the program opens nothing before. A program that told of a
+copy, and whose messages do not say "This program was told to end", did not end so, but at once, as by `kill -9`. Count one
+that has ended and told that no copy was written, or told nothing, the same way. For both, take no point that stands before
+step 1 but the case "nothing is at" of all three, also not the one of a `.db` file with no `.sql` file: where that case does
+not hold, go on to step 1, and count the copy as an answer. Where a message says that the file could not be written into a
 folder, see first that it is in another one. Where it is in none, make one by hand in a folder where the program looks,
 under a name that begins with `do-not-open`: it can hold anything, or nothing, as a program goes by the name alone. Take
 step 1 here first, which finds the other programs that have the database open and keeps the rest out. Then go by the files
