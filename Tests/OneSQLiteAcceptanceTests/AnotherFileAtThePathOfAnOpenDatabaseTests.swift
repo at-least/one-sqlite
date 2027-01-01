@@ -189,6 +189,32 @@ import Testing
     }
   }
 
+  /// No file is to be made where something is, and the link is that, whatever it leads to. The path itself says what is wrong with it first.
+  @Test func aNewFileAtALinkToTheLostFileOfAnOpenDatabaseIsRefusedAsOneWhereSomethingIs()
+    async throws
+  {
+    try await withScratch { folder in
+      let folder = URL(filePath: try realPath(folder))
+      let db = try await first(in: folder)
+      _ = try await shell(
+        "mv test.db moved.db; mv test.db-wal moved.db-wal; ln -s test.db link.db", in: folder)
+      let link = folder.appending(path: "link.db").path
+      #expect(throws: SQLiteError.fileExists(path: link)) {
+        _ = try SQLiteDatabase(path: link, file: .mustBeNew)
+      }
+      let refusal = #expect(throws: SQLiteError.self) {
+        _ = try SQLiteDatabase(path: link, file: .madeIfMissing)
+      }
+      if case .filesAreLost(_, .open, _) = refusal {
+      } else {
+        Issue.record("the open was not refused by the loss of the first: \(refusal as Any)")
+      }
+      #expect(
+        try await shell("ls", in: folder) == "link.db\nmoved.db\nmoved.db-wal\ntest.db-shm\n")
+      await db.closeGivingUpLostFiles()
+    }
+  }
+
   /// SQLite opens an empty file as a database without a page, and cuts the `-shm` file beside it.
   @Test func anEmptyFileBesideTheSharedMemoryOfAnOpenDatabaseIsNoNewDatabase() async throws {
     try await withScratch { folder in
@@ -266,15 +292,83 @@ import Testing
               SQLiteLookForLostFiles(
                 lost: [SQLiteLostFile(.log, path: path + "-wal", loss: .missing)], notAnswered: [])
             ]), step: .open, log: path + "-wal"))
-      #expect(
-        try await shell("ls; wc -c < test.db-wal", in: folder)
-          == "test.db\ntest.db-shm\ntest.db-wal\n0\n",
-        "a log is made, and nothing is written into it")
+      #expect(try await shell("ls", in: folder) == "test.db\ntest.db-shm\n", "no log is made")
       await db.closeGivingUpLostFiles()
       let after = try SQLiteDatabase(path: path, file: .mustExist)
       try await add(311, to: after)
       try await after.closeWithEveryFileThere()
       #expect(try await rows(ofDatabaseAt: path) == Array(1...311))
+    }
+  }
+
+  /// What stands at the path of the deleted log of an open database as its file is opened a second time.
+  enum InPlaceOfTheLog: String, CaseIterable, CustomTestStringConvertible {
+    case nothing
+    case emptyFileThatMayOnlyBeRead = "an empty file that may only be read"
+    case folder = "a folder"
+    case linkToNowhere = "a link to nowhere"
+    case linkToAFile = "a link to a file"
+    /// Page 1 is in the deleted log, and SQLite takes what stands here at its place for it.
+    case longerFile = "another file, longer than the log"
+
+    var testDescription: String { rawValue }
+
+    var command: String {
+      switch self {
+      case .nothing: ":"
+      case .emptyFileThatMayOnlyBeRead: "touch test.db-wal; chmod 444 test.db-wal"
+      case .folder: "mkdir test.db-wal"
+      case .linkToNowhere: "ln -s nowhere test.db-wal"
+      case .linkToAFile: "cp test.db other; ln -s other test.db-wal"
+      case .longerFile: "head -c 1000000 /dev/zero > test.db-wal"
+      }
+    }
+
+    var loss: SQLiteLostFile.Loss { self == .nothing ? .missing : .replaced }
+  }
+
+  /// SQLite gives an empty log the permissions of the database, and has words of its own for each of the others, whose way out is to move or mend
+  /// what is there: none of them says that the open database may be the last to have the rows.
+  @Test(arguments: InPlaceOfTheLog.allCases, [false, true])
+  func whateverStandsAtThePathOfTheDeletedLogOfAnOpenDatabaseIsLeftAsItIsAndTheOpenSaysTheLoss(
+    _ there: InPlaceOfTheLog, _ hadTheLogRows: Bool
+  ) async throws {
+    try await withScratch { folder in
+      let folder = URL(filePath: try realPath(folder))
+      let db = try await first(in: folder)
+      if hadTheLogRows {
+        // a new table is on page 1, which is in the log by this
+        try await db.write { tx in
+          try tx.execute("CREATE TABLE \"u\" (\"x\" INTEGER NOT NULL) STRICT")
+        }
+      } else {
+        try await db.emptyWriteAheadLog()
+      }
+      _ = try await shell("rm test.db-wal; \(there.command)", in: folder)
+      let look =
+        "ls -ln | awk '{ print $1, $5, $9, $10, $11 }'; cksum test.db; if [ -f test.db-wal ]; then cksum test.db-wal; fi"
+      let before = try await shell(look, in: folder)
+      let path = folder.appending(path: "test.db").path
+      let refusal = #expect(throws: SQLiteError.self) {
+        _ = try SQLiteDatabase(path: path, file: .mustExist)
+      }
+      #expect(try await shell(look, in: folder) == before)
+      #expect(
+        refusal
+          == .filesAreLost(
+            SQLiteLossMet(looks: [
+              SQLiteLookForLostFiles(
+                lost: [SQLiteLostFile(.log, path: path + "-wal", loss: there.loss)], notAnswered: []
+              )
+            ]), step: .open, log: path + "-wal"))
+      #expect(refusal?.openAgain == .notBeforeTheSteps)
+      #expect(
+        refusal?.addressOfTheSteps?.hasSuffix("#watch-the-files-of-an-open-database") == true)
+      let rescued: [Int64] = try await db.readToRescueRows { tx in
+        try tx.values("SELECT \"x\" FROM \"t\" ORDER BY \"x\"")
+      }
+      #expect(rescued == Self.rowsOfTheFirst)
+      await db.closeGivingUpLostFiles()
     }
   }
 

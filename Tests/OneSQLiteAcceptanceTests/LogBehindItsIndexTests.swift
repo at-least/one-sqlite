@@ -4,7 +4,7 @@ import TestSupport
 import Testing
 
 /// An open beside a program whose log is lost: the `-shm` file, which that program keeps, still tells of pages in a log that is not at the
-/// path any more, and the open makes an empty one there.
+/// path any more, and the open makes an empty one there. Where that program is this one, the open knows it without SQLite, and makes none.
 @Suite(.timeLimit(.minutes(testLimitInMinutes))) struct LogBehindItsIndexTests {
   enum Program: CaseIterable { case thisOne, another }
   enum Fate: CaseIterable { case deleted, anotherIsAtThePath, cut }
@@ -59,13 +59,29 @@ import Testing
         child = try await shellWithAChangeInItsLogAlone(path, isCopied: false)
       }
       try meet(fate, at: path + "-wal")
-      let logBefore = FileManager.default.contents(atPath: path + "-wal") ?? Data()
+      let logBefore = FileManager.default.contents(atPath: path + "-wal")
       let refused = await #expect(throws: SQLiteError.self) {
         let second = try SQLiteDatabase(path: path, file: .mustExist)
         try await second.write { tx in try tx.execute("INSERT INTO \"u\" (\"x\") VALUES (4)") }
       }
-      #expect(isAsForALostLog(refused, path: path), "\(refused.map { "\($0)" } ?? "nothing")")
-      #expect(FileManager.default.contents(atPath: path + "-wal") == logBefore, "none is written")
+      switch (program, fate) {
+      case (.thisOne, .deleted), (.thisOne, .anotherIsAtThePath):
+        let lost = SQLiteLostFile(
+          .log, path: path + "-wal", loss: fate == .deleted ? .missing : .replaced)
+        #expect(
+          refused
+            == .filesAreLost(
+              SQLiteLossMet(looks: [SQLiteLookForLostFiles(lost: [lost], notAnswered: [])]),
+              step: .open, log: path + "-wal"))
+      case (.thisOne, .cut), (.another, _):
+        #expect(isAsForALostLog(refused, path: path), "\(refused.map { "\($0)" } ?? "nothing")")
+      }
+      let logAfter = FileManager.default.contents(atPath: path + "-wal")
+      if program == .thisOne {
+        #expect(logAfter == logBefore, "none is written or made")
+      } else {
+        #expect((logAfter ?? Data()) == (logBefore ?? Data()), "none is written")
+      }
       if program == .thisOne, fate != .cut {
         #expect(try await rescuedRowsOfT(in: db) == [1, 3], "the first program has its rows still")
       }

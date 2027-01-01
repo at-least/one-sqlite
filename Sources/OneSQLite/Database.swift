@@ -73,9 +73,8 @@ public final class SQLiteDatabase: Sendable {
   ///
   /// The error is `SQLiteError.filesAreLost` with the step `.open`, or `SQLiteError.cannotOpen` where the database that is open has lost no file. What
   /// is wrong with the file at the path itself is said first, by the errors that an open has for it without another database: `logWithoutDatabase`,
-  /// `emptyFile`, `noFile`, that the file is no database, and the code 522 of SQLite where the deleted log had rows. The open changes no file. It can
-  /// leave one that is empty: a log at the path of a deleted one, and a file at a path from which the file was taken while it looked. It does not see
-  /// what another program has open.
+  /// `emptyFile`, `noFile`, and that the file is no database. The open changes no file, and makes no log in the place of a deleted one. It can leave
+  /// an empty file at a path from which the file was taken while it looked. It does not see what another program has open.
   ///
   /// Where a `SQLiteDatabase` with files beside the path is being closed, the open waits for the end of that, also longer than `busyTimeout`.
   ///

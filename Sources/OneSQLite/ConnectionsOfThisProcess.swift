@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import Synchronization
 
@@ -39,14 +40,13 @@ final class ConnectionsOfThisProcess: Sendable {
     }
 
     /// Whether what was found beside another connection on the same file is known not to be this one's log. The two would write into two logs by
-    /// one index, and neither log has every row then. One that changes its number can be the same by another one. The `-shm` file is not asked for:
-    /// SQLite opens it once for a file and a process.
+    /// one index, and neither log has every row then. One that changes its number can be the one found, by another number, but not
+    /// where nothing was found. The `-shm` file is not asked for: SQLite opens it once for a file and a process.
     func hasAnotherLog(than found: FoundBeside) -> Bool {
-      guard case .file(let its) = log else { return false }
-      return switch found {
-      case .nothing: true
-      case .file(let there): its != there
-      case .notAnswered: false
+      switch (log, found) {
+      case (.file, .nothing), (.fileThatCanChangeItsNumber, .nothing): true
+      case (.file(let its), .file(let there)): its != there
+      case (.fileThatCanChangeItsNumber, .file), (.notKnown, _), (_, .notAnswered): false
       }
     }
 
@@ -79,19 +79,14 @@ final class ConnectionsOfThisProcess: Sendable {
   private struct State {
     var connections: [UInt64: Connection] = [:]
     var opened: UInt64 = 0
+    /// Of the opens that wait for the close of a connection, by its number: each is signalled once, as that one is taken out.
+    var waiting: [UInt64: [DispatchSemaphore]] = [:]
   }
 
   // one-owner: synchronous-caller: an open blocks its caller and a connection is closed on the thread of its lane or in the deinit of what let it go, and none of them can await an owner. No call of the system is made with it held
   private let state = Mutex(State())
 
   static let ofThisProcess = ConnectionsOfThisProcess()
-
-  /// Between two looks at one that is being closed. A test acts in it.
-  private let waitForOneThatIsClosing: @Sendable () -> Void
-
-  init(waitForOneThatIsClosing: @escaping @Sendable () -> Void = { usleep(1000) }) {
-    self.waitForOneThatIsClosing = waitForOneThatIsClosing
-  }
 
   /// Adds the connection, and returns its number.
   func add(_ files: Files) -> UInt64 {
@@ -122,11 +117,15 @@ final class ConnectionsOfThisProcess: Sendable {
   }
 
   /// Has SQLite close it, by `itsClose`. It stays here meanwhile, as that close can still copy its log and delete it, and is marked, as SQLite can
-  /// have closed its files by then.
+  /// have closed its files by then. The opens that wait for its end go on then.
   func remove(_ number: UInt64, after itsClose: () -> Void) {
     state.withLock { $0.connections[number]?.isClosing = true }
     itsClose()
-    state.withLock { _ = $0.connections.removeValue(forKey: number) }
+    let waiting = state.withLock { state in
+      state.connections.removeValue(forKey: number)
+      return state.waiting.removeValue(forKey: number) ?? []
+    }
+    for one in waiting { one.signal() }
   }
 
   /// What one connection has, and what was found of it while it was open.
@@ -162,13 +161,36 @@ final class ConnectionsOfThisProcess: Sendable {
         })
       else { return nil }
       let look = other.files.look()
-      if let still = state.withLock({ $0.connections[other.number] }) {
-        if !still.isClosing {
-          return Found(files: other.files, look: look, isOnTheSameFile: isOnTheSameFile(other))
-        }
-        waitForOneThatIsClosing()
+      switch now(other.number) {
+      case .isOpen:
+        return Found(files: other.files, look: look, isOnTheSameFile: isOnTheSameFile(other))
+      case .isBeingClosed(let end): end.wait()
+      case .isClosed: break
       }
     }
+  }
+
+  private enum Now {
+    case isOpen
+    /// Signalled at the end of its close.
+    case isBeingClosed(DispatchSemaphore)
+    case isClosed
+  }
+
+  /// The semaphore is noted in the same hold of the lock as finds the connection there, so its end cannot come in between and be missed.
+  private func now(_ number: UInt64) -> Now {
+    state.withLock { state in
+      guard let connection = state.connections[number] else { return .isClosed }
+      guard connection.isClosing else { return .isOpen }
+      let end = DispatchSemaphore(value: 0)
+      state.waiting[number, default: []].append(end)
+      return .isBeingClosed(end)
+    }
+  }
+
+  /// For a test: how many opens wait for the end of a close.
+  var countOfThoseThatWait: Int {
+    state.withLock { $0.waiting.values.reduce(0) { $0 + $1.count } }
   }
 
   /// For a test: how many are open whose file has this path.

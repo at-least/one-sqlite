@@ -46,7 +46,7 @@ struct RefusalByItsFiles: Sendable {
     guard damage.extendedCode != nil, case .failed(let failure)? = error as? SQLiteError else {
       return false
     }
-    return failure.step == step && failure.log == log
+    return failure.step == step && failure.log.map(ExactText.init) == ExactText(log)
       && DamageMet.isOfTheFile(failure.extendedCode)
   }
 }

@@ -560,6 +560,41 @@ import Testing
     }
   }
 
+  #if os(Linux)
+    /// Two files there, whose names differ in how the accent is written alone: a String takes them as one. On an Apple system they are one file.
+    @Test func damageToldByAnErrorOfADatabaseWhoseNameIsTheSameToAStringIsNotThisOnes() async throws
+    {
+      try await withScratch { folder in
+        try await withHolds { holds in
+          let its = folder.appending(path: "caf\u{e9}.db").path
+          let db = try SQLiteDatabase(
+            path: its, file: .mustBeNew, busyTimeout: longerThanPatience)
+          try await db.write { tx in
+            try tx.execute("CREATE TABLE \"t\" (\"x\" INTEGER NOT NULL) STRICT")
+          }
+          try await insertIntoT(1, in: db)
+          try await letSQLiteFindDamage(extendedCode: 11, in: db)
+          let error = try errorOfACall(
+            .statement("SELECT 1"), extendedCode: 522,
+            onDatabaseAt: try realPath(folder) + "/cafe\u{301}.db")
+          let latch = holds.latch()
+          let held = holds.task {
+            try await db.write { _ in
+              try latch.hold()
+              throw error
+            }
+          }
+          try await latch.waitEntered()
+          let met = try await refusal { try await db.read { tx in _ = try Self.rows(tx) } }
+          try #require(met == .byDamage(.statement, code: 11))
+          latch.release()
+          #expect(try await refusal { try await held.value } == .byDamage(.commit, code: 11))
+          await db.closeGivingUpLostFiles()
+        }
+      }
+    }
+  #endif
+
   // A look that the system does not answer
 
   @Test(arguments: OrdinaryCall.allCases)

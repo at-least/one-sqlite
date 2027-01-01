@@ -326,8 +326,7 @@ let story: (name: String, made: Date)? = try await db.read { tx in
   other file's: at a second open of the path it cuts the `-shm` file, and as that one closes it copies the log over the rows of
   the other file and deletes it. Where the log alone was deleted, a second open makes a new one, and each of the two databases
   writes into its own, which no later open puts together. So both are refused by `SQLiteError.filesAreLost` with the step
-  `.open`, or, where the deleted log had rows, by the code 522 of SQLite. No file is changed. In place of a deleted log the open
-  leaves an empty one, which holds no row.
+  `.open`. No file is changed, and nothing is made in place of a deleted log.
   - Its `looks` have one look, which names each lost file of the database that is open, and `log` is that one's. `db.lossMet` of
     that database has the loss from its own next look on, as by `db.lostFiles()`.
   - The rows are in the database that is open, so it is no reason to make one anew: they are read from there, by the steps of
@@ -1360,9 +1359,9 @@ func timeForTheReads(
   first has it open. Do not read the file by anything else in this process, as by `FileHandle` or `Data(contentsOf:)`: the
   system takes every lock on a file from a process that closes it once.
 - **Where another file was moved to the path and the log or the `-shm` file of `db` is still beside it, or where the log of
-  `db` was deleted, the second open is refused**, by `SQLiteError.filesAreLost` with the step `.open`, or by the code 522 where
-  the deleted log had rows. No file that has rows is changed, and an empty log can be left in place of the deleted one: `end`
-  gives the rows then. The function's own looks are there for what that does not hold:
+  `db` was deleted, the second open is refused**, by `SQLiteError.filesAreLost` with the step `.open`. No file is
+  changed, and nothing is made in place of the deleted log: `end` gives the rows then. The function's own looks are there for
+  what that does not hold:
   - By the one right before it, after all that it waits for, it opens nothing where a file is lost already. With the log and
     the `-shm` file moved away too the open of another file goes through. It takes no row of `db`, but it can put that file into
     WAL, and its close copies the log of that file into it.

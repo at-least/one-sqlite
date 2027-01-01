@@ -543,8 +543,10 @@ public enum SQLiteError: Error, Hashable, Sendable, CustomStringConvertible, Loc
   /// With the extended code 522 the log is not the one, or not all of the one, that the `-shm` file tells of, which a running program
   /// keeps: something deleted, moved, cut or replaced the log or the files of that program, which may have the rows still. It is so
   /// whichever pages the log had, and also where all of them were copied into the file: what that program writes later goes into a log that
-  /// is at no path. Not told is a log that was lost while it had no page, as after `emptyWriteAheadLog()`: every row was in the file
-  /// at that time, the open succeeds, and from the next write on the programs have two logs. SQLite makes a missing log as it looks,
+  /// is at no path. Not told is a log of another process that was lost while it had no page, as after `emptyWriteAheadLog()`: every row was in the
+  /// file at that time, the open succeeds, and from the next write on the programs have two logs. Where the running program is this process itself,
+  /// with the file open by a `SQLiteDatabase`, the open is refused by `SQLiteError.filesAreLost` with the step `.open` in place of this code,
+  /// whichever pages the log had, and leaves no file. SQLite makes a missing log as it looks,
   /// and page 1 in a file that it made, before the open finds that out. The refused open leaves the two, as another program can have
   /// opened them by then: a log of no bytes, and as `.mustBeNew` or `.madeIfMissing` a file without a table. What is done then
   /// README says under "Watch the files of an open database", which the error's words link to.
@@ -594,7 +596,7 @@ public enum SQLiteError: Error, Hashable, Sendable, CustomStringConvertible, Loc
   ///   look for its files that the open made. `db.lossMet` of that one has the loss once a call of its own looks. Either another file is at the
   ///   path, and the log or the `-shm` file beside it is of the open database, or can be: SQLite would have cut that `-shm` file, copied the rows of
   ///   that log into the other file, and deleted the log. Or the file is the open database's own, and its log is gone: SQLite would have written
-  ///   into a second log, and neither of the two would have had every row. That one stays at the path, empty. The rows are read from the database
+  ///   into a second log, and neither of the two would have had every row. No log is made at the path. The rows are read from the database
   ///   that is open, by README's steps, and not from the path. Where no call reaches that one any more, as it was let go, or its `close()` answered `.takesNoCallsAndKeepsItsFilesOpen`,
   ///   the process has its files open still, and the same steps say how they are taken out of it. The path is refused until the process ends then.
   ///

@@ -68,23 +68,38 @@ import Testing
       let its = Files(
         path: path("/gone.db"), database: identity(1), log: .file(reused),
         sharedMemory: .file(identity(2)))
-      let waits = Counter()
-      let atTheWait = Mutex<(@Sendable () -> Void)?>(nil)
-      let owner = ConnectionsOfThisProcess {
-        waits.add()
-        atTheWait.withLock { $0 }?()
-      }
+      let owner = ConnectionsOfThisProcess()
       let closing = owner.add(its)
       let new = at("new.db", in: folder)
       #expect(
         owner.first(before: nil, inTheWayOfTheFileAt: new, of: nil)?.files.path == its.path,
         "as long as it is open the log is its own")
-      #expect(waits.now == 0)
-      atTheWait.withLock { $0 = { owner.remove(closing, after: {}) } }
-      owner.remove(closing) {
-        #expect(owner.first(before: nil, inTheWayOfTheFileAt: new, of: nil)?.files.path == nil)
+      try await withHolds { holds in
+        let itsClose = holds.latch()
+        let close = holds.task {
+          try await onAThreadOfItsOwn {
+            owner.remove(closing) {
+              do { try itsClose.hold() } catch { Issue.record(error) }
+            }
+          }
+        }
+        try await itsClose.waitEntered()
+        // two, as each that waits has to be told of the end. By threads that nothing awaits: one that is never told would hold this test for good
+        let found = Mutex<[[CChar]?]>([])
+        for _ in 0..<2 {
+          Thread {
+            let other = owner.first(before: nil, inTheWayOfTheFileAt: new, of: nil)
+            found.withLock { $0.append(other?.files.path) }
+          }.start()
+        }
+        try await until({ owner.countOfThoseThatWait == 2 }, awaiting: "both opens to wait")
+        #expect(found.withLock { $0.isEmpty })
+        itsClose.release()
+        try await close.value
+        try await until({ found.withLock { $0.count } == 2 }, awaiting: "both opens to go on")
+        #expect(found.withLock { $0 } == [nil, nil])
       }
-      #expect(waits.now == 1, "it was waited for, once")
+      #expect(owner.countOfThoseThatWait == 0)
       #expect(owner.open(before: nil).isEmpty)
     }
   }
@@ -122,13 +137,30 @@ import Testing
       (.notKnown, .nothing, false), (.notKnown, .file(identity(8)), false),
       (.file(identity(7)), .nothing, true), (.file(identity(7)), .file(identity(8)), true),
       (.file(identity(7)), .file(identity(7)), false), (.file(identity(7)), .notAnswered, false),
-      (.fileThatCanChangeItsNumber(identity(7)), .nothing, false),
+      (.fileThatCanChangeItsNumber(identity(7)), .nothing, true),
       (.fileThatCanChangeItsNumber(identity(7)), .file(identity(8)), false),
+      (.fileThatCanChangeItsNumber(identity(7)), .notAnswered, false),
     ]
     for one in cases {
       let files = Files(
         path: path("/a"), database: identity(1), log: one.its, sharedMemory: .file(identity(2)))
       #expect(files.hasAnotherLog(than: one.found) == one.isAnother, "\(one)")
+    }
+  }
+
+  /// A number that can change says nothing of a log that is not there: by whichever number it is known, a second open would make another.
+  @Test func oneOnTheSameFileWhoseDeletedLogCouldChangeItsNumberIsInTheWay() async throws {
+    try await withScratch { folder in
+      let owner = ConnectionsOfThisProcess()
+      let path = at("test.db", in: folder)
+      _ = owner.add(
+        Files(
+          path: path, database: identity(1), log: .fileThatCanChangeItsNumber(identity(7)),
+          sharedMemory: .file(identity(2))))
+      let found = owner.first(before: nil, inTheWayOfTheFileAt: path, of: identity(1))
+      #expect(found?.isOnTheSameFile == true)
+      #expect(found?.files.path == path)
+      #expect(found?.look.lost.map(\.kind) == SQLiteLostFile.Kind.allCases)
     }
   }
 

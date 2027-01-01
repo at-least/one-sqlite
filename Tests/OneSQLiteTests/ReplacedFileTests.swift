@@ -766,34 +766,34 @@ import Testing
     }
   }
 
-  #if os(Linux)
-    /// SQLite follows the links by a question of its own, by another name of the system's on Linux.
-    @Test func aPathOfWhichTheSystemDidNotSayWhereItLeadsIsNotToldAsAChangedLink() async throws {
-      try await withScratch { folder in
-        _ = try await killedDatabase("app.db", holding: 1, in: folder)
-        let path = folder.appending(path: "link.db").path
-        try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: "app.db")
-        let wait = SQLiteDatabase.busyTimeoutLeftOut
-        let writer = try Connection(writing: path, file: .mustExist, busyTimeout: wait)
-        let reader = try Connection(reading: path, busyTimeout: wait)
-        try reader.openLog()
-        let refused = await FileNumbers.notAnsweringSQLite(theNextLookAt: path, by: EIO) {
-          SQLiteDatabase.refusal(
-            path, for: .asItWasReplaced(.sharedMemory), closing: writer, and: [reader])
-        }
-        guard case .cannotOpen(path, _, let failure) = refused else { throw refused }
-        #expect(
-          failure.filesChangedDuringTheOpen
-            == SQLiteFilesOfARefusedOpen(
-              lost: [], backAgain: [.sharedMemory], notKnown: [.database]))
-        #expect(
-          failure.message.contains(
-            "the system did not say where the path leads; " + Self.sharedMemoryIsLost),
-          "it says: \(failure.message)")
-        #expect(try await rows(ofDatabaseAt: path) == [1])
+  /// SQLite follows the links by a question of its own, before the package asks for the path.
+  @Test func aPathOfWhichTheSystemDidNotSayWhereItLeadsIsNotToldAsAChangedLink() async throws {
+    try await withScratch { folder in
+      // SQLite asks for a path by its links followed
+      let folder = URL(filePath: try realPath(folder))
+      _ = try await killedDatabase("app.db", holding: 1, in: folder)
+      let path = folder.appending(path: "link.db").path
+      try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: "app.db")
+      let wait = SQLiteDatabase.busyTimeoutLeftOut
+      let writer = try Connection(writing: path, file: .mustExist, busyTimeout: wait)
+      let reader = try Connection(reading: path, busyTimeout: wait)
+      try reader.openLog()
+      let refused = await FileNumbers.notAnsweringSQLite(theNextLookAt: path, by: EIO) {
+        SQLiteDatabase.refusal(
+          path, for: .asItWasReplaced(.sharedMemory), closing: writer, and: [reader])
       }
+      guard case .cannotOpen(path, _, let failure) = refused else { throw refused }
+      #expect(
+        failure.filesChangedDuringTheOpen
+          == SQLiteFilesOfARefusedOpen(
+            lost: [], backAgain: [.sharedMemory], notKnown: [.database]))
+      #expect(
+        failure.message.contains(
+          "the system did not say where the path leads; " + Self.sharedMemoryIsLost),
+        "it says: \(failure.message)")
+      #expect(try await rows(ofDatabaseAt: path) == [1])
     }
-  #endif
+  }
 
   @Test func aLinkThatLeadsElsewhereIsNamedAndTheFileThatItLedToIsNot() async throws {
     try await withScratch { folder in
@@ -847,6 +847,44 @@ import Testing
             lost: [try lostFile(.log, of: path, .missing)],
             backAgain: met == .sharedMemory ? [.database, .sharedMemory] : [.database]))
       #expect(try await rows(ofDatabaseAt: path) == [])
+    }
+  }
+
+  /// The same, but the log is where it was, and the system did not say so: it counts as lost, and the words do not say that it was deleted.
+  @Test func aLogOfWhichTheSystemDidNotSayWhetherItIsThereWhileTheFileIsAwayIsNamedAsNotKnown()
+    async throws
+  {
+    try await withScratch { folder in
+      try requireVFSByFileName()
+      let path = try await killedDatabase(
+        VFSByFileName.actedOnAroundTheFirstQuestionWhetherItMoved, holding: 1, in: folder)
+      let away = folder.appending(path: "away.db").path
+      let acts = Counter()
+      VFSByFileName.once(in: folder) {
+        acts.add()
+        let isMoved = unsafe acts.now == 1 ? rename(path, away) == 0 : rename(away, path) == 0
+        return isMoved ? SQLITE_OK : SQLITE_IOERR
+      }
+      let log = try lostFile(.log, of: path, .missing).path
+      let opened = Counter()
+      let failure = try await FileNumbers.notAnswering(
+        theNextLookAt: log, by: EIO, once: { opened.now == 1 }
+      ) { try refusal(ofTheOpenOf: path, for: .asItWasReplaced(.log)) { opened.add() } }
+      #expect(acts.now == 2)
+      #expect(
+        try failure.message
+          == words(
+            "the system did not say whether the log beside the file is still the one from before",
+            at: path,
+            then:
+              ". What became of the lost log: the writes of the log from before were not copied into the file: \(Self.fileWasAway) (1032); they are lost where no other program has that log open"
+          ))
+      #expect(
+        try failure.lostLog == lost(path, .notCopied(code: 1032, message: Self.fileWasAway)))
+      #expect(
+        failure.filesChangedDuringTheOpen
+          == SQLiteFilesOfARefusedOpen(lost: [], backAgain: [.database], notKnown: [.log]))
+      #expect(try await rows(ofDatabaseAt: path) == [1])
     }
   }
 
