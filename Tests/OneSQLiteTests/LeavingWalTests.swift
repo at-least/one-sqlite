@@ -3,13 +3,14 @@ import Foundation
 import TestSupport
 import Testing
 
-/// SQLite's check-in de7c74860b, by the statements of the report that it mends, https://sqlite.org/bugs/forumpost/
-/// 2026-12-27T11:15:30Z: a connection that has pages of a WAL database in its cache, and has not read since another connection
-/// committed a change that wrote no page 1, keeps those pages when it leaves WAL mode, as the change counter is the same; its
-/// next write puts them over that commit. The committed row is gone, and the index that named it is wrong. No statement of the
-/// package leaves WAL mode, as each runs within a transaction, where SQLite refuses the change, so the connections here are
-/// SQLite's own, over the library as this package builds it. SQLite's own case is walmode.test at de7c74860b.
+/// The patches of SQLite's own check-ins for a connection that leaves WAL mode. No statement of the package does, as each runs
+/// within a transaction, where SQLite refuses the change, so the connections here are SQLite's own, over the library as this
+/// package builds it. Each test names its check-in.
 @Suite struct LeavingWalTests {
+  /// de7c74860b, walmode.test, by the statements of the report that it mends, https://sqlite.org/bugs/forumpost/
+  /// 2026-12-27T11:15:30Z: a connection that has pages of a WAL database in its cache, and has not read since another connection
+  /// committed a change that wrote no page 1, kept those pages when it left WAL mode, as the change counter is the same; its
+  /// next write put them over that commit. The committed row was gone, and the index that named it was wrong.
   @Test func aRowCommittedByAnotherConnectionStaysWhereAConnectionWithOlderPagesLeavesWalMode()
     async throws
   {
@@ -39,6 +40,42 @@ import Testing
       #expect(rows == ["1,2,3"])
       let check = try unsafe texts(first, "PRAGMA integrity_check")
       #expect(check == ["ok"])
+    }
+  }
+
+  /// e57331fd7f, walpersist.test 5: with SQLITE_FCNTL_PERSIST_WAL the log's file was kept where a connection left WAL mode, and
+  /// its next statement read by that log again, in WAL mode unseen. A VACUUM with another page size then wrote pages of the new
+  /// size beside a log of the old one: no connection could read the database from there on.
+  @Test(arguments: ["delete", "truncate", "persist", "memory"])
+  func aDatabaseWhoseLogIsKeptIsReadAfterItLeavesWalModeAndTakesAnotherPageSize(mode: String)
+    async throws
+  {
+    try await withScratch { folder in
+      let path = folder.appending(path: "persistent.db").path
+      let db = try unsafe otherConnection(
+        path, flags: SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, running: "")
+      defer { unsafe sqlite3_close_v2(db) }
+      var on: Int32 = 1
+      let kept = unsafe sqlite3_file_control(db, "main", SQLITE_FCNTL_PERSIST_WAL, &on)
+      try #require(kept == SQLITE_OK)
+      for sql in [
+        "PRAGMA page_size=1024", "PRAGMA journal_mode=WAL",
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)",
+        "INSERT INTO t VALUES (1, 'one'), (2, 'two')",
+      ] { _ = try unsafe texts(db, sql) }
+      #expect(FileManager.default.fileExists(atPath: path + "-wal"))
+      #expect(try unsafe texts(db, "PRAGMA journal_mode=\(mode)") == [mode])
+      #expect(!FileManager.default.fileExists(atPath: path + "-wal"))
+      for sql in ["PRAGMA page_size=4096", "VACUUM"] { _ = try unsafe texts(db, sql) }
+      #expect(try unsafe texts(db, "SELECT count(*) FROM t") == ["2"])
+      #expect(try unsafe texts(db, "PRAGMA page_size") == ["4096"])
+      let check = try unsafe texts(db, "PRAGMA integrity_check")
+      #expect(check == ["ok"])
+      let anew = try unsafe otherConnection(path, flags: SQLITE_OPEN_READWRITE, running: "")
+      defer { unsafe sqlite3_close_v2(anew) }
+      #expect(try unsafe texts(anew, "SELECT count(*) FROM t") == ["2"])
+      let checkAnew = try unsafe texts(anew, "PRAGMA integrity_check")
+      #expect(checkAnew == ["ok"])
     }
   }
 

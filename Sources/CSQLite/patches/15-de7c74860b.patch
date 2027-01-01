@@ -5,7 +5,7 @@ Branch: trunk
 Changes: src/pager.c
 Changes: src/pager.h
 Bug: https://sqlite.org/bugs/forumpost/2026-12-27T11:15:30Z
-Goes-With: Tests/OneSQLiteTests/LeavingWalTests.swift
+Goes-With: Tests/OneSQLiteTests/LeavingWalTests.swift, the test: func aRowCommittedByAnotherConnectionStaysWhereAConnectionWithOlderPagesLeavesWalMode
 
 Carried as one of whose fault SQLite says that it can damage a database, though OSV names no vulnerability for it: a row that
 another connection committed is lost, and an index is made wrong. Two of its three hunks do not apply by themselves: the source

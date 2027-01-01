@@ -1,0 +1,40 @@
+Check-in: https://sqlite.org/src/info/e57331fd7f
+Parent: https://sqlite.org/src/info/b9e174547b
+Day: 2026-12-30
+Branch: trunk
+Changes: src/pager.c
+Bug: https://sqlite.org/bugs/forumpost/2026-12-28T17:48:36Z
+Goes-With: Tests/OneSQLiteTests/LeavingWalTests.swift, the test: func aDatabaseWhoseLogIsKeptIsReadAfterItLeavesWalModeAndTakesAnotherPageSize
+
+Carried as one whose fault leaves a database that no connection can read, though OSV names no vulnerability for it. Its one hunk
+applies by itself, with the lines of de7c74860b, which is carried too, as its context. The lines that this patch adds are those
+of SQLite's diff, compared by a program.
+
+No statement of the package leaves WAL mode, as each runs within a transaction, where SQLite refuses the change, and nothing in
+it sets SQLITE_FCNTL_PERSIST_WAL, so a program with this package cannot meet the fault by its API. One that uses SQLite's C API
+can, and so can the shell, by its `.filectrl persist_wal 1`. LeavingWalTests holds it over the library as this package builds it,
+by connections of SQLite's own. SQLite's own case is walpersist.test 5 at e57331fd7f.
+
+SQLite's words:
+  When leaving WAL mode, delete the WAL file even if SQLITE_FCNTL_PERSIST_WAL
+  is set.  PERSIST_WAL means to keep the WAL file when the connection closes,
+  not keep the WAL file when changing journal_mode out of WAL.
+  Bug 2026-12-28T17:48:36Z.
+
+--- a/Sources/CSQLite/sqlite3.c
++++ b/Sources/CSQLite/sqlite3.c
+@@ -68109,6 +68109,14 @@ SQLITE_PRIVATE int SQLITE_NOINLINE sqlite3PagerCloseWal(Pager *pPager, sqlite3 *
+       pPager->pWal = 0;
+       pagerFixMaplimit(pPager);
+ 
++      /* Delete a WAL file kept by SQLITE_FCNTL_PERSIST_WAL.  Otherwise the
++      ** next shared lock finds it and goes back into WAL mode. */
++      if( rc==SQLITE_OK ){
++        sqlite3BeginBenignMalloc();
++        sqlite3OsDelete(pPager->pVfs, pPager->zWal, 0);
++        sqlite3EndBenignMalloc();
++      }
++
+       /* The cache might be older than the last WAL commit, which need not
+       ** change the change counter.  Reset it at the next shared lock. */
+       memset(pPager->dbFileVers, 0xff, sizeof(pPager->dbFileVers));
