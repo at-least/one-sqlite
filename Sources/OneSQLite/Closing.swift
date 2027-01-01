@@ -35,6 +35,9 @@ actor Closing {
   /// The numbers of the calls that wait, in the order made: for a test that lets the bound of one pass.
   var callersNow: [UInt64] { callers.keys.sorted() }
 
+  /// By `Lane.hasNoCall` of each lane: a call is counted until its thread has ended it on the connection, and no longer, as the thread
+  /// takes it off the count before it tells its caller. So a bound that has passed, as `.zero`, is told that calls run only where one runs on
+  /// a connection or waits for its thread, never for one whose caller has its answer.
   private var haveTheCallsEnded: Bool { readers.hasNoCall && writer.hasNoCall }
 
   /// `bound`: of the wait for the calls under way, and nil for one without.
