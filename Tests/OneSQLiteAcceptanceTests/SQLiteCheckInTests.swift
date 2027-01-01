@@ -467,4 +467,30 @@ import Testing
       )
     }
   }
+
+  /// 1c0afcc0baf4ab91, jsonb01.test 5.0 and 5.1: the text that json_set(), json_insert() or json_replace() gives was kept with the
+  /// JSONB that the edit had made, which can differ from what the same text is read into, and the index on jsonb() was written
+  /// from it: the row was then not found by that index. A text of less than 100 bytes is not kept, so each here is longer.
+  @Test func anIndexOnJsonbFitsItsTableAfterAnUpdateByAFunctionThatEditsJson() async throws {
+    try await inANewDatabase { tx in
+      try tx.execute("CREATE TABLE o (id INTEGER PRIMARY KEY, doc TEXT)")
+      try tx.execute("CREATE INDEX o1 ON o (jsonb(doc))")
+      try tx.execute("CREATE INDEX o2 ON o (jsonb_set(doc, '$.x', 1))")
+      try tx.execute(
+        """
+        WITH c(n) AS (VALUES (1), (2), (3))
+          INSERT INTO o SELECT n, json_object('status', 'open', 'note', hex(zeroblob(50))) FROM c
+        """)
+      try tx.execute("UPDATE o SET doc = json_set(doc, '$.status', 'paid') WHERE id = 1")
+      try tx.execute("UPDATE o SET doc = json_insert(doc, '$.extra', 'x\"y') WHERE id = 2")
+      try tx.execute("UPDATE o SET doc = json_replace(doc, '$.status', 'done') WHERE id = 3")
+      let check: [String] = try tx.values("PRAGMA integrity_check")
+      #expect(check == ["ok"])
+      let found: [Int] = try tx.values(
+        """
+        SELECT id FROM o WHERE jsonb(doc) IN (SELECT jsonb(doc) FROM o NOT INDEXED) ORDER BY id
+        """)
+      #expect(found == [1, 2, 3])
+    }
+  }
 }
